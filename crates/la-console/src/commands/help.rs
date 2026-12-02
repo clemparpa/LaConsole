@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::{CommandSpec, Ctx, ExecError, RawOutput, COMMANDS};
+use super::{is_available, CommandSpec, Ctx, ExecError, RawOutput, COMMANDS};
 use crate::parse::SimpleCommand;
 use crate::sink::DiskQuota;
 
@@ -21,6 +21,10 @@ pub(crate) fn run(
                 return Err(ExecError::Fail("help: glob is not allowed".to_string()));
             }
             match COMMANDS.iter().find(|spec| spec.name == arg.text) {
+                Some(spec) if !is_available(spec.name) => Err(ExecError::Fail(format!(
+                    "help: commande indisponible: '{}'",
+                    arg.text
+                ))),
                 Some(spec) => Ok(RawOutput {
                     code: 0,
                     stdout: render_one(spec).into_bytes(),
@@ -37,40 +41,39 @@ pub(crate) fn run(
 
 pub(crate) fn render_all(ctx: &Ctx) -> String {
     let mut out = String::from("available commands:\n");
-    for spec in COMMANDS {
+    for spec in COMMANDS.iter().filter(|spec| is_available(spec.name)) {
         out.push_str(&format!("  {} - {}\n", spec.name, spec.summary));
         for syntax in spec.syntaxes {
             out.push_str(&format!("    {syntax}\n"));
         }
     }
-    out.push_str("trusted commands: ");
-    match &ctx.trusted {
-        Some(registry) => {
-            let entries = registry.entries_sorted();
-            if entries.is_empty() {
-                out.push_str("none declared\n");
-            } else {
-                out.push_str("declared in the trusted file\n");
-                for entry in entries {
-                    out.push_str(&format!(
-                        "  {} = {}{}\n",
-                        entry.name,
-                        entry.command,
-                        entry_options(entry)
-                    ));
-                    if let Some(desc) = &entry.description {
-                        out.push_str(&format!("    description: {desc}\n"));
-                    }
-                    for (flag, spec) in &entry.flags {
-                        match &spec.description {
-                            Some(d) => out.push_str(&format!("    flag {flag}: {d}\n")),
-                            None => out.push_str(&format!("    flag {flag}\n")),
-                        }
+    // Phase 1 : `trusted` est indisponible (D1.5) ; la section n'apparaît que
+    // si un registre est chargé, ce que la console ne fait plus.
+    if let Some(registry) = &ctx.trusted {
+        out.push_str("trusted commands: ");
+        let entries = registry.entries_sorted();
+        if entries.is_empty() {
+            out.push_str("none declared\n");
+        } else {
+            out.push_str("declared in the trusted file\n");
+            for entry in entries {
+                out.push_str(&format!(
+                    "  {} = {}{}\n",
+                    entry.name,
+                    entry.command,
+                    entry_options(entry)
+                ));
+                if let Some(desc) = &entry.description {
+                    out.push_str(&format!("    description: {desc}\n"));
+                }
+                for (flag, spec) in &entry.flags {
+                    match &spec.description {
+                        Some(d) => out.push_str(&format!("    flag {flag}: {d}\n")),
+                        None => out.push_str(&format!("    flag {flag}\n")),
                     }
                 }
             }
         }
-        None => out.push_str("not configured (--trusted-file)\n"),
     }
     out
 }
@@ -158,19 +161,38 @@ mod tests {
     }
 
     #[test]
-    fn help_lists_every_registered_command_with_all_syntaxes() {
+    fn help_lists_every_available_command_with_all_syntaxes() {
         let dir = tempfile::tempdir().unwrap();
         let out = run_cmd(&dir, "help").unwrap();
         assert_eq!(out.code, 0);
         let text = String::from_utf8(out.stdout).unwrap();
         for spec in COMMANDS {
-            assert!(text.contains(spec.name), "missing {}", spec.name);
+            let header = format!("  {} - ", spec.name);
+            if !is_available(spec.name) {
+                assert!(!text.contains(&header), "{} listed", spec.name);
+                continue;
+            }
+            assert!(text.contains(&header), "missing {}", spec.name);
             assert!(text.contains(spec.summary));
             for syntax in spec.syntaxes {
                 assert!(text.contains(syntax), "missing syntax {syntax}");
             }
         }
-        assert!(text.contains("not configured"));
+        assert!(!text.contains("trusted commands"));
+    }
+
+    #[test]
+    fn available_commands_are_registered() {
+        for name in crate::commands::AVAILABLE_COMMANDS {
+            assert!(COMMANDS.iter().any(|spec| spec.name == *name), "{name}");
+        }
+    }
+
+    #[test]
+    fn help_on_unavailable_command_is_a_fail() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = run_cmd(&dir, "help tee").unwrap_err();
+        assert!(matches!(err, ExecError::Fail(m) if m.contains("commande indisponible")));
     }
 
     #[test]
@@ -180,7 +202,7 @@ mod tests {
         assert_eq!(out.code, 0);
         let text = String::from_utf8(out.stdout).unwrap();
         assert!(text.contains("echo <text>"));
-        assert!(text.contains("echo <text> > <path>"));
+        assert!(!text.contains("> <path>"));
         assert!(!text.contains("cat <path...>"));
     }
 

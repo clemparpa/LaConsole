@@ -102,6 +102,7 @@ fn spawn_console(fx: &TrustedFixture, sha: &str) -> std::process::Child {
 // Spawns a real shell: macOS/Linux-only (denied fail-closed on Windows native).
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
+#[ignore = "phase 1 : trusted indisponible (D1.5), à reprendre en phase 2"]
 fn e2e_trusted_executes_with_valid_checksum() {
     let fx = trusted_fixture("[commands.hello]\ncommand = \"echo hi-from-trusted\"\n");
     let mut child = spawn_console(&fx, &fx.sha256);
@@ -134,6 +135,7 @@ fn e2e_trusted_executes_with_valid_checksum() {
 }
 
 #[test]
+#[ignore = "phase 1 : trusted indisponible (D1.5), à reprendre en phase 2"]
 fn e2e_trusted_denied_on_checksum_mismatch() {
     let fx = trusted_fixture("[commands.hello]\ncommand = \"echo hi\"\n");
     let bad_sha = "00".repeat(32);
@@ -156,6 +158,7 @@ fn e2e_trusted_denied_on_checksum_mismatch() {
 }
 
 #[test]
+#[ignore = "phase 1 : trusted indisponible (D1.5), à reprendre en phase 2"]
 fn e2e_trusted_denied_when_not_configured() {
     let dir = tempfile::tempdir().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
@@ -199,6 +202,7 @@ fn trusted_toml_fixture(content: &str) -> TrustedFixture {
 // Spawns a real shell: macOS/Linux-only (denied fail-closed on Windows native).
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
+#[ignore = "phase 1 : trusted indisponible (D1.5), à reprendre en phase 2"]
 fn e2e_trusted_toml_executes_with_valid_checksum() {
     let fx = trusted_toml_fixture("[commands.hello]\ncommand = \"echo hi-from-toml\"\n");
     let mut child = spawn_console(&fx, &fx.sha256);
@@ -230,6 +234,7 @@ fn e2e_trusted_toml_executes_with_valid_checksum() {
 }
 
 #[test]
+#[ignore = "phase 1 : trusted indisponible (D1.5), à reprendre en phase 2"]
 fn e2e_trusted_toml_denied_on_checksum_mismatch() {
     let fx = trusted_toml_fixture("[commands.hello]\ncommand = \"echo hi\"\n");
     let bad_sha = "00".repeat(32);
@@ -252,6 +257,7 @@ fn e2e_trusted_toml_denied_on_checksum_mismatch() {
 }
 
 #[test]
+#[ignore = "phase 1 : trusted indisponible (D1.5), à reprendre en phase 2"]
 fn e2e_trusted_toml_backend_limit_denied_without_backend() {
     let fx =
         trusted_toml_fixture("[commands.build]\ncommand = \"true\"\nmax_write_bytes = 1048576\n");
@@ -279,6 +285,7 @@ fn e2e_trusted_toml_backend_limit_denied_without_backend() {
 // Spawns a real shell: macOS/Linux-only (denied fail-closed on Windows native).
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
+#[ignore = "phase 1 : trusted indisponible (D1.5), à reprendre en phase 2"]
 fn e2e_trusted_toml_entry_timeout_overrides_global() {
     let fx = trusted_toml_fixture("[commands.slow]\ncommand = \"sleep 30\"\ntimeout_secs = 1\n");
     let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
@@ -318,6 +325,7 @@ fn e2e_trusted_toml_entry_timeout_overrides_global() {
 }
 
 #[test]
+#[ignore = "phase 1 : trusted indisponible (D1.5), à reprendre en phase 2"]
 fn e2e_trusted_txt_extension_is_refused() {
     let root = tempfile::tempdir().unwrap();
     let trusted_dir = tempfile::tempdir().unwrap();
@@ -342,6 +350,7 @@ fn e2e_trusted_txt_extension_is_refused() {
 // Spawns a real shell: macOS/Linux-only (denied fail-closed on Windows native).
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
+#[ignore = "phase 1 : trusted indisponible (D1.5), à reprendre en phase 2"]
 fn e2e_trusted_flags_allowlist() {
     let fx = trusted_toml_fixture(
         "[commands.run]\ncommand = \"echo ok\"\ndescription = \"Lance les tests\"\n
@@ -380,6 +389,7 @@ fn e2e_trusted_flags_allowlist() {
 // Spawns a real shell: macOS/Linux-only (denied fail-closed on Windows native).
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
+#[ignore = "phase 1 : trusted indisponible (D1.5), à reprendre en phase 2"]
 fn e2e_trusted_as_pipe_head_pipes_into_whitelist() {
     let fx =
         trusted_fixture("[commands.lines]\ncommand = \"printf 'alpha\\\\nbeta\\\\ngamma\\\\n'\"\n");
@@ -454,8 +464,7 @@ fn e2e_sed_on_stream_in_pipe() {
 
     let cmds = [
         r#"cat app.log | sed "s/ERROR/FATAL/" | grep FATAL"#,
-        r#"cat app.log | sed "s/ERROR/FATAL/" > out.txt"#,
-        "cat out.txt",
+        r#"cat app.log | sed "s/ERROR/FATAL/""#,
         r#"cat app.log | sed -i "s/ERROR/FATAL/" app.log"#,
         "cat app.log | sub ERROR FATAL app.log",
         r#"sed "s/a/b/""#,
@@ -484,10 +493,6 @@ fn e2e_sed_on_stream_in_pipe() {
 
     let resp = next();
     assert_eq!(resp["ok"], true);
-    assert_eq!(resp["stdout"], "");
-
-    let resp = next();
-    assert_eq!(resp["ok"], true);
     assert_eq!(resp["stdout"], "INFO start\nFATAL boom\nINFO end\n");
 
     for _ in 0..4 {
@@ -506,6 +511,7 @@ fn e2e_sed_on_stream_in_pipe() {
 }
 
 #[test]
+#[ignore = "phase 1 : écriture indisponible (D1.5), à réactiver en phase 4"]
 fn e2e_tee_copies_stream_to_file_in_pipe() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
@@ -632,6 +638,7 @@ fn e2e_max_output_bytes_truncates_stdout() {
 }
 
 #[test]
+#[ignore = "phase 1 : écriture indisponible (D1.5), à réactiver en phase 4"]
 fn e2e_help_lists_append_syntax() {
     let dir = tempfile::tempdir().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
@@ -777,7 +784,7 @@ fn e2e_json_extractor_on_pipe_and_files() {
         r#"cat data.json | json body | json items[1] | json name"#,
         "json body.n data.json",
         "json body.nope data.json",
-        "json . data.json > whole.json",
+        "json . data.json",
         "cat bad.json | json a",
         "json -r body data.json",
         "json a ../escape.json",
@@ -816,8 +823,7 @@ fn e2e_json_extractor_on_pipe_and_files() {
 
     let resp = next();
     assert_eq!(resp["ok"], true);
-    assert_eq!(resp["stdout"], "");
-    let whole = std::fs::read_to_string(dir.path().join("whole.json")).unwrap();
+    let whole = resp["stdout"].as_str().unwrap();
     assert!(serde_json::from_str::<serde_json::Value>(whole.trim()).is_ok());
 
     let resp = next();
@@ -905,6 +911,7 @@ fn e2e_refuses_backslash_paths_on_macos_linux() {
 /// `trusted` is denied fail-closed even with a valid manifest + checksum.
 #[cfg(windows)]
 #[test]
+#[ignore = "phase 1 : trusted indisponible (D1.5), à reprendre en phase 2"]
 fn e2e_trusted_is_denied_without_shell_on_windows() {
     let fx = trusted_fixture("[commands.hello]\ncommand = \"echo hi\"\n");
     let mut child = spawn_console(&fx, &fx.sha256);
@@ -927,6 +934,7 @@ fn e2e_trusted_is_denied_without_shell_on_windows() {
 }
 
 #[test]
+#[ignore = "phase 1 : écriture indisponible (D1.5), à réactiver en phase 4"]
 fn e2e_secrets_file_masks_known_secrets_in_output_and_on_disk() {
     let dir = tempfile::tempdir().unwrap();
     let secrets_dir = tempfile::tempdir().unwrap();

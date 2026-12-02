@@ -15,10 +15,6 @@ struct Cli {
     #[arg(long, value_name = "N")]
     max_output_bytes: Option<usize>,
     #[arg(long, value_name = "PATH")]
-    trusted_file: Option<PathBuf>,
-    #[arg(long, value_name = "HEX")]
-    trusted_sha256: Option<String>,
-    #[arg(long, value_name = "PATH")]
     sensibles_file: Option<PathBuf>,
     /// File of known secrets (one per line, `#` comments): every occurrence
     /// is masked as `***` in outputs and before any on-disk write.
@@ -35,8 +31,9 @@ fn main() {
     let opts = la_console::console::Options {
         timeout_secs: cli.timeout_secs,
         max_output_bytes: cli.max_output_bytes,
-        trusted_file: cli.trusted_file,
-        trusted_sha256: cli.trusted_sha256,
+        // Phase 1 : `trusted` indisponible (D1.5), aucun manifeste chargé.
+        trusted_file: None,
+        trusted_sha256: None,
         sensibles_file: cli.sensibles_file,
         secrets_file: cli.secrets_file,
     };

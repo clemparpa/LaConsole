@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
-use crate::commands::{execute, Ctx, ErrorKind, Limits};
+use crate::commands::{check_available, execute, Ctx, ErrorKind, Limits};
 use crate::resolve::Resolver;
 use crate::trusted::TrustedRegistry;
 
@@ -132,7 +132,7 @@ fn handle_line(line: &str, ctx: &Ctx) -> Response {
             let vars = HashMap::new();
             match crate::parse::parse_input(&req.cmd, &vars) {
                 Err(err) => denied(err.to_string()),
-                Ok(node) => match execute(&node, ctx) {
+                Ok(node) => match check_available(&node).and_then(|()| execute(&node, ctx)) {
                     Ok(outcome) => Response {
                         ok: outcome.code == 0,
                         code: outcome.code,

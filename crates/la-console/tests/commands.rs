@@ -105,6 +105,7 @@ fn e2e_seq_chains_cat_commands() {
 }
 
 #[test]
+#[ignore = "phase 1 : écriture et http indisponibles (D1.5), à réactiver en phase 4"]
 fn e2e_redirect_roundtrip_through_file_sink() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("in.txt"), "payload\n").unwrap();
@@ -182,6 +183,7 @@ fn e2e_echo_prints_text() {
 }
 
 #[test]
+#[ignore = "phase 1 : écriture et http indisponibles (D1.5), à réactiver en phase 4"]
 fn e2e_echo_redirect_roundtrip() {
     let dir = tempfile::tempdir().unwrap();
     let mut session = Session::spawn(dir.path());
@@ -223,6 +225,7 @@ fn e2e_grep_finds_matches_and_denies_escape() {
 }
 
 #[test]
+#[ignore = "phase 1 : écriture et http indisponibles (D1.5), à réactiver en phase 4"]
 fn e2e_sub_rewrites_then_cat_reads_back() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.txt"), "hello world\n").unwrap();
@@ -237,6 +240,7 @@ fn e2e_sub_rewrites_then_cat_reads_back() {
 }
 
 #[test]
+#[ignore = "phase 1 : écriture et http indisponibles (D1.5), à réactiver en phase 4"]
 fn e2e_http_localhost_only() {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
@@ -329,15 +333,11 @@ fn e2e_help_lists_every_command_with_all_its_syntaxes() {
     for expected in [
         "cat <path...>",
         "echo <text>",
-        "echo <text> > <path>",
         "ls [path...]",
         "ls [path...] --all",
         "grep <pattern> <path...>",
         "grep <pattern> <path...> --all",
         "sed s/<pat>/<repl>/[g] <path...>",
-        "sed -i s/<pat>/<repl>/[g] <path...>",
-        "sub <pattern> <replacement> <path...>",
-        "http <METHOD> <url>",
         "head [-n N] [path...]",
         "tail [-n N] [path...]",
         "wc [-l|-w|-c] [path...]",
@@ -345,7 +345,6 @@ fn e2e_help_lists_every_command_with_all_its_syntaxes() {
         "uniq [-c] [path...]",
         "cut -d <sep> -f <n[,m...]> [path...]",
         "tr <from> <to> [path...]",
-        "trusted <name>",
         "help",
     ] {
         assert!(
@@ -364,7 +363,7 @@ fn e2e_help_specific_command_shows_only_its_syntaxes() {
     assert_eq!(resp["code"], 0);
     let stdout = resp["stdout"].as_str().unwrap();
     assert!(stdout.contains("echo <text>"));
-    assert!(stdout.contains("echo <text> > <path>"));
+    assert!(!stdout.contains("> <path>"));
     assert!(!stdout.contains("cat <path...>"));
 }
 
@@ -395,6 +394,7 @@ fn e2e_sed_print_mode_previews_without_touching_file() {
 }
 
 #[test]
+#[ignore = "phase 1 : écriture et http indisponibles (D1.5), à réactiver en phase 4"]
 fn e2e_sed_in_place_rewrites_file() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.txt"), "foo\n").unwrap();
@@ -604,10 +604,7 @@ fn e2e_stream_filters_full_pipeline() {
     let resp = session.send("head -n 1 < data.csv");
     assert_eq!(resp["stdout"], "row01:val1\n");
 
-    let resp = session.send("cat log.txt | tail -n 1 > last.txt");
-    assert_eq!(resp["ok"], true);
-    assert_eq!(resp["code"], 0);
-    let resp = session.send("cat last.txt");
+    let resp = session.send("cat log.txt | tail -n 1");
     assert_eq!(resp["stdout"], "OK\n");
 }
 

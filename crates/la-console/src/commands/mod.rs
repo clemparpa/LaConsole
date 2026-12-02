@@ -310,8 +310,6 @@ pub static COMMANDS: &[CommandSpec] = &[
         syntaxes: &[
             "cat <path...>",
             "cat < <path>",
-            "cat <path...> > <path>",
-            "cat <path...> >> <path>",
         ],
         summary: "print file contents (bounded read, globs allowed)",
         run: cat::run,
@@ -320,10 +318,8 @@ pub static COMMANDS: &[CommandSpec] = &[
         name: "echo",
         syntaxes: &[
             "echo <text>",
-            "echo <text> > <path>",
-            "echo <text> >> <path>",
         ],
-        summary: "print text, optionally redirected into a file",
+        summary: "print text",
         run: echo::run,
     },
     CommandSpec {
@@ -334,8 +330,6 @@ pub static COMMANDS: &[CommandSpec] = &[
             "grep -e <pattern>... [path...]",
             "grep <pattern> <path...> --all",
             "grep [flags] <pattern> < <path>",
-            "grep [flags] <pattern> [path...] > <path>",
-            "grep [flags] <pattern> [path...] >> <path>",
         ],
         summary: "search files, ERE dialect; flags: -i -v -w -x -F -c -o -l -L -q -m N -B/-A/-C N (-n always on, -a = --all, -f FILE reads patterns from FILE); file filters --include/--exclude/--exclude-dir GLOB, --exclude-from FILE (recursive only, gitignore globs); .gitignore respected unless --all",
         run: grep::run,
@@ -351,7 +345,6 @@ pub static COMMANDS: &[CommandSpec] = &[
         syntaxes: &[
             "json <selector> [path...]",
             "json <selector> < <path>",
-            "json <selector> [path...] > <path>",
         ],
         summary: "extract a JSON field (selector a.b[0].c, '.' = whole document); reads pipe/'<' input when no path; bounded depth, fail-closed parse",
         run: json::run,
@@ -361,8 +354,6 @@ pub static COMMANDS: &[CommandSpec] = &[
         syntaxes: &[
             "ls [path...]",
             "ls [path...] --all",
-            "ls [path...] > <path>",
-            "ls [path...] >> <path>",
         ],
         summary: "list directory entries (.gitignore respected unless --all)",
         run: ls::run,
@@ -371,10 +362,9 @@ pub static COMMANDS: &[CommandSpec] = &[
         name: "sed",
         syntaxes: &[
             "sed s/<pat>/<repl>/[g] <path...>",
-            "sed -i s/<pat>/<repl>/[g] <path...>",
-            "sed s/<pat>/<repl>/[g] (no path: pipe stream only, after '|') [> <path>]",
+            "sed s/<pat>/<repl>/[g] (no path: pipe stream only, after '|')",
         ],
-        summary: "restricted sed (s///[g] only, ERE): prints transformed content to stdout, -i rewrites files in place (standalone only); without a path, transforms the pipe/`<` input when after '|'",
+        summary: "restricted sed (s///[g] only, ERE): prints transformed content to stdout; without a path, transforms the pipe/`<` input when after '|'",
         run: sed::run,
     },
     CommandSpec {
@@ -388,7 +378,6 @@ pub static COMMANDS: &[CommandSpec] = &[
         syntaxes: &[
             "cut -d <sep> -f <n[,m...]> [path...]",
             "cut -d <sep> -f <n[,m...]> < <path>",
-            "cut -d <sep> -f <n[,m...]> [path...] > <path>",
         ],
         summary: "extract fields (1-char delimiter, bounded list) from each line; reads pipe/stdin when no path",
         run: cut::run,
@@ -398,7 +387,6 @@ pub static COMMANDS: &[CommandSpec] = &[
         syntaxes: &[
             "head [-n N] [path...]",
             "head [-n N] < <path>",
-            "head [-n N] [path...] > <path>",
         ],
         summary: "print the first N lines (default 10, N bounded); streaming",
         run: head::run,
@@ -408,7 +396,6 @@ pub static COMMANDS: &[CommandSpec] = &[
         syntaxes: &[
             "sort [-r] [path...]",
             "sort [-r] < <path>",
-            "sort [-r] [path...] > <path>",
         ],
         summary: "sort lines lexicographically (UTF-8), -r reverses; buffered lines bounded by max_stream_lines",
         run: sort::run,
@@ -418,7 +405,6 @@ pub static COMMANDS: &[CommandSpec] = &[
         syntaxes: &[
             "tail [-n N] [path...]",
             "tail [-n N] < <path>",
-            "tail [-n N] [path...] > <path>",
         ],
         summary: "print the last N lines (default 10, N bounded); bounded ring buffer",
         run: tail::run,
@@ -428,7 +414,6 @@ pub static COMMANDS: &[CommandSpec] = &[
         syntaxes: &[
             "tr <from> <to> [path...]",
             "tr <from> <to> < <path>",
-            "tr <from> <to> [path...] > <path>",
         ],
         summary: "translate characters (simple ranges like a-z, bounded sets); UTF-8 in/out",
         run: tr::run,
@@ -438,7 +423,6 @@ pub static COMMANDS: &[CommandSpec] = &[
         syntaxes: &[
             "uniq [-c] [path...]",
             "uniq [-c] < <path>",
-            "uniq [-c] [path...] > <path>",
         ],
         summary: "drop adjacent duplicate lines (-c prefixes the run count); streaming",
         run: uniq::run,
@@ -448,7 +432,6 @@ pub static COMMANDS: &[CommandSpec] = &[
         syntaxes: &[
             "wc [-l|-w|-c] [path...]",
             "wc [-l|-w|-c] < <path>",
-            "wc [-l|-w|-c] [path...] > <path>",
         ],
         summary: "count lines/words/bytes of the input (all three by default); streaming",
         run: wc::run,
@@ -476,6 +459,61 @@ pub static COMMANDS: &[CommandSpec] = &[
         run: help::run,
     },
 ];
+
+/// Commandes offertes à l'agent en phase 1 : console en lecture seule
+/// (décision D1.5, `docs/phases/decisions/phase-1.md`). Liste d'autorisation :
+/// toute commande absente est refusée. `trusted`, `http`, `sub` et `tee`
+/// restent dans [`COMMANDS`] pour les phases suivantes, mais l'agent ne peut
+/// pas les atteindre, et aucune option ne les réactive.
+pub const AVAILABLE_COMMANDS: &[&str] = &[
+    "cat", "cut", "echo", "grep", "head", "help", "json", "ls", "sed", "sort", "tail", "tr",
+    "uniq", "wc",
+];
+
+pub fn is_available(name: &str) -> bool {
+    AVAILABLE_COMMANDS.contains(&name)
+}
+
+/// Vérifie, avant toute exécution, qu'une ligne n'utilise que ce qui est
+/// disponible en phase 1 : commandes de [`AVAILABLE_COMMANDS`], sans
+/// redirection vers un fichier ni `sed -i`. Appelée par la console sur l'arbre
+/// complet, avant que la moindre commande de la ligne ne s'exécute.
+pub fn check_available(node: &Node) -> Result<(), ExecError> {
+    let unavailable = |what: &str| ExecError::Denied(format!("commande indisponible: {what}"));
+    let cmds: Vec<&SimpleCommand> = match node {
+        Node::Simple(cmd) => vec![cmd],
+        Node::Pipe(cmds) => cmds.iter().collect(),
+        Node::Seq(nodes) => {
+            for child in nodes {
+                check_available(child)?;
+            }
+            return Ok(());
+        }
+    };
+    for cmd in cmds {
+        let name = cmd.argv[0].text.as_str();
+        if COMMANDS.iter().any(|spec| spec.name == name) && !is_available(name) {
+            return Err(unavailable(name));
+        }
+        for redir in &cmd.redirects {
+            if matches!(
+                redir,
+                Redirect::Out { .. } | Redirect::All { .. } | Redirect::Err { .. }
+            ) {
+                return Err(unavailable("redirection vers un fichier"));
+            }
+        }
+        if name == "sed"
+            && cmd.argv[1..]
+                .iter()
+                .take_while(|arg| arg.text.starts_with('-'))
+                .any(|arg| arg.text == "-i")
+        {
+            return Err(unavailable("sed -i"));
+        }
+    }
+    Ok(())
+}
 
 fn dispatch(
     cmd: &SimpleCommand,
