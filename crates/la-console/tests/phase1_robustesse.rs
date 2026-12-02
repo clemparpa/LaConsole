@@ -1,5 +1,8 @@
 //! Phase 1, robustesse en lecture : aucune entrée ne doit arrêter la console.
 
+// Les tests créent et relisent leurs fichiers directement.
+#![allow(clippy::disallowed_methods)]
+
 mod common;
 
 use common::{stdout, Session};

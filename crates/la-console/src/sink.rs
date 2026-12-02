@@ -197,6 +197,7 @@ pub struct FileSink {
 }
 
 impl FileSink {
+    #[allow(clippy::disallowed_methods)] // écriture, indisponible en phase 1 (D1.5), reprise en phase 4
     pub fn create(
         resolver: &Resolver,
         rel_path: &str,
@@ -344,6 +345,7 @@ pub const MAX_SECRETS_FILE_BYTES: usize = 1024 * 1024;
 /// Loads the known secrets (one per line, `#` comments and blank lines
 /// ignored, strict UTF-8, file size bounded to `MAX_SECRETS_FILE_BYTES`).
 /// Fail-closed: any error aborts the load.
+#[allow(clippy::disallowed_methods)] // masquage par valeur, retiré par D1.9
 pub fn load_secrets(path: &Path) -> std::io::Result<Vec<String>> {
     let file = File::open(path)?;
     let mut content = String::new();

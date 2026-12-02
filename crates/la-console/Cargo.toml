@@ -21,6 +21,8 @@ thiserror = "2"
 path-slash = "0.2"
 toml = "1.2.2"
 wax = "0.7"
+cap-std = "3"
+same-file = "1"
 
 [dev-dependencies]
 proptest = "1"
@@ -32,3 +34,6 @@ proptest = "1"
 [target.'cfg(windows)'.dependencies]
 dunce = "1"
 winapi-util = "0.1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

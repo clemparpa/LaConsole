@@ -44,6 +44,20 @@ pub fn hardlink_escape(root: &Path, target: &Path) -> bool {
     }
 }
 
+/// Lecture (D1.6) : refuse seulement une cible sur un autre périphérique que
+/// la racine ; un fichier à liens multiples (pnpm) reste lisible.
+/// Incertitude : refus.
+pub fn foreign_device(root: &Path, target: &Path) -> bool {
+    let (Ok(root_meta), Ok(target_meta)) = (fs::metadata(root), fs::symlink_metadata(target))
+    else {
+        return true;
+    };
+    match (file_id(&root_meta), file_id(&target_meta)) {
+        (Some(root_id), Some(target_id)) => hardlink_escape_ids(&root_id, &target_id),
+        _ => true,
+    }
+}
+
 pub fn shell() -> Option<&'static str> {
     Some("/bin/sh")
 }

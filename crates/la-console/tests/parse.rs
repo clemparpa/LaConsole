@@ -1,3 +1,6 @@
+// Les tests créent et relisent leurs fichiers directement.
+#![allow(clippy::disallowed_methods)]
+
 use la_console::parse::{
     all_commands, has_glob, parse_input, pipe_has_misplaced_trusted, pipe_has_stream_forbidden,
     pipe_has_trusted, ParseError,

@@ -1,8 +1,5 @@
-use std::fs;
-
-use super::{
-    check_read_bound, collect_paths, read_bounded, resolve_read_target, Ctx, ExecError, RawOutput,
-};
+use super::{check_read_bound, collect_paths, open_read, read_bounded, Ctx, ExecError, RawOutput};
+use crate::access::{AccessError, Opened};
 use crate::parse::{Arg, SimpleCommand};
 use grep::matcher::Matcher;
 
@@ -550,6 +547,7 @@ pub(crate) fn run(
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let mut found_any = false;
+    let mut skipped_sensitive = 0usize;
     let mut global = 0usize;
     let limit = ctx.limits.max_grep_matches;
     let sep = opts.group_separator.clone();
@@ -596,6 +594,7 @@ pub(crate) fn run(
                     )));
                 }
                 found_any |= st.found;
+                skipped_sensitive += st.skipped_sensitive;
             }
             Err(ExecError::Denied(msg)) => return Err(ExecError::Denied(msg)),
             Err(ExecError::Limit(msg)) => return Err(ExecError::Limit(msg)),
@@ -603,6 +602,11 @@ pub(crate) fn run(
                 stderr.extend_from_slice(format!("grep: {msg}\n").as_bytes());
             }
         }
+    }
+    match skipped_sensitive {
+        0 => {}
+        1 => stderr.extend_from_slice("grep: 1 fichier sensible ignoré\n".as_bytes()),
+        n => stderr.extend_from_slice(format!("grep: {n} fichiers sensibles ignorés\n").as_bytes()),
     }
     let code = if found_any { 0 } else { 1 };
     Ok(RawOutput {
@@ -617,6 +621,8 @@ struct FileStats {
     found: bool,
     count: u64,
     overflow: bool,
+    /// Fichiers sensibles ignorés pendant un parcours récursif (D1.4).
+    skipped_sensitive: usize,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -634,99 +640,105 @@ fn search_target(
     global: &mut usize,
     limit: usize,
 ) -> Result<FileStats, ExecError> {
-    let (target, meta) = resolve_read_target(ctx, rel)?;
-    if meta.is_dir() {
-        let mut walker = ignore::WalkBuilder::new(&target);
-        walker
-            .follow_links(false)
-            .parents(false)
-            .require_git(false)
-            .hidden(!all)
-            .ignore(!all)
-            .git_ignore(!all)
-            .git_global(!all)
-            .git_exclude(!all);
-        let files_filter = filters.files.clone();
-        let dirs_filter = filters.dirs.clone();
-        walker.filter_entry(move |entry| {
-            if entry.depth() == 0 {
-                return true;
-            }
-            if entry.file_type().is_some_and(|ft| ft.is_dir()) {
-                if let Some(dirs) = &dirs_filter {
-                    return !dirs.matched(entry.path(), true).is_ignore();
-                }
-                return true;
-            }
-            if let Some(files) = &files_filter {
-                return !files.matched(entry.path(), false).is_ignore();
-            }
-            true
-        });
-        let mut files: Vec<(String, std::path::PathBuf)> = Vec::new();
-        for entry in walker.build() {
-            let entry = entry.map_err(|err| ExecError::Fail(format!("{rel}: {err}")))?;
-            if entry.depth() == 0 || !entry.file_type().is_some_and(|ft| ft.is_file()) {
-                continue;
-            }
-            if files.len() > ctx.limits.max_grep_files {
-                return Err(ExecError::Limit(format!(
-                    "grep: too many files (max {})",
-                    ctx.limits.max_grep_files
-                )));
-            }
-            let Ok(rel) = entry.path().strip_prefix(ctx.resolver.root()) else {
-                continue;
-            };
-            let entry_rel = crate::platform::path_to_slash(rel);
-            if ctx.resolver.resolve(&entry_rel).is_err() {
-                continue;
-            }
-            files.push((entry_rel, entry.path().to_path_buf()));
-        }
-        files.sort();
-        let mut agg = FileStats::default();
-        for (entry_rel, entry_path) in files {
-            let fmeta = fs::metadata(&entry_path)
-                .map_err(|err| ExecError::Fail(format!("{entry_rel}: {err}")))?;
-            check_read_bound(ctx, &entry_rel, &fmeta)?;
-            let st = search_file(
+    let target = match open_read(ctx, rel)? {
+        Opened::File(opened) => {
+            check_read_bound(ctx, rel, opened.len)?;
+            return search_file(
                 searcher,
                 matcher,
                 mode,
                 only_matching,
                 sep,
-                &entry_rel,
-                &entry_path,
+                rel,
+                &opened.file,
                 out,
                 global,
                 limit,
-            )?;
-            agg.found |= st.found;
-            agg.count += st.count;
-            if st.overflow {
-                agg.overflow = true;
-                return Ok(agg);
-            }
+            );
         }
-        Ok(agg)
-    } else if meta.is_file() {
-        check_read_bound(ctx, rel, &meta)?;
-        search_file(
+        Opened::Dir(target) => target,
+    };
+    let mut walker = ignore::WalkBuilder::new(&target);
+    walker
+        .follow_links(false)
+        .parents(false)
+        .require_git(false)
+        .hidden(!all)
+        .ignore(!all)
+        .git_ignore(!all)
+        .git_global(!all)
+        .git_exclude(!all);
+    let files_filter = filters.files.clone();
+    let dirs_filter = filters.dirs.clone();
+    walker.filter_entry(move |entry| {
+        if entry.depth() == 0 {
+            return true;
+        }
+        if entry.file_type().is_some_and(|ft| ft.is_dir()) {
+            if let Some(dirs) = &dirs_filter {
+                return !dirs.matched(entry.path(), true).is_ignore();
+            }
+            return true;
+        }
+        if let Some(files) = &files_filter {
+            return !files.matched(entry.path(), false).is_ignore();
+        }
+        true
+    });
+    let mut files: Vec<String> = Vec::new();
+    for entry in walker.build() {
+        let entry = entry.map_err(|err| ExecError::Fail(format!("{rel}: {err}")))?;
+        if entry.depth() == 0 || !entry.file_type().is_some_and(|ft| ft.is_file()) {
+            continue;
+        }
+        if files.len() > ctx.limits.max_grep_files {
+            return Err(ExecError::Limit(format!(
+                "grep: too many files (max {})",
+                ctx.limits.max_grep_files
+            )));
+        }
+        let Ok(rel) = entry.path().strip_prefix(ctx.resolver.root()) else {
+            continue;
+        };
+        files.push(crate::platform::path_to_slash(rel));
+    }
+    files.sort();
+    let mut agg = FileStats::default();
+    for entry_rel in files {
+        // Parcours récursif (D1.4) : un fichier sensible est ignoré et
+        // compté, jamais lu, même avec `--all`. Tout passe par le point
+        // d'accès unique.
+        let opened = match crate::access::open_file(&ctx.resolver, &ctx.sensibles, &entry_rel) {
+            Ok(opened) => opened,
+            Err(AccessError::Sensitive(_)) => {
+                agg.skipped_sensitive += 1;
+                continue;
+            }
+            // Chemin modifié pendant le parcours ou fichier spécial : ignoré.
+            Err(AccessError::Denied(_)) => continue,
+            Err(err) => return Err(err.into()),
+        };
+        check_read_bound(ctx, &entry_rel, opened.len)?;
+        let st = search_file(
             searcher,
             matcher,
             mode,
             only_matching,
             sep,
-            rel,
-            &target,
+            &entry_rel,
+            &opened.file,
             out,
             global,
             limit,
-        )
-    } else {
-        Err(ExecError::Fail(format!("{rel}: not a regular file")))
+        )?;
+        agg.found |= st.found;
+        agg.count += st.count;
+        if st.overflow {
+            agg.overflow = true;
+            return Ok(agg);
+        }
     }
+    Ok(agg)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -767,7 +779,7 @@ fn search_file(
     only_matching: bool,
     sep: &str,
     rel: &str,
-    path: &std::path::Path,
+    file: &std::fs::File,
     out: &mut Vec<u8>,
     global: &mut usize,
     limit: usize,
@@ -784,7 +796,7 @@ fn search_file(
         limit,
     };
     searcher
-        .search_path(matcher, path, &mut sink)
+        .search_file(matcher, file, &mut sink)
         .map_err(|err| ExecError::Fail(format!("{rel}: {err}")))?;
     Ok(sink.stats)
 }

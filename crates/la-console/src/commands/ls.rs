@@ -1,6 +1,5 @@
-use std::fs;
-
-use super::{check_read_path, collect_paths, Ctx, ExecError, RawOutput};
+use super::{collect_paths, open_read, Ctx, ExecError, RawOutput};
+use crate::access::Opened;
 use crate::parse::{Arg, SimpleCommand};
 
 pub(crate) fn run(
@@ -50,12 +49,13 @@ pub(crate) fn run(
 }
 
 fn list_one(ctx: &Ctx, rel: &str, all: bool, out: &mut Vec<u8>) -> Result<(), ExecError> {
-    let target = check_read_path(ctx, rel)?;
-    let meta = fs::metadata(&target).map_err(|err| ExecError::Fail(format!("{rel}: {err}")))?;
-    if !meta.is_dir() {
-        out.extend_from_slice(format!("{rel}\n").as_bytes());
-        return Ok(());
-    }
+    let target = match open_read(ctx, rel)? {
+        Opened::Dir(target) => target,
+        Opened::File(_) => {
+            out.extend_from_slice(format!("{rel}\n").as_bytes());
+            return Ok(());
+        }
+    };
     let mut walker = ignore::WalkBuilder::new(&target);
     walker
         .max_depth(Some(1))
@@ -78,7 +78,7 @@ fn list_one(ctx: &Ctx, rel: &str, all: bool, out: &mut Vec<u8>) -> Result<(), Ex
         };
         if let Ok(rel) = entry.path().strip_prefix(ctx.resolver.root()) {
             let entry_rel = crate::platform::path_to_slash(rel);
-            if ctx.resolver.resolve(&entry_rel).is_err() {
+            if ctx.resolver.resolve_read(&entry_rel).is_err() {
                 continue;
             }
         }
@@ -104,6 +104,7 @@ mod tests {
     use crate::parse::parse_input;
     use crate::resolve::Resolver;
     use std::collections::HashMap;
+    use std::fs;
 
     fn run_cmd(dir: &tempfile::TempDir, cmd: &str) -> Result<super::super::ExecOutcome, ExecError> {
         let resolver = Resolver::new(dir.path()).unwrap();

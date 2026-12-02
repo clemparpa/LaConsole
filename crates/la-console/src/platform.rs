@@ -26,8 +26,8 @@ use macos as imp;
 use windows as imp;
 
 pub use imp::{
-    canonicalize, default_path_entries, exit_code, file_id, file_id_of_path, hardlink_escape,
-    kill_process_tree, set_new_process_group, shell,
+    canonicalize, default_path_entries, exit_code, file_id, file_id_of_path, foreign_device,
+    hardlink_escape, kill_process_tree, set_new_process_group, shell,
 };
 
 /// Stable cross-OS file identity: macOS/Linux `dev`/`ino`, Windows volume serial

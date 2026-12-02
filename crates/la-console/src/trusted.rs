@@ -116,6 +116,7 @@ pub struct TrustedRegistry {
 }
 
 impl TrustedRegistry {
+    #[allow(clippy::disallowed_methods)] // manifeste trusted, indisponible en phase 1 (D1.5)
     pub fn load(
         path: &Path,
         expected_sha256: Option<String>,
@@ -151,6 +152,7 @@ impl TrustedRegistry {
         }
     }
 
+    #[allow(clippy::disallowed_methods)] // manifeste trusted, indisponible en phase 1 (D1.5)
     fn current_sha256(&self) -> Result<String, TrustedError> {
         let bytes = std::fs::read(&self.path)?;
         Ok(sha256_hex(&bytes))

@@ -17,9 +17,7 @@ pub mod tr;
 pub mod uniq;
 pub mod wc;
 
-use std::fs;
 use std::io::Read;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -627,17 +625,32 @@ pub(crate) fn collect_paths<'a>(
     Ok(paths)
 }
 
-pub(crate) fn resolve_read_target(
-    ctx: &Ctx,
-    rel: &str,
-) -> Result<(PathBuf, fs::Metadata), ExecError> {
-    let target = check_read_path(ctx, rel)?;
-    let meta = fs::metadata(&target).map_err(|err| ExecError::Fail(format!("{rel}: {err}")))?;
-    Ok((target, meta))
+impl From<crate::access::AccessError> for ExecError {
+    fn from(err: crate::access::AccessError) -> Self {
+        match err {
+            crate::access::AccessError::Denied(msg) => ExecError::Denied(msg),
+            err @ crate::access::AccessError::Sensitive(_) => ExecError::Denied(err.to_string()),
+            crate::access::AccessError::Fail(msg) => ExecError::Fail(msg),
+        }
+    }
 }
 
-pub(crate) fn check_read_bound(ctx: &Ctx, rel: &str, meta: &fs::Metadata) -> Result<(), ExecError> {
-    if meta.len() > ctx.limits.max_read_bytes as u64 {
+/// Ouvre `rel` par le point d'accès unique ([`crate::access`]).
+pub(crate) fn open_read(ctx: &Ctx, rel: &str) -> Result<crate::access::Opened, ExecError> {
+    Ok(crate::access::open(&ctx.resolver, &ctx.sensibles, rel)?)
+}
+
+/// Ouvre le fichier ordinaire `rel` par le point d'accès unique.
+pub(crate) fn open_read_file(ctx: &Ctx, rel: &str) -> Result<crate::access::OpenedFile, ExecError> {
+    Ok(crate::access::open_file(
+        &ctx.resolver,
+        &ctx.sensibles,
+        rel,
+    )?)
+}
+
+pub(crate) fn check_read_bound(ctx: &Ctx, rel: &str, len: u64) -> Result<(), ExecError> {
+    if len > ctx.limits.max_read_bytes as u64 {
         return Err(ExecError::Limit(format!(
             "{rel}: file too large ({} bytes max)",
             ctx.limits.max_read_bytes
@@ -647,14 +660,11 @@ pub(crate) fn check_read_bound(ctx: &Ctx, rel: &str, meta: &fs::Metadata) -> Res
 }
 
 pub(crate) fn read_bounded(ctx: &Ctx, rel: &str) -> Result<Vec<u8>, ExecError> {
-    let (target, meta) = resolve_read_target(ctx, rel)?;
-    if !meta.is_file() {
-        return Err(ExecError::Fail(format!("{rel}: not a regular file")));
-    }
-    check_read_bound(ctx, rel, &meta)?;
+    let opened = open_read_file(ctx, rel)?;
+    check_read_bound(ctx, rel, opened.len)?;
     // `take(limit + 1)` caps the actual read even if the file grew between
     // the metadata check and the read (no unbounded read into memory).
-    let file = fs::File::open(&target).map_err(|err| ExecError::Fail(format!("{rel}: {err}")))?;
+    let file = opened.file;
     let mut bytes = Vec::new();
     file.take((ctx.limits.max_read_bytes + 1) as u64)
         .read_to_end(&mut bytes)
@@ -915,6 +925,7 @@ mod bound_tests {
     use super::*;
     use crate::parse::parse_input;
     use std::collections::HashMap;
+    use std::fs;
 
     fn ctx_with(dir: &tempfile::TempDir, limits: Limits) -> Ctx {
         Ctx {
@@ -1030,6 +1041,7 @@ mod helper_tests {
     use super::*;
     use crate::parse::parse_input;
     use std::collections::HashMap;
+    use std::fs;
 
     fn make_ctx(
         resolver: Resolver,

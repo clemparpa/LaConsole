@@ -75,6 +75,7 @@ impl Config {
     }
 
     /// Charge `la-console.toml` à la racine `root`.
+    #[allow(clippy::disallowed_methods)] // lu par la console au démarrage, jamais par l'agent
     pub fn load(root: &Path) -> Result<Self, ConfigError> {
         let path = root.join(CONFIG_FILE);
         let file = match std::fs::File::open(&path) {
@@ -97,6 +98,7 @@ impl Config {
 
 /// Écrit le `la-console.toml` de base dans `root`. Ne remplace jamais un
 /// fichier existant.
+#[allow(clippy::disallowed_methods)] // écrit par `la-console init`, jamais par l'agent
 pub fn init(root: &Path) -> Result<PathBuf, ConfigError> {
     let path = root.join(CONFIG_FILE);
     let mut file = match OpenOptions::new().write(true).create_new(true).open(&path) {

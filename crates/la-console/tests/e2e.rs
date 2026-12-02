@@ -1,3 +1,6 @@
+// Les tests créent et relisent leurs fichiers directement.
+#![allow(clippy::disallowed_methods)]
+
 mod common;
 
 use std::io::{BufRead, BufReader, Write};

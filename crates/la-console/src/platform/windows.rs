@@ -57,6 +57,15 @@ pub fn hardlink_escape(root: &Path, target: &Path) -> bool {
 }
 
 /// No shell on Windows native in phase 1: `trusted` is denied fail-closed.
+/// Lecture (D1.6) : refuse seulement une cible sur un autre volume que la
+/// racine ; un fichier à liens multiples reste lisible. Incertitude : refus.
+pub fn foreign_device(root: &Path, target: &Path) -> bool {
+    match (file_info(root), file_info(target)) {
+        (Some((root_id, _)), Some((target_id, _))) => hardlink_escape_ids(&root_id, &target_id),
+        _ => true,
+    }
+}
+
 pub fn shell() -> Option<&'static str> {
     None
 }

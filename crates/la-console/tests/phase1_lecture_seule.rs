@@ -2,6 +2,9 @@
 //! l'écriture de fichiers et `http` sont indisponibles, sans option pour les
 //! réactiver.
 
+// Les tests créent et relisent leurs fichiers directement.
+#![allow(clippy::disallowed_methods)]
+
 mod common;
 
 use common::{assert_denied, stdout, Session};

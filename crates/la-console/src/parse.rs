@@ -672,7 +672,7 @@ pub fn expand_globs(
         // `resolve()` (accepts `/` everywhere, unlike a native `\` on macOS/Linux).
         let rel_str = crate::platform::path_to_slash(rel);
         resolver
-            .resolve(&rel_str)
+            .resolve_read(&rel_str)
             .map_err(|e| ParseError::GlobDenied(e.to_string()))?;
         matches.push(rel_str);
         if matches.len() > max_matches {

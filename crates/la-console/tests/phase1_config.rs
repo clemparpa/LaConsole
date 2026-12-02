@@ -1,5 +1,8 @@
 //! Phase 1 : `la-console.toml` (D1.1, D1.2, D1.3, D1.12, D1.13).
 
+// Les tests créent et relisent leurs fichiers directement.
+#![allow(clippy::disallowed_methods)]
+
 mod common;
 
 use std::ffi::OsStr;

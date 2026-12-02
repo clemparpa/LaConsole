@@ -4,6 +4,9 @@
 //! created), and a successful `tee` always writes the exact input inside the
 //! root while passing the stream through unchanged.
 
+// Les tests créent et relisent leurs fichiers directement.
+#![allow(clippy::disallowed_methods)]
+
 use la_console::commands::{execute, Ctx, ExecError, Limits};
 use la_console::parse::parse_input;
 use la_console::resolve::Resolver;

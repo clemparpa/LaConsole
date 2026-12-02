@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use crate::platform;
 
@@ -17,6 +18,8 @@ pub enum Denied {
     SymlinkEscape,
     #[error("hardlink or foreign device outside root")]
     HardlinkEscape,
+    #[error("':' refused in paths (alternate data streams)")]
+    Colon,
     #[error("i/o error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -24,12 +27,19 @@ pub enum Denied {
 #[derive(Clone)]
 pub struct Resolver {
     root: PathBuf,
+    /// Racine ouverte avec `cap-std` : toute ouverture passe par elle et ne
+    /// peut pas en sortir, même si un chemin change entre la vérification et
+    /// l'ouverture (D1.8).
+    dir: Arc<cap_std::fs::Dir>,
 }
 
 impl Resolver {
     pub fn new(root: &Path) -> Result<Self, Denied> {
+        let root = platform::canonicalize(root)?;
+        let dir = cap_std::fs::Dir::open_ambient_dir(&root, cap_std::ambient_authority())?;
         Ok(Self {
-            root: platform::canonicalize(root)?,
+            root,
+            dir: Arc::new(dir),
         })
     }
 
@@ -37,10 +47,27 @@ impl Resolver {
         &self.root
     }
 
+    pub(crate) fn root_dir(&self) -> &cap_std::fs::Dir {
+        &self.dir
+    }
+
+    /// Résolution pour écrire : refuse aussi les fichiers à liens multiples.
     pub fn resolve(&self, input: &str) -> Result<PathBuf, Denied> {
         let raw = normalize(input)?;
         let target = canonical_within(&self.root, &raw)?;
         check_hardlink(&self.root, &target)?;
+        Ok(target)
+    }
+
+    /// Résolution pour lire : un fichier à liens multiples est accepté
+    /// (D1.6, dépendances installées par pnpm) ; une cible sur un autre
+    /// périphérique que la racine reste refusée.
+    pub fn resolve_read(&self, input: &str) -> Result<PathBuf, Denied> {
+        let raw = normalize(input)?;
+        let target = canonical_within(&self.root, &raw)?;
+        if fs::symlink_metadata(&target).is_ok() && platform::foreign_device(&self.root, &target) {
+            return Err(Denied::HardlinkEscape);
+        }
         Ok(target)
     }
 }
@@ -57,6 +84,11 @@ fn normalize(input: &str) -> Result<PathBuf, Denied> {
     // UNC/verbatim prefix) is never a valid input for the confinement.
     if platform::looks_like_windows_path(input) {
         return Err(Denied::WindowsPath);
+    }
+    // Règle générique D1.10 : `:` n'a d'usage que pour les flux alternatifs
+    // NTFS ; il est refusé partout, sur toutes les plateformes.
+    if input.contains(':') {
+        return Err(Denied::Colon);
     }
     let mut normalized = PathBuf::new();
     for component in Path::new(input).components() {

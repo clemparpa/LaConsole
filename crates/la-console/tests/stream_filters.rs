@@ -3,6 +3,9 @@
 //! yield a successful read outside the root, and invalid UTF-8 is always a
 //! `fail`.
 
+// Les tests créent et relisent leurs fichiers directement.
+#![allow(clippy::disallowed_methods)]
+
 use la_console::commands::{execute, Ctx, ExecError, Limits};
 use la_console::parse::parse_input;
 use la_console::resolve::Resolver;

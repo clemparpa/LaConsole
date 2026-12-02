@@ -1,3 +1,6 @@
+// Les tests créent et relisent leurs fichiers directement.
+#![allow(clippy::disallowed_methods)]
+
 use la_console::platform;
 use la_console::platform::testutil::symlink_or_skip;
 use la_console::resolve::{resolve, Denied};
