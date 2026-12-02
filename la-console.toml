@@ -1,0 +1,90 @@
+# Configuration de LaConsole pour ce dépôt.
+#
+# Généré par `la-console init`. Versionnez ce fichier : la console refuse de
+# démarrer sans lui. Tout ce qu'il contient est modifiable.
+
+[sensitive_files]
+# Fichiers que l'agent ne peut jamais lire, même avec `--all`.
+#
+# Motifs au format .gitignore, comparés sans tenir compte de la casse :
+# - un motif sans `/` s'applique à n'importe quelle profondeur (`.env`) ;
+# - un motif finissant par `/` désigne un dossier et tout son contenu ;
+# - un motif précédé de `!` rend un fichier à nouveau lisible.
+patterns = [
+    # Variables d'environnement. Les modèles restent lisibles.
+    ".env",
+    ".env.*",
+    "!.env.example",
+    "!.env.sample",
+    "!.env.template",
+
+    # Clés privées et certificats.
+    "*.pem",
+    "*.key",
+    "*.p12",
+    "*.pfx",
+    "id_rsa*",
+    "id_ed25519*",
+    "id_ecdsa*",
+
+    # Identifiants des gestionnaires de paquets et d'outils.
+    ".npmrc",
+    ".yarnrc.yml",
+    ".pypirc",
+    ".netrc",
+    ".git-credentials",
+
+    # Identifiants des fournisseurs cloud et des outils d'infrastructure.
+    ".aws/",
+    ".azure/",
+    ".gcloud/",
+    "**/.kube/config",
+    "**/.docker/config.json",
+
+    # État et variables Terraform.
+    "*.tfstate",
+    "*.tfvars",
+
+    # Fichiers de secrets génériques.
+    "secrets.*",
+    "credentials.*",
+]
+
+[secret_masking]
+# Masquage par format : la console remplace dans toutes ses sorties, messages
+# d'erreur compris, les chaînes qui ont la forme d'un jeton connu par
+# `[secret masqué : <format>]`. C'est un filet, pas une garantie.
+#
+# Chaque format : une expression régulière (syntaxe de la crate Rust `regex`).
+# Pour en désactiver un : `enabled = false`, ou supprimez sa section.
+# Pour en ajouter un : une nouvelle section `[secret_masking.formats.<nom>]`.
+# Les jetons JWT ne sont pas masqués par défaut : trop fréquents dans les
+# données de test.
+
+[secret_masking.formats.private-key]
+# Bloc de clé privée, de l'en-tête à la fin du bloc (ou du texte).
+pattern = '(?is)-----BEGIN[A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END[A-Z0-9 ]*PRIVATE KEY-----|\z)'
+
+[secret_masking.formats.github-token]
+pattern = '\b(?:ghp|gho|ghs)_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{20,255}\b'
+
+[secret_masking.formats.aws-access-key]
+pattern = '\bAKIA[0-9A-Z]{16}\b'
+
+[secret_masking.formats.slack-token]
+pattern = '\bxox[bp]-[A-Za-z0-9-]{10,}'
+
+[secret_masking.formats.stripe-live-key]
+pattern = '\bsk_live_[A-Za-z0-9]{10,}'
+
+[secret_masking.formats.anthropic-key]
+pattern = '\bsk-ant-[A-Za-z0-9_-]{20,}'
+
+[secret_masking.formats.openai-key]
+pattern = '\bsk-proj-[A-Za-z0-9_-]{20,}'
+
+[secret_masking.formats.google-api-key]
+pattern = '\bAIza[0-9A-Za-z_-]{35}'
+
+[secret_masking.formats.npm-token]
+pattern = '\bnpm_[A-Za-z0-9]{36}\b'
