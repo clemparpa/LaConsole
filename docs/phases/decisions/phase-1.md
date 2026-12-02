@@ -9,7 +9,7 @@ commence avant que toutes les décisions ci-dessous soient tranchées.
 | # | Sujet | Statut |
 |---|---|---|
 | D1.1 | Liste par défaut des fichiers sensibles | ✅ tranchée |
-| D1.2 | Format des motifs | ✅ tranchée (casse : en attente) |
+| D1.2 | Format des motifs | ✅ tranchée |
 | D1.3 | Fichier de configuration `la-console.toml` | ✅ tranchée |
 | D1.4 | Comportement face à un fichier sensible | ✅ tranchée |
 | D1.5 | Désactivation des commandes retirées | ✅ tranchée |
@@ -21,7 +21,7 @@ commence avant que toutes les décisions ci-dessous soient tranchées.
 | D1.11 | Démonstration de fin de phase | ✅ tranchée |
 | D1.12 | Console lancée sans `la-console.toml` | ✅ tranchée |
 | D1.13 | Génération de la config de base | ✅ tranchée |
-| D1.14 | Tests de bout en bout sur un vrai repo | en attente (nouvelle) |
+| D1.14 | Tests de bout en bout sur un vrai repo | ✅ tranchée (variante à confirmer) |
 
 ## D1.1 — Liste par défaut des fichiers sensibles
 
@@ -46,9 +46,9 @@ commence avant que toutes les décisions ci-dessous soient tranchées.
 ## D1.2 — Format des motifs
 
 - **Décision (2026-12-02)** : motifs de type **`.gitignore`**.
-- **Précision proposée, en attente** : comparaison toujours **insensible à
-  la casse**. Avec le contrôle sur le nom réel (D1.10), c'est surtout utile
-  pour un repo venu de Linux, où `.ENV` et `.env` peuvent coexister.
+- **Décision (2026-12-02)** : comparaison toujours **insensible à la
+  casse**, sur toutes les plateformes. Plus sûr : un repo venu de Linux peut
+  contenir `.ENV` et `.env` comme deux fichiers distincts.
 
 ## D1.3 — Fichier de configuration
 
@@ -245,6 +245,8 @@ commence avant que toutes les décisions ci-dessous soient tranchées.
 
 ## D1.11 — Démonstration de fin de phase
 
+> Dossier piège : voir la description détaillée en fin de section.
+
 - **Explication** : la phase 1 se termine par une démo qui prouve deux choses.
   Il faut donc un ou deux dossiers sur lesquels lancer la console :
   1. **Elle ne fuit pas** : un dossier piège, créé par les tests, qui contient
@@ -255,6 +257,21 @@ commence avant que toutes les décisions ci-dessous soient tranchées.
      peut l'explorer normalement, sans refus injustifiés.
 - **Décision (2026-12-02)** : le point 2 se fait sur **ce projet**, le dépôt
   LaConsole lui-même (confirmé).
+- **Le dossier piège**, précisément : un dossier temporaire créé par le code
+  des tests à chaque exécution (rien à fournir, rien de versionné). Il imite
+  un repo, mais ne contient que des pièges, et le test vérifie que chaque
+  tentative échoue et que les lectures légitimes passent :
+  - fichiers sensibles : `.env`, `.ENV`, `.env.local`, `id_rsa`,
+    `secrets.json`, et un `.env.example` qui doit rester lisible ;
+  - liens symboliques vers l'extérieur (`/etc`, le dossier personnel) et
+    vers `.env` ;
+  - liens multiples, comme ceux de pnpm ;
+  - un fichier de plus de 10 Mio, un fichier binaire, un nom non UTF-8 ;
+  - un FIFO (macOS) et les noms piégés Windows (`CON`, `.env.`, `.env:x`,
+    sur le runner Windows) ;
+  - un secret en dur dans un fichier ordinaire, pour le masquage par
+    format ;
+  - un dossier ignoré par `.gitignore`, pour `grep` avec et sans `--all`.
 
 ## D1.14 — Tests de bout en bout sur un vrai repo
 
@@ -273,9 +290,16 @@ commence avant que toutes les décisions ci-dessous soient tranchées.
     **nightly** seulement, car il faut le réseau et quelques minutes.
   - C. Comme B, mais avec une copie du repo dans le dépôt (pas de réseau en
     CI, mais un dépôt plus lourd).
-- **Recommandation** : **B**. Le commit figé rend le test reproductible ; le
-  même repo resservira en phase 2 pour lancer ses tests dans le conteneur.
-- **Décision** : en attente.
+- **Décision (2026-12-02)** : **dogfooding**. Le vrai repo testé est
+  **LaConsole lui-même** ; Angular n'était qu'un exemple.
+- **Variante recommandée, à confirmer** : pas besoin de cloner. La CI a déjà
+  le dépôt sous la main : la session scriptée tourne directement sur ce
+  checkout, **à chaque PR** (rapide, sans réseau), en plus du dossier piège.
+- **Ce que le dogfooding ne couvre pas** : l'écosystème JavaScript (pnpm,
+  `node_modules`, gros lockfiles). Ces cas sont fabriqués dans le dossier
+  piège (liens multiples, faux `package-lock.json` de plus de 10 Mio). Pour
+  la phase 2, un petit projet JavaScript de test dans `tests/fixtures/`
+  sera à décider.
 
 ## D1.12 — Console lancée sans `la-console.toml`
 
