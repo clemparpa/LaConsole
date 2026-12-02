@@ -164,10 +164,13 @@ tests échouent.
 
 **Critères de sortie**
 
-- Démo : un vrai projet Angular, `trusted test` en succès puis en échec, sur
-  Windows et macOS.
-- Démo : un `package.json` piégé ne lit rien hors du repo, n'écrit ni dans
-  `.git/` ni dans `trusted.toml`, et ne joint pas le réseau.
+- Démo (dogfooding) : sur ce dépôt, `trusted test` lance `cargo test` dans le
+  conteneur, en succès puis en échec, sur Windows et macOS. Aucun traitement
+  propre à une chaîne d'outils : ce qui marche pour `cargo` doit marcher
+  pour `npm`, `pytest`, etc.
+- Démo : un script de test piégé (`build.rs`, test Rust, ou `package.json`)
+  ne lit rien hors du repo, n'écrit ni dans `.git/` ni dans la config de la
+  console, et ne joint pas le réseau.
 - Sans moteur de conteneur, `trusted` est refusé avec un message clair.
 
 ### Phase 3 — Toutes les commandes du projet
@@ -195,8 +198,9 @@ après un changement de dépendances.
 
 **Critères de sortie**
 
-- Démo : sur deux vrais projets, l'agent enchaîne construire, linter, tester
-  sans intervention.
+- Démo : sur ce dépôt (`cargo build`, `cargo clippy`, `cargo test`) et sur
+  un projet d'une autre chaîne d'outils, l'agent enchaîne construire,
+  linter, tester sans intervention.
 - Démo : un changement de lockfile déclenche la réinstallation, puis les tests
   passent.
 

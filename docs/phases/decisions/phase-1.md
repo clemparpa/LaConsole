@@ -3,8 +3,8 @@
 Référence : [état des lieux 01](../etat-des-lieux/01-depart.md),
 [spec des phases](../README.md#phase-1--lire).
 
-Statut : **arbitrage en cours**. Aucune implémentation de la phase 1 ne
-commence avant que toutes les décisions ci-dessous soient tranchées.
+Statut : **toutes les décisions sont tranchées (2026-12-02)**.
+L'implémentation de la phase 1 peut commencer.
 
 | # | Sujet | Statut |
 |---|---|---|
@@ -21,7 +21,7 @@ commence avant que toutes les décisions ci-dessous soient tranchées.
 | D1.11 | Démonstration de fin de phase | ✅ tranchée |
 | D1.12 | Console lancée sans `la-console.toml` | ✅ tranchée |
 | D1.13 | Génération de la config de base | ✅ tranchée |
-| D1.14 | Tests de bout en bout sur un vrai repo | ✅ tranchée (variante à confirmer) |
+| D1.14 | Tests de bout en bout sur un vrai repo | ✅ tranchée |
 
 ## D1.1 — Liste par défaut des fichiers sensibles
 
@@ -292,14 +292,19 @@ commence avant que toutes les décisions ci-dessous soient tranchées.
     CI, mais un dépôt plus lourd).
 - **Décision (2026-12-02)** : **dogfooding**. Le vrai repo testé est
   **LaConsole lui-même** ; Angular n'était qu'un exemple.
-- **Variante recommandée, à confirmer** : pas besoin de cloner. La CI a déjà
-  le dépôt sous la main : la session scriptée tourne directement sur ce
-  checkout, **à chaque PR** (rapide, sans réseau), en plus du dossier piège.
-- **Ce que le dogfooding ne couvre pas** : l'écosystème JavaScript (pnpm,
-  `node_modules`, gros lockfiles). Ces cas sont fabriqués dans le dossier
-  piège (liens multiples, faux `package-lock.json` de plus de 10 Mio). Pour
-  la phase 2, un petit projet JavaScript de test dans `tests/fixtures/`
-  sera à décider.
+- **Mise en œuvre** : pas de clone. La session scriptée tourne directement
+  sur le checkout de la CI, **à chaque PR** (rapide, sans réseau), en plus
+  du dossier piège.
+- **Suite dans les phases suivantes** : le dogfooding continue avec les
+  commandes `trusted`. Dès la phase 2, la console lance les outils Rust de
+  ce dépôt (`cargo test`, `cargo build`, `cargo clippy`) dans le conteneur.
+  npm et Angular n'étaient que des exemples : la console doit fonctionner
+  avec **n'importe quelle chaîne d'outils**, sans traitement propre à l'une
+  d'elles.
+- **Ce que le dogfooding ne couvre pas** : les particularités de
+  l'écosystème JavaScript (pnpm, `node_modules`, gros lockfiles). En phase 1,
+  ces cas sont fabriqués dans le dossier piège (liens multiples, gros
+  fichiers).
 
 ## D1.12 — Console lancée sans `la-console.toml`
 
