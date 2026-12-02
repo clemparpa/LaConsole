@@ -1,4 +1,4 @@
-use super::{collect_paths, open_read, Ctx, ExecError, RawOutput};
+use super::{collect_names, open_read, Ctx, ExecError, RawOutput};
 use crate::access::Opened;
 use crate::parse::{Arg, SimpleCommand};
 
@@ -22,8 +22,8 @@ pub(crate) fn run(
             positional.push(arg);
         }
     }
-    let mut paths = collect_paths(ctx, positional.iter().copied())?;
-    if paths.is_empty() {
+    let mut paths = collect_names(ctx, positional.iter().copied())?.list;
+    if positional.is_empty() {
         paths.push(".".to_string());
     }
 
@@ -49,6 +49,19 @@ pub(crate) fn run(
 }
 
 fn list_one(ctx: &Ctx, rel: &str, all: bool, out: &mut Vec<u8>) -> Result<(), ExecError> {
+    // `ls` n'affiche que des noms, jamais de contenu : un fichier, même
+    // sensible, est affiché sans être ouvert (D1.4). Un dossier passe par le
+    // point d'accès unique ; entrer dans un dossier sensible est refusé.
+    let resolved = ctx
+        .resolver
+        .resolve_read(rel)
+        .map_err(|err| ExecError::Denied(format!("{rel}: {err}")))?;
+    let meta = std::fs::symlink_metadata(&resolved)
+        .map_err(|err| ExecError::Fail(format!("{rel}: {err}")))?;
+    if !meta.is_dir() {
+        out.extend_from_slice(format!("{rel}\n").as_bytes());
+        return Ok(());
+    }
     let target = match open_read(ctx, rel)? {
         Opened::Dir(target) => target,
         Opened::File(_) => {
@@ -179,11 +192,14 @@ mod tests {
     }
 
     #[test]
-    fn denies_sensitive_target() {
+    fn shows_sensitive_file_name_but_denies_sensitive_dir() {
+        // D1.4 : `ls` affiche toujours le nom ; entrer dans un dossier
+        // sensible reste refusé.
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join(".env"), b"X=1").unwrap();
+        fs::create_dir(dir.path().join(".aws")).unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
-        let sensibles = crate::config::Sensibles::new(&["*.env"]).unwrap();
+        let sensibles = crate::config::Sensibles::new(&["*.env", ".aws/"]).unwrap();
         let ctx = Ctx {
             resolver,
             sensibles,
@@ -192,6 +208,8 @@ mod tests {
             trusted: None,
         };
         let node = parse_input("ls .env", &HashMap::new()).unwrap();
+        assert_eq!(execute(&node, &ctx).unwrap().stdout, ".env\n");
+        let node = parse_input("ls .aws", &HashMap::new()).unwrap();
         let err = execute(&node, &ctx).unwrap_err();
         assert!(matches!(err, ExecError::Denied(_)));
     }

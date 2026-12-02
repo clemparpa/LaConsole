@@ -1,9 +1,13 @@
-use super::{check_read_bound, collect_paths, open_read, read_bounded, Ctx, ExecError, RawOutput};
+use super::{
+    collect_paths, open_read, read_bounded, skipped_notice, Ctx, ExecError, RawOutput, Skipped,
+};
 use crate::access::{AccessError, Opened};
 use crate::parse::{Arg, SimpleCommand};
 use grep::matcher::Matcher;
 
 pub const DEFAULT_MAX_GREP_MATCHES: usize = 10_000;
+/// Taille maximale d'un fichier cherché par `grep` (D1.7) : 10 Mio.
+pub const DEFAULT_MAX_GREP_FILE_BYTES: usize = 10 * 1024 * 1024;
 /// Hard bound on -B/-A/-C context lines (memory bound for the searcher buffers).
 pub const MAX_CONTEXT_LINES: usize = 100;
 /// Hard bound on the --group-separator length, in bytes.
@@ -542,17 +546,18 @@ pub(crate) fn run(
     let mut searcher = sb.build();
 
     let targets = collect_paths(ctx, path_args.iter().copied())?;
+    let mut skipped_sensitive = targets.skipped_sensitive;
+    let mut skipped_too_large = 0usize;
     let filters = build_walk_filters(ctx, &opts)?;
 
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let mut found_any = false;
-    let mut skipped_sensitive = 0usize;
     let mut global = 0usize;
     let limit = ctx.limits.max_grep_matches;
     let sep = opts.group_separator.clone();
 
-    if targets.is_empty() {
+    if targets.reads_input() {
         let st = search_slice(
             &mut searcher,
             &matcher,
@@ -572,7 +577,7 @@ pub(crate) fn run(
         }
         found_any |= st.found;
     }
-    for rel in &targets {
+    for rel in &targets.list {
         match search_target(
             ctx,
             &filters,
@@ -595,6 +600,7 @@ pub(crate) fn run(
                 }
                 found_any |= st.found;
                 skipped_sensitive += st.skipped_sensitive;
+                skipped_too_large += st.skipped_too_large;
             }
             Err(ExecError::Denied(msg)) => return Err(ExecError::Denied(msg)),
             Err(ExecError::Limit(msg)) => return Err(ExecError::Limit(msg)),
@@ -603,17 +609,29 @@ pub(crate) fn run(
             }
         }
     }
-    match skipped_sensitive {
-        0 => {}
-        1 => stderr.extend_from_slice("grep: 1 fichier sensible ignoré\n".as_bytes()),
-        n => stderr.extend_from_slice(format!("grep: {n} fichiers sensibles ignorés\n").as_bytes()),
-    }
+    stderr.extend_from_slice(
+        skipped_notice("grep", skipped_sensitive, Skipped::Sensitive).as_bytes(),
+    );
+    stderr
+        .extend_from_slice(skipped_notice("grep", skipped_too_large, Skipped::TooLarge).as_bytes());
     let code = if found_any { 0 } else { 1 };
     Ok(RawOutput {
         code,
         stdout,
         stderr,
     })
+}
+
+/// Limite propre à `grep` (D1.7) : il lit par blocs, la limite de lecture de
+/// `cat` ne s'applique pas. Un fichier nommé au-delà donne une erreur.
+fn check_grep_bound(ctx: &Ctx, rel: &str, len: u64) -> Result<(), ExecError> {
+    if len > ctx.limits.max_grep_file_bytes as u64 {
+        return Err(ExecError::Limit(format!(
+            "{rel}: file too large for grep ({} bytes max)",
+            ctx.limits.max_grep_file_bytes
+        )));
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -623,6 +641,9 @@ struct FileStats {
     overflow: bool,
     /// Fichiers sensibles ignorés pendant un parcours récursif (D1.4).
     skipped_sensitive: usize,
+    /// Fichiers au-delà de la limite de `grep` ignorés pendant un parcours
+    /// récursif (D1.7).
+    skipped_too_large: usize,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -642,7 +663,7 @@ fn search_target(
 ) -> Result<FileStats, ExecError> {
     let target = match open_read(ctx, rel)? {
         Opened::File(opened) => {
-            check_read_bound(ctx, rel, opened.len)?;
+            check_grep_bound(ctx, rel, opened.len)?;
             return search_file(
                 searcher,
                 matcher,
@@ -718,7 +739,10 @@ fn search_target(
             Err(AccessError::Denied(_)) => continue,
             Err(err) => return Err(err.into()),
         };
-        check_read_bound(ctx, &entry_rel, opened.len)?;
+        if opened.len > ctx.limits.max_grep_file_bytes as u64 {
+            agg.skipped_too_large += 1;
+            continue;
+        }
         let st = search_file(
             searcher,
             matcher,
@@ -1026,7 +1050,8 @@ mod tests {
     fn grep_denies_oversized_file() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("big.txt"), vec![b'a'; 2048]).unwrap();
-        let ctx = ctx_with(&dir, Default::default(), 1024);
+        let mut ctx = ctx_with(&dir, Default::default(), 1024 * 1024);
+        ctx.limits.max_grep_file_bytes = 1024;
         let node = parse_input("grep a big.txt", &HashMap::new()).unwrap();
         assert!(matches!(
             execute(&node, &ctx).unwrap_err(),

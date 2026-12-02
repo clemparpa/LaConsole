@@ -10,12 +10,12 @@ pub(crate) fn run(
     let paths = collect_paths(ctx, &cmd.argv[1..])?;
 
     let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
+    let mut stderr = paths.notice("cat");
     let mut code = 0u16;
-    if paths.is_empty() {
+    if paths.reads_input() {
         stdout.extend_from_slice(input);
     }
-    for path in &paths {
+    for path in &paths.list {
         match read_bounded(ctx, path) {
             Ok(bytes) => stdout.extend_from_slice(&bytes),
             Err(ExecError::Denied(msg)) => return Err(ExecError::Denied(msg)),

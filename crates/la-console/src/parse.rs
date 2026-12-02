@@ -658,9 +658,31 @@ pub fn expand_globs(
     max_matches: usize,
 ) -> Result<Vec<String>, ParseError> {
     use wax::walk::Entry as _;
+    // Refus avant toute expansion, avec une réponse qui ne dépend pas du
+    // contenu du disque : motif absolu, remontée `..`, chemin Windows, `:`,
+    // ou partie fixe du motif qui sort de la racine (lien vers l'extérieur).
+    let outside = || ParseError::GlobDenied(format!("glob leaves root: {pattern}"));
+    if pattern.contains(':') || crate::platform::looks_like_windows_path(pattern) {
+        return Err(outside());
+    }
+    if Path::new(pattern).components().any(|c| {
+        matches!(
+            c,
+            std::path::Component::RootDir
+                | std::path::Component::Prefix(_)
+                | std::path::Component::ParentDir
+        )
+    }) {
+        return Err(outside());
+    }
     let glob = wax::Glob::new(pattern).map_err(|e| ParseError::InvalidGlob(e.to_string()))?;
     let resolver =
         crate::resolve::Resolver::new(root).map_err(|e| ParseError::GlobDenied(e.to_string()))?;
+    let (prefix, _) = glob.clone().partition();
+    if !prefix.as_os_str().is_empty() {
+        let prefix = crate::platform::path_to_slash(&prefix);
+        resolver.resolve_read(&prefix).map_err(|_| outside())?;
+    }
     let mut matches = Vec::new();
     for entry in glob.walk(resolver.root()) {
         let entry = entry.map_err(|e| ParseError::GlobIo(e.to_string()))?;

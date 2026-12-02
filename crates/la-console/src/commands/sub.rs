@@ -21,7 +21,7 @@ pub(crate) fn run(
 
     let mut stderr = Vec::new();
     let mut code = 0u16;
-    for rel in &targets {
+    for rel in &targets.list {
         match substitute_one(ctx, &pattern, repl, rel, quota) {
             Ok(()) => {}
             Err(ExecError::Denied(msg)) => return Err(ExecError::Denied(msg)),

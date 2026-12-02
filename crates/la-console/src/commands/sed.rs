@@ -53,9 +53,9 @@ pub(crate) fn run(
     let targets = collect_paths(ctx, path_args)?;
 
     let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
+    let mut stderr = targets.notice("sed");
     let mut code = 0u16;
-    for rel in &targets {
+    for rel in &targets.list {
         match process_one(ctx, &sub, rel, in_place, quota) {
             Ok(Some(bytes)) => stdout.extend_from_slice(&bytes),
             Ok(None) => {}

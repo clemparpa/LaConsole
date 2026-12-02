@@ -44,6 +44,7 @@ pub struct Limits {
     pub max_glob_matches: usize,
     pub max_ls_entries: usize,
     pub max_grep_files: usize,
+    pub max_grep_file_bytes: usize,
     pub max_grep_matches: usize,
     pub max_grep_globs: usize,
     pub max_grep_patterns: usize,
@@ -66,6 +67,7 @@ impl Default for Limits {
             max_glob_matches: crate::parse::DEFAULT_MAX_GLOB_MATCHES,
             max_ls_entries: DEFAULT_MAX_LS_ENTRIES,
             max_grep_files: DEFAULT_MAX_LS_ENTRIES,
+            max_grep_file_bytes: grep::DEFAULT_MAX_GREP_FILE_BYTES,
             max_grep_matches: grep::DEFAULT_MAX_GREP_MATCHES,
             max_grep_globs: grep::DEFAULT_MAX_GREP_GLOBS,
             max_grep_patterns: grep::DEFAULT_MAX_GREP_PATTERNS,
@@ -598,28 +600,97 @@ pub(crate) fn check_read_path(ctx: &Ctx, rel: &str) -> Result<std::path::PathBuf
     Ok(target)
 }
 
+/// Chemins à lire, après expansion des globs.
+#[derive(Debug)]
+pub(crate) struct Paths {
+    pub list: Vec<String>,
+    /// Nombre d'arguments chemin donnés (avant expansion) : zéro signifie
+    /// « lire l'entrée », même si l'expansion ne donne aucun chemin.
+    pub operands: usize,
+    /// Fichiers sensibles retirés de l'expansion d'un glob (D1.4).
+    pub skipped_sensitive: usize,
+}
+
+impl Paths {
+    /// Vrai quand aucun chemin n'a été donné : la commande lit son entrée.
+    pub fn reads_input(&self) -> bool {
+        self.operands == 0
+    }
+
+    /// Mention sur stderr des fichiers sensibles ignorés, s'il y en a.
+    pub fn notice(&self, name: &str) -> Vec<u8> {
+        skipped_notice(name, self.skipped_sensitive, Skipped::Sensitive).into_bytes()
+    }
+}
+
+pub(crate) enum Skipped {
+    Sensitive,
+    TooLarge,
+}
+
+/// « N fichiers sensibles ignorés » (D1.4) ou « N fichiers trop gros
+/// ignorés » (D1.7), une ligne sur stderr ; vide si `n` vaut zéro.
+pub(crate) fn skipped_notice(name: &str, n: usize, what: Skipped) -> String {
+    let what = match (what, n) {
+        (_, 0) => return String::new(),
+        (Skipped::Sensitive, 1) => "fichier sensible ignoré",
+        (Skipped::Sensitive, _) => "fichiers sensibles ignorés",
+        (Skipped::TooLarge, 1) => "fichier trop gros ignoré",
+        (Skipped::TooLarge, _) => "fichiers trop gros ignorés",
+    };
+    format!("{name}: {n} {what}\n")
+}
+
+/// Développe les globs. Un fichier sensible trouvé par un glob est retiré et
+/// compté (parcours, D1.4) ; un chemin écrit en entier reste tel quel, et
+/// sera refusé à l'ouverture.
 pub(crate) fn collect_paths<'a>(
     ctx: &Ctx,
     args: impl IntoIterator<Item = &'a Arg>,
-) -> Result<Vec<String>, ExecError> {
-    let mut paths = Vec::new();
+) -> Result<Paths, ExecError> {
+    collect(ctx, args, true)
+}
+
+/// Comme [`collect_paths`], sans retirer les fichiers sensibles : pour `ls`,
+/// qui n'affiche que des noms (D1.4).
+pub(crate) fn collect_names<'a>(
+    ctx: &Ctx,
+    args: impl IntoIterator<Item = &'a Arg>,
+) -> Result<Paths, ExecError> {
+    collect(ctx, args, false)
+}
+
+fn collect<'a>(
+    ctx: &Ctx,
+    args: impl IntoIterator<Item = &'a Arg>,
+    skip_sensitive: bool,
+) -> Result<Paths, ExecError> {
+    let mut paths = Paths {
+        list: Vec::new(),
+        operands: 0,
+        skipped_sensitive: 0,
+    };
     for arg in args {
-        if arg.glob {
-            paths.extend(
-                expand_globs(ctx.resolver.root(), &arg.text, ctx.limits.max_glob_matches).map_err(
-                    |err| match err {
-                        crate::parse::ParseError::TooManyGlobMatches(_) => {
-                            ExecError::Limit(err.to_string())
-                        }
-                        crate::parse::ParseError::GlobDenied(_) => {
-                            ExecError::Denied(err.to_string())
-                        }
-                        _ => ExecError::Fail(err.to_string()),
-                    },
-                )?,
-            );
-        } else {
-            paths.push(arg.text.clone());
+        paths.operands += 1;
+        if !arg.glob {
+            paths.list.push(arg.text.clone());
+            continue;
+        }
+        let matches = expand_globs(ctx.resolver.root(), &arg.text, ctx.limits.max_glob_matches)
+            .map_err(|err| match err {
+                crate::parse::ParseError::TooManyGlobMatches(_) => {
+                    ExecError::Limit(err.to_string())
+                }
+                crate::parse::ParseError::GlobDenied(_) => ExecError::Denied(err.to_string()),
+                _ => ExecError::Fail(err.to_string()),
+            })?;
+        for rel in matches {
+            let is_dir = ctx.resolver.root().join(&rel).is_dir();
+            if skip_sensitive && ctx.sensibles.is_sensitive(&rel, is_dir) {
+                paths.skipped_sensitive += 1;
+            } else {
+                paths.list.push(rel);
+            }
         }
     }
     Ok(paths)
@@ -1080,7 +1151,7 @@ mod helper_tests {
         let ctx = make_ctx(resolver, Default::default(), vec![], Limits::default());
         let argv = args("cmd plain.txt *.txt");
         let paths = collect_paths(&ctx, &argv[1..]).unwrap();
-        assert_eq!(paths, vec!["plain.txt", "a.txt", "b.txt"]);
+        assert_eq!(paths.list, vec!["plain.txt", "a.txt", "b.txt"]);
     }
 
     #[test]

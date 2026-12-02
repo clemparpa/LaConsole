@@ -67,7 +67,8 @@ pub(crate) fn run(
         stdout.extend_from_slice(&line);
     } else {
         let paths = collect_paths(ctx, path_args)?;
-        for rel in &paths {
+        stderr.extend_from_slice(&paths.notice("json"));
+        for rel in &paths.list {
             match read_bounded(ctx, rel) {
                 Ok(bytes) => match extract_from_bytes(&bytes, &steps, ctx) {
                     Ok(line) => stdout.extend_from_slice(&line),

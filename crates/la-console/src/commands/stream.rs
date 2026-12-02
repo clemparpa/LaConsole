@@ -29,12 +29,12 @@ pub(crate) fn read_sources(
 ) -> Result<(Vec<u8>, Vec<u8>, u16), ExecError> {
     let paths = collect_paths(ctx, path_args.iter().copied())?;
     let mut data = Vec::new();
-    let mut stderr = Vec::new();
+    let mut stderr = paths.notice(name);
     let mut code = 0u16;
-    if paths.is_empty() {
+    if paths.reads_input() {
         data.extend_from_slice(input);
     }
-    for rel in &paths {
+    for rel in &paths.list {
         match read_bounded(ctx, rel) {
             Ok(bytes) => data.extend_from_slice(&bytes),
             Err(ExecError::Denied(msg)) => return Err(ExecError::Denied(msg)),
