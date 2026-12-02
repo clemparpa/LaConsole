@@ -90,16 +90,21 @@ pub fn run<R: BufRead, W: Write>(
         limits,
         trusted,
     };
-    let mut line = String::new();
+    let mut line = Vec::new();
     loop {
         line.clear();
-        if input.read_line(&mut line)? == 0 {
+        if input.read_until(b'\n', &mut line)? == 0 {
             if let Some(trusted) = &ctx.trusted {
                 trusted.cleanup_home();
             }
             return Ok(());
         }
-        let response = handle_line(&line, &ctx);
+        // Une requête non UTF-8 reçoit une réponse d'erreur ; elle n'arrête
+        // jamais la console.
+        let response = match std::str::from_utf8(&line) {
+            Ok(text) => handle_line(text, &ctx),
+            Err(_) => denied("request is not valid UTF-8".to_string()),
+        };
         serde_json::to_writer(&mut output, &response)?;
         output.write_all(b"\n")?;
         output.flush()?;
