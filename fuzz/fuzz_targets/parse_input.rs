@@ -9,9 +9,10 @@ fuzz_target!(|data: &[u8]| {
     };
     let vars = HashMap::new();
     if let Ok(node) = la_console::parse::parse_input(input, &vars) {
+        // Depuis la PR #30, `trusted` est permis en tête de pipe seulement.
         assert!(
-            !la_console::parse::pipe_has_trusted(&node),
-            "trusted in pipe for input {input:?}"
+            !la_console::parse::pipe_has_misplaced_trusted(&node),
+            "trusted after '|' for input {input:?}"
         );
         assert!(
             !la_console::parse::pipe_has_stream_forbidden(&node),
