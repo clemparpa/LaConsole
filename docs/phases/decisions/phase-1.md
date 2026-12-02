@@ -9,18 +9,19 @@ commence avant que toutes les décisions ci-dessous soient tranchées.
 | # | Sujet | Statut |
 |---|---|---|
 | D1.1 | Liste par défaut des fichiers sensibles | ✅ tranchée |
-| D1.2 | Format des motifs | ✅ tranchée |
+| D1.2 | Format des motifs | ✅ tranchée (casse : en attente) |
 | D1.3 | Fichier de configuration `la-console.toml` | ✅ tranchée |
-| D1.4 | Comportement face à un fichier sensible | en attente |
+| D1.4 | Comportement face à un fichier sensible | ✅ tranchée |
 | D1.5 | Désactivation des commandes retirées | ✅ tranchée |
 | D1.6 | Fichiers à liens multiples (pnpm) | ✅ tranchée |
-| D1.7 | Fichiers trop gros dans `grep` récursif | en attente (réexpliquée) |
+| D1.7 | Fichiers trop gros dans `grep` récursif | ✅ tranchée |
 | D1.8 | Course entre vérification et ouverture | ✅ tranchée |
-| D1.9 | Secrets : masquage par format | ✅ tranchée (liste par défaut à valider) |
+| D1.9 | Secrets : masquage par format | ✅ tranchée |
 | D1.10 | Noms de fichiers piégés (Windows, macOS) | ✅ tranchée |
-| D1.11 | Démonstration de fin de phase | ✅ tranchée (projet à confirmer) |
+| D1.11 | Démonstration de fin de phase | ✅ tranchée |
 | D1.12 | Console lancée sans `la-console.toml` | ✅ tranchée |
 | D1.13 | Génération de la config de base | ✅ tranchée |
+| D1.14 | Tests de bout en bout sur un vrai repo | en attente (nouvelle) |
 
 ## D1.1 — Liste par défaut des fichiers sensibles
 
@@ -33,7 +34,9 @@ commence avant que toutes les décisions ci-dessous soient tranchées.
 - **Motif** : la console ne doit rien imposer que l'humain ne puisse
   changer ; la liste réelle est celle du fichier.
 - **Contenu proposé** pour la liste générée (modifiable à tout moment) :
-  - `.env`, `.env.*`, sauf `.env.example`, `.env.sample`, `.env.template` ;
+  - `.env`, `.env.*`, sauf `.env.example`, `.env.sample`, `.env.template`,
+    qui restent lisibles (décidé le 2026-12-02 : l'agent en a besoin pour
+    comprendre la config) ;
   - `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*` ;
   - `.npmrc`, `.yarnrc.yml`, `.pypirc`, `.netrc`, `.git-credentials` ;
   - `.aws/`, `.azure/`, `.gcloud/`, `.kube/config`, `.docker/config.json` ;
@@ -43,8 +46,9 @@ commence avant que toutes les décisions ci-dessous soient tranchées.
 ## D1.2 — Format des motifs
 
 - **Décision (2026-12-02)** : motifs de type **`.gitignore`**.
-- **Précision proposée** : comparaison toujours **insensible à la casse**
-  (macOS et Windows ignorent la casse). À confirmer avec D1.4.
+- **Précision proposée, en attente** : comparaison toujours **insensible à
+  la casse**. Avec le contrôle sur le nom réel (D1.10), c'est surtout utile
+  pour un repo venu de Linux, où `.ENV` et `.env` peuvent coexister.
 
 ## D1.3 — Fichier de configuration
 
@@ -70,10 +74,10 @@ commence avant que toutes les décisions ci-dessous soient tranchées.
     « N fichiers sensibles ignorés » sur stderr.
   - B. Comme A, mais parcours récursif → refus de toute la commande.
   - C. Fichier sensible totalement invisible, y compris pour `ls`.
-- **Recommandation** : **A**. `ls` continue d'afficher le **nom** des fichiers
-  sensibles : savoir qu'un `.env` existe aide l'agent sans rien révéler de
-  son contenu. `--all` ne rend jamais un fichier sensible lisible.
-- **Décision** : en attente.
+- **Décision (2026-12-02)** : **A**. Fichier nommé → refus ; parcours
+  récursif → ignoré avec la mention « N fichiers sensibles ignorés » ; `ls`
+  affiche toujours le **nom** ; `--all` ne rend jamais un fichier sensible
+  lisible.
 
 ## D1.5 — Désactivation des commandes retirées
 
@@ -132,12 +136,12 @@ commence avant que toutes les décisions ci-dessous soient tranchées.
   - A. Ignorer le fichier, mention « ignoré : trop gros » sur stderr.
   - B. Chercher seulement dans le premier Mio.
   - C. Échec (actuel).
-- **Recommandation** : **A** pour un parcours récursif, avec une limite
-  propre à `grep`, plus haute (par exemple 10 Mio), puisqu'il lit par blocs.
-  Un fichier nommé explicitement au-delà de cette limite garde l'erreur
-  actuelle. Ce qui reste borné : le nombre de fichiers parcourus et le
+- **Décision (2026-12-02)** : **A**. L'arrêt de toute la recherche sur un
+  gros fichier est supprimé. `grep` a sa propre limite, **10 Mio**, puisqu'il
+  lit par blocs. En parcours récursif, un fichier au-delà est ignoré avec une
+  mention sur stderr. Un fichier nommé explicitement au-delà de la limite
+  garde l'erreur. Restent bornés : le nombre de fichiers parcourus et le
   nombre de résultats.
-- **Décision** : en attente.
 
 ## D1.8 — Course entre vérification et ouverture
 
@@ -186,7 +190,7 @@ commence avant que toutes les décisions ci-dessous soient tranchées.
     `la-console.toml` ;
   - appliqué à toutes les sorties, messages d'erreur compris ;
   - documenté comme un filet, pas comme une garantie.
-- **Liste par défaut proposée** (à valider) : clé privée
+- **Liste par défaut** (validée le 2026-12-02) : clé privée
   (`-----BEGIN … PRIVATE KEY-----`), jetons GitHub (`ghp_`, `gho_`, `ghs_`,
   `github_pat_`), clés AWS (`AKIA` + 16 caractères), Slack (`xoxb-`,
   `xoxp-`), Stripe (`sk_live_`), Anthropic (`sk-ant-`), OpenAI (`sk-proj-`),
@@ -250,7 +254,28 @@ commence avant que toutes les décisions ci-dessous soient tranchées.
   2. **Elle est utilisable** : un vrai projet, pour vérifier qu'un agent
      peut l'explorer normalement, sans refus injustifiés.
 - **Décision (2026-12-02)** : le point 2 se fait sur **ce projet**, le dépôt
-  LaConsole lui-même (interprétation à confirmer).
+  LaConsole lui-même (confirmé).
+
+## D1.14 — Tests de bout en bout sur un vrai repo
+
+- **Contexte** : en plus du dossier piège et de la démo sur LaConsole, peut-on
+  tester automatiquement la console sur un vrai projet récupéré de GitHub ?
+- **Faisabilité** : oui. Il n'y a pas besoin d'un vrai agent ni d'un modèle :
+  un test lance le binaire et lui envoie une **session scriptée**, une suite
+  de commandes comme celles d'un agent, avec le résultat attendu de chacune.
+- **Options** :
+  - A. Dossier piège synthétique seulement, créé par les tests, dans la CI de
+    chaque PR.
+  - B. A + un **vrai repo public** cloné à un commit figé (par exemple un
+    projet Angular open source), dépendances installées avec **pnpm** pour
+    avoir de vrais liens multiples, puis session scriptée : explorer,
+    chercher, lire les dépendances, tenter les fichiers sensibles. Dans le
+    **nightly** seulement, car il faut le réseau et quelques minutes.
+  - C. Comme B, mais avec une copie du repo dans le dépôt (pas de réseau en
+    CI, mais un dépôt plus lourd).
+- **Recommandation** : **B**. Le commit figé rend le test reproductible ; le
+  même repo resservira en phase 2 pour lancer ses tests dans le conteneur.
+- **Décision** : en attente.
 
 ## D1.12 — Console lancée sans `la-console.toml`
 
