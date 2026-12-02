@@ -1,5 +1,12 @@
 # Spécification de la-console
 
+> **État** : le projet se reconstruit par phases
+> ([docs/phases/README.md](../docs/phases/README.md)). La phase 1 livre une
+> console en lecture seule ; `trusted`, l'écriture et `http` décrits ici sont
+> indisponibles jusqu'aux phases 2 à 4. `nono` et WSL2 sont abandonnés au
+> profit d'un conteneur pour `trusted` (phase 2). L'état réel est décrit dans
+> [docs/README.md](../docs/README.md) et dans les états des lieux.
+
 **la-console** est une fausse console : un programme volontairement très limité
 et très sûr, destiné à être piloté par un agent (IA) sans risque de sortie de
 son périmètre. L'agent envoie des commandes en texte, la console répond en JSON.

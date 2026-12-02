@@ -5,88 +5,105 @@ destinée à être pilotée par un agent (IA) sans risque de sortie de son péri
 L'agent envoie des commandes en texte — une ligne JSON par commande sur stdin —
 et la console répond en JSON, une ligne par réponse sur stdout.
 
+Le projet se reconstruit par phases ([phases/README.md](phases/README.md)).
+Ce document décrit l'état à la fin de la **phase 1 (Lire)** : une console en
+**lecture seule**.
+
 ## Principes
 
 - **Périmètre absolu** : tout accès fichier est confiné sous un répertoire `root` donné.
-- **Opérations limitées** : seules quelques commandes whitelistées sont disponibles, plus des commandes « trusted » validées par un humain.
-- **Fail-closed** : au doute, refuser. Aucun `unsafe` en v1.
+- **Lecture seule** en phase 1 : pas d'écriture, pas de `trusted`, pas de `http`.
+- **Fail-closed** : au doute, refuser. Aucun `unsafe`.
+- **Aucun secret dans la console** : elle protège les secrets par la liste des
+  fichiers sensibles et par un masquage par format, sans jamais en détenir.
+
+## Installation dans un dépôt
+
+```sh
+la-console init --root <dépôt>
+```
+
+écrit `la-console.toml` à la racine du dépôt (refus s'il existe déjà). Ce fichier
+est versionné ; **la console ne démarre pas sans lui**. Il contient :
+
+- `[sensitive_files]` : la liste des fichiers que l'agent ne peut jamais lire.
+  Motifs au format `.gitignore`, comparés sans tenir compte de la casse ; un
+  motif `!` rend un fichier lisible ; un dossier sensible couvre son contenu.
+  La liste générée couvre `.env` et `.env.*` (sauf `.env.example`,
+  `.env.sample`, `.env.template`), clés et certificats, identifiants npm, pip,
+  git, AWS, Azure, GCloud, Kubernetes, Docker, état Terraform, `secrets.*`,
+  `credentials.*`. Elle est entièrement modifiable : c'est la seule liste.
+- `[secret_masking.formats.<nom>]` : les formats de jetons masqués dans toutes
+  les réponses, messages d'erreur compris (`[secret masqué : <nom>]`). Chaque
+  format s'active, se désactive (`enabled = false`), se modifie ou s'ajoute.
+  C'est un filet, pas une garantie.
 
 ## Lancement et protocole
 
+```sh
+la-console --root <dépôt> [--timeout-secs N] [--max-output-bytes N]
 ```
-la-console --root <chemin> [--timeout-secs N] [--max-output-bytes N] [--trusted-file <chemin> --trusted-sha256 <hex>] [--sensibles-file <chemin>] [--secrets-file <chemin>]
-```
-
-La console tourne partout (macOS + Linux poste utilisateur) avec le confinement
-pur Rust (voir [spec/security.md](../spec/security.md)) ; elle doit tourner comme
-l'utilisateur propriétaire du `root`.
-
-Sur Windows natif, le binaire compile et tourne en mode **fail-closed** (phase 1
-de [spec/platform.md](../spec/platform.md)) : les commandes whitelist et
-`resolve()` fonctionnent normalement, mais `trusted` (pas de shell) et les
-limites backend de `trusted.toml` y sont refusés. Le déploiement Windows visé
-reste la console lancée dans **WSL2** (voir
-[spec/platforms.md](../spec/platforms.md)).
 
 - Entrée : `{"op": "exec", "cmd": "ls src"}`
 - Sortie : `{"ok": true, "code": 0, "stdout": "...", "stderr": "", "truncated": false}`
 - Refus : `{"ok": false, "code": 2, "kind": "denied", "stdout": "", "stderr": "denied: ...", "truncated": false}`
 
 En cas d'échec, le champ `kind` (absent en cas de succès) classe l'erreur :
-`denied` (code 2, refus de sécurité), `limit` (code 3, limite dépassée :
-timeout, quota, bornes) ou `fail` (code 1, erreur d'usage/I/O).
+`denied` (code 2, refus de sécurité), `limit` (code 3, limite dépassée) ou
+`fail` (code 1, erreur d'usage ou d'entrée-sortie). Une requête non UTF-8 ou
+non JSON reçoit un refus ; elle n'arrête jamais la console.
 
-La console est stateless : chaque commande repart du `root`.
+La console est stateless : chaque commande repart du `root`. Elle tourne sur
+macOS, Linux et Windows natif.
 
 ## Commandes disponibles
 
-Whitelist v1 (voir [ROADMAP.md](../ROADMAP.md)) :
-`cat <path...>`, `ls [path] [--all]`, `echo <text> [> path | >> path]`,
-`grep [flags] <pattern> [path...]` (`-i -v -c -n …`, `-f FILE`, `--include/--exclude/--exclude-dir GLOB`, `--exclude-from FILE`, `--all`), `sub <pattern> <repl> <path...>`,
-`sed [-i] s/<pat>/<repl>/[g] <path...>` (alias sed restreint : sans `-i` affiche
-le résultat sur stdout pour prévisualiser, avec `-i` réécrit les fichiers en
-place ; seule la forme `s///` avec le flag `g` est supportée) — et, sans chemin,
-`… | sed s/<pat>/<repl>/[g]` transforme le flux du pipe en position > 0
-(`sed -i` et `sub` restent interdits sur un flux),
-`http <METHOD> <url> [--data b] [--header k:v]` (v1 : `localhost` uniquement),
-les filtres de flux in-process `head [-n N]`, `tail [-n N]`, `wc [-l|-w|-c]`,
-`sort [-r]`, `uniq [-c]`, `cut -d <sep> -f <n[,m...]>`, `tr <from> <to>` (lisent
-l'entrée pipe/`<` sans chemin, bornés, UTF-8 strict, aucune écriture disque),
-l'extracteur JSON `json <selector> [path...]` (sélecteur `a.b[0].c`, lit le flux
-pipe/`<` sans chemin, profondeur bornée, parsing fail-closed),
-`tee <path>` (position de flux uniquement, après `|` : copie le flux dans un
-fichier via `FileSink` — resolve + sensibles + quota + masquage, validation
-avant ouverture — et le passe inchangé à la suite du pipe ; aucune option) et
-`help [commande]` (liste les commandes disponibles et leurs syntaxes) sont
-disponibles. Toute autre commande est refusée (`denied: unknown command`,
-code 2).
+`help [commande]` liste les commandes et leurs syntaxes. En phase 1 :
 
-`trusted <nom> [args...]` exécute une commande définie par l'humain dans
-`--trusted-file`, uniquement si le sha256 du fichier correspond à
-`--trusted-sha256` (re-vérifié avant chaque exécution). Un seul format :
-`trusted.toml` (extension `.toml` obligatoire, l'ancien `trusted.txt` v1 est
-retiré) — manifeste TOML strict avec, par entrée `[commands.<nom>]`,
-`command`, `description`, `no_path_check`, `timeout_secs`, `max_write_bytes`,
-`mem_bytes`, `cpus`, `network`, et `flags` (allowlist des arguments `-...`
-acceptés, chacun avec sa `description` ; tout flag non déclaré = `denied`).
-L'exécution se fait dans un shell réduit : `cwd = root`,
-environnement minimal (`HOME` hors du root), stdin fermé, **aucun
-`ulimit`** — le timeout wall-clock + kill du groupe de processus est
-appliqué par la console elle-même (`timeout_secs` par entrée, défaut
-`--timeout-secs`). Le backend de confinement OS par spawn (crate `nono`, plan
-[spec/sandbox-backend.md](../spec/sandbox-backend.md)) appliquera en v2 le
-réseau `none` (défaut) / `loopback` ; les limites `network = "proxy"`,
-`max_write_bytes`, `mem_bytes`, `cpus` sont reportées à une v3 et restent
-refusées fail-closed (`denied`) entre-temps (décision 2026-11-27). En pipe,
-`trusted` n'est accepté qu'en
-tête (`trusted x | grep …`) — jamais alimenté par un pipe, son stdin restant
-fermé. Les arguments de chemin passent par `resolve()` + fichiers sensibles,
-sauf `no_path_check` déclaré dans le manifeste.
+- lecture : `cat`, `ls [--all]`, `head`, `tail`, `wc`, `json`, `grep` (flags
+  usuels, `-r`, `--all`/`-a`, `--include`/`--exclude`/`--exclude-dir`,
+  `-f`, `--exclude-from`) ;
+- filtres de flux : `sort`, `uniq`, `cut`, `tr`, `sed s///` (affiche le
+  résultat, ne modifie rien) ;
+- `echo <texte>` ;
+- opérateurs : `|`, `&&`, `;`, redirection d'entrée `<`, `2>&1`, globs.
+
+`trusted`, `http`, `sub`, `tee`, `sed -i` et les redirections vers un fichier
+répondent `denied: commande indisponible` (décision D1.5). Leur code reste dans
+le dépôt pour les phases suivantes.
+
+## Règles de lecture
+
+Toute lecture de contenu passe par un **point d'accès unique** (module
+`access`, ouverture directe interdite ailleurs par `clippy`) :
+
+- confinement sous le `root` avec `cap-std` : un chemin modifié entre la
+  vérification et l'ouverture ne peut pas en sortir ;
+- seuls les fichiers ordinaires et les dossiers sont ouverts : FIFO,
+  sockets et périphériques (`CON`, `NUL`...) sont refusés, sans bloquer ;
+- le nom réel du fichier ouvert est redemandé au système puis contrôlé : un
+  lien vers `.env` ou `.ENV` sur un disque insensible à la casse sont reconnus
+  comme `.env` (vérifié sur macOS). Les formes Windows (`.env.`, nom court
+  8.3) reposent sur la même règle ; `.env.` est testé sur le runner Windows de
+  la CI, le nom court ne l'est pas encore ;
+- `:` est refusé dans les chemins (flux alternatifs NTFS) ;
+- les fichiers à liens multiples (pnpm) sont lisibles.
+
+Un fichier sensible nommé explicitement est refusé. Dans un parcours (`grep`
+récursif, glob), il est ignoré et compté : « N fichiers sensibles ignorés ».
+`ls` affiche toujours son nom, sans l'ouvrir ; entrer dans un dossier sensible
+est refusé. `--all` ne rend jamais un fichier sensible lisible.
+
+`grep` a sa propre limite de 10 Mio par fichier : en parcours, un fichier plus
+gros est ignoré avec une mention ; nommé explicitement, il donne `limit`. Les
+globs qui sortent du `root` sont refusés avant toute expansion.
 
 ## Documents de référence
 
-- [spec/](../spec/README.md) — spécification complète : protocole, architecture, commandes, sécurité, stratégie de test, structure du dépôt ;
-- [ROADMAP.md](../ROADMAP.md) — feuille de route : étapes 0 à 7, une PR indépendante et testable par étape.
+- [phases/](phases/README.md) — plan de reconstruction, états des lieux et
+  décisions de chaque phase ;
+- [spec/](../spec/README.md) — spécification de la cible ; certaines parties
+  décrivent des fonctions des phases suivantes.
 
 ## Développement
 

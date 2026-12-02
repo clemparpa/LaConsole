@@ -12,7 +12,10 @@ la-console/
     la-console/       # la fausse console (binaire + lib)
       Cargo.toml
       src/
-        main.rs       # CLI clap : --root, bornes, --trusted-file/--trusted-sha256, --sensibles-file, --secrets-file ; spawn du protocole JSON
+        main.rs       # CLI clap : `init --root`, `--root` + bornes ; charge la-console.toml (obligatoire) ; spawn du protocole JSON
+        config.rs     # la-console.toml : fichiers sensibles (motifs .gitignore, sans casse), formats de secrets ; `init`
+        access.rs     # point d'accès unique en lecture : cap-std, fichiers ordinaires et dossiers seuls, contrôle du nom réel
+        mask.rs       # masquage des secrets par format, appliqué à toute réponse
         lib.rs        # #![forbid(unsafe_code)]
         console.rs    # boucle protocole JSON stdin/stdout, synchrone (std::io, une requete a la fois)
         parse.rs      # parser shell cadré : shell-words + opérateurs whitelistés -> arbre de commandes
@@ -21,7 +24,7 @@ la-console/
         trusted.rs    # commandes trusted : manifeste TOML strict (trusted.toml, seul format accepté), checksum sha256, exécution shell réduite (/bin/sh via platform::shell()) ; plus d'ulimit : timeout/kill du groupe de processus par la console
         platform.rs   # couche d'abstraction OS (spec/platform.md) : primitives fs (identité fichier, canonicalize), spawn + kill de l'arbre, exit code, shell — impls platform/macos.rs (cfg(any(target_os = "macos", target_os = "linux")); macOS = cible visée, Linux = même code) / platform/windows.rs (cfg(windows)), fail-closed sur Windows natif
         sandbox_backend.rs  # backend de confinement OS par spawn (plan : spec/sandbox-backend.md) : SEUL module référençant la crate `nono` épinglée (`apply(profile)` + `support_info()`) + helper arg0 `__sandbox_helper <profil.json> -- <cmd…>` ; scope v2 = FS/exec + réseau none/loopback ; proxy/mem_bytes/max_write_bytes/cpus reportés v3 (restent `denied`)
-        sink.rs       # trait Sink + FileSink / CallerSink / PipeSink
+        sink.rs       # trait Sink + FileSink / CallerSink / PipeSink (FileSink : écriture, indisponible en phase 1)
       tests/
         evasion.rs    # tests d'évasion (.., symlinks, absolus, unicode...)
         parse.rs      # proptests du parser (jamais de trusted dans un pipe, jamais de sous-exécution)

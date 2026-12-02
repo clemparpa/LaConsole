@@ -350,3 +350,54 @@ objection :
 
 - Protéger la branche `main` sur GitHub (réglage d'administration).
 - Choisir une licence.
+
+## Implémentation (branche `refondation`, 2026-12-03)
+
+| Commit | Décisions |
+|---|---|
+| `6482501` | D1.5 : console en lecture seule |
+| `d97bbb7` | Entrée non UTF-8 : réponse d'erreur |
+| `b2814b1` | D1.1, D1.2, D1.3, D1.12, D1.13 : `la-console.toml`, `init` |
+| `6126005` | D1.4, D1.6, D1.8, D1.10 : point d'accès unique |
+| `7ad0d1a` | D1.4, D1.7 : grep 10 Mio, globs confinés |
+| `3d1c4aa` | D1.9 : masquage par format |
+| `8894fe7` | D1.11, D1.14 : dossier piège et dogfooding |
+| `a7d93fb` | Nightly : fuzz et mutation |
+| `618f9df` | Portabilité Linux et Windows |
+
+### Interprétations à valider
+
+Points où l'implémentation a dû préciser une décision. À confirmer ou
+corriger :
+
+1. **D1.5** : les commandes retirées sont refusées par une **liste
+   d'autorisation** contrôlée à l'entrée de la console, sur toute la ligne
+   avant exécution. Elles restent dans la table interne, pour que leur code
+   et ses tests unitaires continuent de tourner. Effet identique pour
+   l'agent.
+2. **D1.4** : `ls .env` affiche le nom (« `ls` affiche toujours le nom »),
+   sans ouvrir le fichier. Entrer dans un dossier sensible (`ls .aws`) reste
+   refusé.
+3. **D1.4** : les globs sont traités comme un parcours : un fichier sensible
+   trouvé par un glob est ignoré et compté.
+4. **D1.7** : un fichier trouvé par un glob et plus gros que 10 Mio donne
+   l'erreur `limit`, comme un fichier nommé ; seul le parcours récursif
+   l'ignore.
+5. **D1.1** : `.kube/config` et `.docker/config.json` sont écrits
+   `**/.kube/config` et `**/.docker/config.json` pour valoir à toute
+   profondeur (au format `.gitignore`, un motif avec `/` est ancré à la
+   racine).
+6. **D1.9** : le masquage porte sur la réponse finale, pas sur les flux entre
+   commandes d'un pipe. Une clé privée est masquée de l'en-tête jusqu'à la
+   fin du bloc, ou jusqu'à la fin du texte si la fin du bloc manque.
+7. Un glob qui ne trouve rien ne fait plus lire l'entrée standard (`cat *.x`
+   sans correspondance n'affiche rien).
+
+### Reste avant la clôture
+
+- CI de PR sur Linux, macOS et Windows : jamais lancée sur cette branche
+  (rien n'est poussé). Les tests Windows (noms piégés, `:`) n'ont tourné
+  nulle part.
+- Nightly : correctifs faits, à confirmer par un vrai run, notamment le score
+  de mutation (81 % au dernier run complet, seuil 80 %).
+- État des lieux 02, après ces vérifications.

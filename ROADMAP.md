@@ -1,5 +1,9 @@
 # Feuille de route — la-console
 
+> **Remplacée** par le plan de reconstruction par phases
+> ([docs/phases/README.md](docs/phases/README.md), adopté le 2026-12-02).
+> Ce document reste comme historique des étapes livrées avant.
+
 ## Principes
 
 - Chaque étape = une PR indépendante, **testable et avec CI verte avant merge**.

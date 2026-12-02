@@ -63,30 +63,40 @@ sur disque, et empêcher qu'une sortie contamine l'interprétation côté appela
   Raison du retrait des `ulimit` : `ulimit -v` n'existe pas sur
   macOS et borne l'address space virtuel, pas la RSS réelle.
 
-## Fichiers sensibles
+## Fichiers sensibles (phase 1, décisions D1.1 à D1.4)
 
-- Déclarés par des regex (ex. `.*\.env`, `.*secret.*`, `\.git/config$`), une
-  par ligne dans un fichier du dépôt de l'agent. Le matching se fait sur le
-  **chemin relatif au root**. Le moteur `regex` est à temps linéaire : pas de
-  ReDoS possible.
-- Toute commande whitelist vers un chemin matchant est refusée ; toute commande
-  trusted qui touche à un fichier matchant est soumise à un scan renforcé.
+- Déclarés dans `la-console.toml`, section `[sensitive_files]`, à la racine
+  du dépôt. C'est **la seule liste** : rien n'est codé en dur en plus. La
+  liste de base est écrite par `la-console init` et reste modifiable.
+- Motifs au format `.gitignore` (crate `ignore`), comparés **sans tenir
+  compte de la casse**, sur le chemin relatif au root ; un dossier sensible
+  couvre tout son contenu ; `!motif` rend un fichier lisible.
+- Le contrôle porte sur le chemin demandé **et** sur le nom réel du fichier
+  ouvert (lien symbolique, casse, formes Windows), dans le point d'accès
+  unique (`access.rs`).
+- Fichier nommé explicitement : `denied`. Parcours (`grep` récursif, globs) :
+  fichier ignoré, « N fichiers sensibles ignorés » sur stderr. `ls` affiche
+  le nom sans ouvrir le fichier ; entrer dans un dossier sensible est refusé.
 
-## Secrets
+## Secrets (phase 1, décision D1.9)
 
-- La liste des secrets connus est fournie par l'opérateur via `--secrets-file <chemin>` : une ligne par secret, commentaires `#`, UTF-8 strict, fichier borné (1 MiO) et chargé au démarrage (illisible = exit 1, fail-closed).
-- Les secrets (ex. token d'app Git) ne transitent **jamais** par l'env du shell
-  de la console (une commande trusted pourrait faire `printenv`), ni en argument
-  de ligne de commande (visible dans `ps`), ni dans un fichier lisible par
-  l'agent.
-- Toute occurrence d'un secret connu dans `stdout`/`stderr` est **masquée**
-  (`***`) dans deux cas uniquement :
-  1. avant l'envoi de la réponse JSON à l'appelant (sortie de la console) ;
-  2. **avant toute écriture sur disque** dans le root (redirections `>`/`>>`,
-     fichiers écrits par une commande) — un secret ne doit jamais être
-     persisté.
-- Pas de masquage dans les flux internes entre commandes (pipes), pour ne pas
-  casser les chaînages légitimes.
+- La console **ne détient aucun secret** : le masquage par valeur
+  (`--secrets-file`) est retiré.
+- Un secret ne peut atteindre l'agent que par la sortie de la console. Les
+  protections : liste des fichiers sensibles ; environnement minimal ;
+  masquage par format ; en phase 2, conteneur sans secrets ni réseau pour
+  `trusted`.
+- **Masquage par format** : `la-console.toml`, sections
+  `[secret_masking.formats.<nom>]` (`pattern`, `enabled`). Appliqué par la
+  console à toute réponse (stdout et stderr, messages d'erreur compris) :
+  chaque correspondance devient `[secret masqué : <nom>]`. Formats par
+  défaut : bloc de clé privée, jetons GitHub, clés AWS, Slack, Stripe live,
+  Anthropic, OpenAI, Google, npm ; JWT exclus. Une expression qui accepte le
+  texte vide est refusée.
+- C'est un **filet, pas une garantie** : une transformation (`sed`, `tr`)
+  peut produire une chaîne qui ne ressemble plus au format.
+- Pas de masquage dans les flux internes entre commandes (pipes) : il porte
+  sur la réponse finale.
 
 ## Vecteurs d'évasion prioritaires à tester
 

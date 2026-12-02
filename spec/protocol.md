@@ -6,24 +6,23 @@ La console est un **sous-processus dédié** de l'appelant (le processus parent
 qui la pilote). L'isolation par processus garantit qu'un crash de la console
 (ex. lecture d'un très gros fichier) n'affecte pas l'appelant.
 
-```
-la-console --root <chemin> [--max-output-bytes N] [--timeout-secs N] [--trusted-file <chemin>] [--sensibles-file <chemin>] [--secrets-file <chemin>]
+```sh
+la-console init --root <chemin>
+la-console --root <chemin> [--max-output-bytes N] [--timeout-secs N]
 ```
 
+- `init` : écrit le `la-console.toml` de base à la racine (refus s'il existe
+  déjà). Voir [security.md](security.md).
 - `--root` : répertoire racine du confinement, résolu en chemin canonique
-  **une seule fois** au démarrage (`std::fs::canonicalize`).
-- `--max-output-bytes` : borne de troncature des sorties (défaut raisonnable,
-  ex. 1 Mo).
-- `--timeout-secs` : timeout par commande (défaut ex. 30 s).
-- `--trusted-file` : chemin du fichier de commandes trusted (voir
-  [commands.md](commands.md)). Optionnel.
-- `--sensitives-file` : chemin du fichier de regex de fichiers sensibles.
-  Optionnel.
-- `--secrets-file` : chemin du fichier des secrets connus (une ligne par
-  secret, commentaires `#`, UTF-8 strict, borné à 1 MiO, chargé au démarrage ;
-  illisible = exit 1, fail-closed). Toute occurrence d'un secret connu est
-  masquée (`***`) dans la réponse JSON et avant toute écriture sur disque.
-  Optionnel.
+  **une seule fois** au démarrage. Il doit contenir `la-console.toml`, sinon
+  la console refuse de démarrer (exit 1, message qui indique `init`) ; un
+  fichier invalide empêche aussi le démarrage.
+- `--max-output-bytes` : borne de troncature des sorties (défaut 1 Mio).
+- `--timeout-secs` : timeout par commande (défaut 30 s).
+
+Phase 1 : les options `--trusted-file`, `--trusted-sha256`,
+`--sensibles-file` et `--secrets-file` sont retirées (décisions D1.3, D1.5,
+D1.9). `trusted` revient en phase 2, dans un conteneur.
 
 ## Protocole de transport : ligne par ligne sur stdin/stdout
 
