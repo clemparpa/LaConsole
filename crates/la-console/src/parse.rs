@@ -690,6 +690,10 @@ pub fn expand_globs(
         let Ok(rel) = path.strip_prefix(resolver.root()) else {
             continue;
         };
+        // Un nom non UTF-8 ne peut pas être désigné par l'agent : ignoré.
+        if rel.to_str().is_none() {
+            continue;
+        }
         // Slash-normalized relative path: stable across OS and re-feedable to
         // `resolve()` (accepts `/` everywhere, unlike a native `\` on macOS/Linux).
         let rel_str = crate::platform::path_to_slash(rel);

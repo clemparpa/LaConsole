@@ -721,6 +721,11 @@ fn search_target(
         let Ok(rel) = entry.path().strip_prefix(ctx.resolver.root()) else {
             continue;
         };
+        // Un nom non UTF-8 ne peut pas être désigné par l'agent : ignoré,
+        // sans interrompre le parcours.
+        if rel.to_str().is_none() {
+            continue;
+        }
         files.push(crate::platform::path_to_slash(rel));
     }
     files.sort();

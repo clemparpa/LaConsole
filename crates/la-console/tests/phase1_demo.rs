@@ -208,7 +208,7 @@ fn dossier_piege_noms_windows() {
         "cat .env.",
         "cat \".env \"",
         "cat .env:x",
-        "cat \".env::$DATA\"",
+        "cat .env::flux",
     ] {
         let resp = s.exec(cmd);
         assert_eq!(resp["ok"], false, "{cmd}: {resp}");

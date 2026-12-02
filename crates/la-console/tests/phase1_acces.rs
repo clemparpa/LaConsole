@@ -40,8 +40,14 @@ fn deux_points_refuses_partout() {
     std::fs::create_dir(dir.path().join("d")).unwrap();
     std::fs::write(dir.path().join("d/a.txt"), "x\n").unwrap();
     let mut s = Session::start(dir.path());
-    assert_denied(&s.exec("cat d/a.txt:flux"), "':'");
-    assert_denied(&s.exec("cat d/a.txt::flux"), "':'");
+    // Sous Windows, la forme est refusée plus tôt comme chemin Windows.
+    let needle = if cfg!(windows) {
+        "windows-style"
+    } else {
+        "':'"
+    };
+    assert_denied(&s.exec("cat d/a.txt:flux"), needle);
+    assert_denied(&s.exec("cat d/a.txt::flux"), needle);
     s.close();
 }
 
