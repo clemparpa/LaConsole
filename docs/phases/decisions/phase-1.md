@@ -13,14 +13,14 @@ commence avant que toutes les décisions ci-dessous soient tranchées.
 | D1.3 | Fichier de configuration `la-console.toml` | ✅ tranchée |
 | D1.4 | Comportement face à un fichier sensible | en attente |
 | D1.5 | Désactivation des commandes retirées | ✅ tranchée |
-| D1.6 | Fichiers à liens multiples (pnpm) | en attente (réexpliquée) |
-| D1.7 | Fichiers trop gros dans `grep` récursif | en attente (précisée) |
+| D1.6 | Fichiers à liens multiples (pnpm) | ✅ tranchée |
+| D1.7 | Fichiers trop gros dans `grep` récursif | en attente (réexpliquée) |
 | D1.8 | Course entre vérification et ouverture | ✅ tranchée |
-| D1.9 | Secrets : masquage par la console ou non | en attente (reformulée) |
-| D1.10 | Noms de fichiers piégés sous Windows | en attente (réexpliquée) |
-| D1.11 | Démonstration de fin de phase | en attente (réexpliquée) |
-| D1.12 | Console lancée sans `la-console.toml` | en attente (nouvelle) |
-| D1.13 | Génération de la config de base | en attente (nouvelle) |
+| D1.9 | Secrets : masquage par format | ✅ tranchée (liste par défaut à valider) |
+| D1.10 | Noms de fichiers piégés (Windows, macOS) | ✅ tranchée |
+| D1.11 | Démonstration de fin de phase | ✅ tranchée (projet à confirmer) |
+| D1.12 | Console lancée sans `la-console.toml` | ✅ tranchée |
+| D1.13 | Génération de la config de base | ✅ tranchée |
 
 ## D1.1 — Liste par défaut des fichiers sensibles
 
@@ -107,8 +107,10 @@ commence avant que toutes les décisions ci-dessous soient tranchées.
   - B. Autoriser la **lecture** des fichiers à liens multiples ; toujours
     refuser l'**écriture** à travers eux (phase 4).
   - C. Autoriser la lecture seulement sous `node_modules/`.
-- **Recommandation** : **B**, en réévaluant en phase 4.
-- **Décision** : en attente.
+- **Décision (2026-12-02)** : **B**. La lecture des fichiers à liens
+  multiples est autorisée, pour que les dépendances installées par pnpm
+  soient lisibles. L'écriture à travers eux sera tranchée en phase 4 (a
+  priori inutile pour un agent).
 
 ## D1.7 — Fichiers trop gros dans un `grep` récursif
 
@@ -118,13 +120,23 @@ commence avant que toutes les décisions ci-dessous soient tranchées.
   changer là-dessus, sauf que `--all` ne doit plus jamais rendre un fichier
   sensible lisible (D1.4).
 - **Reste à trancher** : aujourd'hui, un seul fichier de plus de 1 Mio fait
-  échouer toute la recherche.
+  échouer toute la recherche. Pendant le parcours, chaque fichier est
+  comparé à la limite de lecture (`max_read_bytes`, 1 Mio par défaut) ; le
+  premier qui la dépasse arrête tout avec `limit: file too large`, et les
+  résultats déjà trouvés dans les autres fichiers sont perdus. Cas courants :
+  un `package-lock.json`, un bundle minifié, un log ou un jeu de données non
+  ignoré par `.gitignore`, et presque toujours avec `--all` sur
+  `node_modules`. Or la bibliothèque de `grep` lit les fichiers par blocs :
+  cette limite ne protège pas la mémoire, elle est héritée de `cat`.
 - **Options** :
   - A. Ignorer le fichier, mention « ignoré : trop gros » sur stderr.
   - B. Chercher seulement dans le premier Mio.
   - C. Échec (actuel).
-- **Recommandation** : **A** pour un parcours récursif. Un fichier nommé
-  explicitement garde l'erreur actuelle.
+- **Recommandation** : **A** pour un parcours récursif, avec une limite
+  propre à `grep`, plus haute (par exemple 10 Mio), puisqu'il lit par blocs.
+  Un fichier nommé explicitement au-delà de cette limite garde l'erreur
+  actuelle. Ce qui reste borné : le nombre de fichiers parcourus et le
+  nombre de résultats.
 - **Décision** : en attente.
 
 ## D1.8 — Course entre vérification et ouverture
@@ -160,11 +172,27 @@ commence avant que toutes les décisions ci-dessous soient tranchées.
     harness veut masquer des valeurs précises, il le fait lui-même : il
     détient déjà ses propres secrets, donc aucune copie supplémentaire.
   - C. Aucun masquage : seule la liste des fichiers sensibles protège.
-- **Recommandation** : **B**. Les vraies protections sont la liste des
-  fichiers sensibles, l'environnement vide et le conteneur. La détection par
-  motifs rattrape les secrets oubliés en dur, sans jamais donner un secret à
-  la console. Elle reste un filet, documenté comme tel.
-- **Décision** : en attente.
+- **Décision (2026-12-02)** : **B**. Le masquage par valeur
+  (`--secrets-file`) est **retiré** : la console ne détient jamais de
+  secret. Il est remplacé par un masquage **par format**, configurable dans
+  `la-console.toml`, et **peu invasif** : un faux positif ne doit pas gêner
+  l'agent.
+- **Principes retenus** :
+  - seulement des formats très spécifiques, à préfixe reconnaissable ; pas
+    de détection par entropie ni de motif générique ;
+  - remplacement lisible, par exemple `[secret masqué : github-token]`, pour
+    que l'agent comprenne ce qui s'est passé ;
+  - activable, désactivable et modifiable format par format dans
+    `la-console.toml` ;
+  - appliqué à toutes les sorties, messages d'erreur compris ;
+  - documenté comme un filet, pas comme une garantie.
+- **Liste par défaut proposée** (à valider) : clé privée
+  (`-----BEGIN … PRIVATE KEY-----`), jetons GitHub (`ghp_`, `gho_`, `ghs_`,
+  `github_pat_`), clés AWS (`AKIA` + 16 caractères), Slack (`xoxb-`,
+  `xoxp-`), Stripe (`sk_live_`), Anthropic (`sk-ant-`), OpenAI (`sk-proj-`),
+  Google (`AIza` + 35 caractères), npm (`npm_` + 36 caractères). Les JWT sont
+  exclus par défaut : fréquents dans les fixtures de tests, donc source de
+  faux positifs.
 
 ## D1.10 — Noms de fichiers piégés sous Windows
 
@@ -185,9 +213,31 @@ commence avant que toutes les décisions ci-dessous soient tranchées.
     sensibles sur le **nom réel** renvoyé par le système après ouverture,
     ce qui couvre aussi les noms courts.
   - B. Les refuser seulement sur Windows.
-- **Recommandation** : **A**. Comportement identique partout, et un repo
-  partagé entre Mac et Windows ne devrait pas contenir ces noms.
-- **Décision** : en attente.
+- **Équivalents sur macOS** : moins nombreux, mais réels. Le disque ignore la
+  casse (`.ENV` ouvre `.env`), ignore la forme Unicode (`é` en un ou deux
+  caractères), et les *forks* de ressources (`fichier/..namedfork/rsrc`)
+  désignent une autre partie d'un fichier.
+- **Décision (2026-12-02)** : **pas de liste d'exceptions ni de regex** par
+  cas. Trois règles génériques, appliquées à chaque ouverture, sur toutes
+  les plateformes :
+  1. **Seuls les fichiers ordinaires et les dossiers** sont ouverts. Les
+     périphériques (`CON`, `NUL`, `COM1`…), FIFO et sockets sont refusés
+     parce qu'ils ne sont pas des fichiers ordinaires, sans liste de noms.
+  2. **Contrôle sur le nom réel** : après ouverture, la console demande au
+     système le chemin réel du fichier ouvert, et applique à ce chemin le
+     contrôle « dans le `root` » et la liste des fichiers sensibles. Le
+     système a déjà résolu point ou espace final, nom court 8.3, casse et
+     forme Unicode : `.env.`, `SECRET~1.TXT` et `.ENV` deviennent `.env`.
+  3. **Le caractère `:` est refusé** dans les noms. Il n'a d'usage légitime
+     que pour les flux alternatifs NTFS.
+- **Faisabilité** : oui, sans `unsafe` chez nous. `std::fs::canonicalize`
+  renvoie déjà le nom réel (vérifié sur macOS : `cat .ENV` est refusé avec
+  le nom `.env`). Pour éviter une course entre l'ouverture et ce calcul, on
+  vérifie que le chemin canonique désigne bien **le même fichier** que celui
+  ouvert (identifiant de fichier, crate `same-file`). Environ une fonction
+  centrale, dans le point d'accès unique aux fichiers.
+- **À vérifier par des tests** : les forks macOS (`..namedfork`) et les flux
+  NTFS, sur macOS et sur le runner Windows de la CI.
 
 ## D1.11 — Démonstration de fin de phase
 
@@ -199,9 +249,8 @@ commence avant que toutes les décisions ci-dessous soient tranchées.
      n'aboutit. Rien à fournir de ton côté.
   2. **Elle est utilisable** : un vrai projet, pour vérifier qu'un agent
      peut l'explorer normalement, sans refus injustifiés.
-- **Question** : quel vrai projet utiliser pour le point 2 ? Un projet de tes
-  utilisateurs, ou un projet Angular open source si les leurs sont privés.
-- **Décision** : en attente.
+- **Décision (2026-12-02)** : le point 2 se fait sur **ce projet**, le dépôt
+  LaConsole lui-même (interprétation à confirmer).
 
 ## D1.12 — Console lancée sans `la-console.toml`
 
@@ -211,9 +260,8 @@ commence avant que toutes les décisions ci-dessous soient tranchées.
   - A. Refuser de démarrer, avec un message qui indique comment le générer.
   - B. Démarrer sans aucun fichier sensible.
   - C. Démarrer avec la liste par défaut en mémoire.
-- **Recommandation** : **A**. B expose `.env` en silence ; C réintroduit une
-  liste intégrée, ce que D1.1 écarte.
-- **Décision** : en attente.
+- **Décision (2026-12-02)** : **A**. Pas de `la-console.toml`, pas de
+  démarrage.
 
 ## D1.13 — Génération de la config de base
 
@@ -225,8 +273,8 @@ commence avant que toutes les décisions ci-dessous soient tranchées.
     harness l'appellera plus tard.
   - B. Plus tard, avec le harness ; en phase 1, le fichier est écrit à la
     main.
-- **Recommandation** : **A**. Elle est petite, et nécessaire si D1.12 = A.
-- **Décision** : en attente.
+- **Décision (2026-12-02)** : **A**. La sous-commande `la-console init` est
+  livrée en phase 1.
 
 ## Correctifs sans décision
 
