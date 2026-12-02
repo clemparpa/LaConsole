@@ -33,13 +33,11 @@ mod tests {
     fn make_ctx(
         resolver: Resolver,
         sensibles: crate::config::Sensibles,
-        secrets: Vec<String>,
         max_write_bytes: usize,
     ) -> Ctx {
         Ctx {
             resolver,
             sensibles,
-            secrets,
             limits: Limits {
                 max_write_bytes,
                 ..Limits::default()
@@ -53,7 +51,6 @@ mod tests {
         let ctx = make_ctx(
             resolver,
             Default::default(),
-            vec![],
             crate::sink::DEFAULT_MAX_WRITE_BYTES,
         );
         let node = parse_input(cmd, &HashMap::new()).unwrap();
@@ -131,12 +128,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
         let sensibles = crate::config::Sensibles::new(&["*.env"]).unwrap();
-        let ctx = make_ctx(
-            resolver,
-            sensibles,
-            vec![],
-            crate::sink::DEFAULT_MAX_WRITE_BYTES,
-        );
+        let ctx = make_ctx(resolver, sensibles, crate::sink::DEFAULT_MAX_WRITE_BYTES);
         let node = parse_input(r#"echo "KEY=1" > .env"#, &HashMap::new()).unwrap();
         let err = execute(&node, &ctx).unwrap_err();
         assert!(matches!(err, ExecError::Denied(_)));
@@ -147,44 +139,10 @@ mod tests {
     fn echo_redirect_enforces_write_bound() {
         let dir = tempfile::tempdir().unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
-        let ctx = make_ctx(resolver, Default::default(), vec![], 3);
+        let ctx = make_ctx(resolver, Default::default(), 3);
         let node = parse_input("echo too-long > out.txt", &HashMap::new()).unwrap();
         let err = execute(&node, &ctx).unwrap_err();
         assert!(matches!(err, ExecError::Limit(m) if m.contains("write bound")));
-    }
-
-    #[test]
-    fn echo_redirect_masks_secrets_before_persisting() {
-        let dir = tempfile::tempdir().unwrap();
-        let resolver = Resolver::new(dir.path()).unwrap();
-        let secrets = vec!["tok-abc123".to_string()];
-        let ctx = make_ctx(
-            resolver,
-            Default::default(),
-            secrets,
-            crate::sink::DEFAULT_MAX_WRITE_BYTES,
-        );
-        let node = parse_input(r#"echo "token=tok-abc123" > out.txt"#, &HashMap::new()).unwrap();
-        let out = execute(&node, &ctx).unwrap();
-        assert_eq!(out.code, 0);
-        let content = fs::read_to_string(dir.path().join("out.txt")).unwrap();
-        assert_eq!(content, "token=***\n");
-    }
-
-    #[test]
-    fn echo_masks_secrets_in_caller_output() {
-        let dir = tempfile::tempdir().unwrap();
-        let resolver = Resolver::new(dir.path()).unwrap();
-        let secrets = vec!["tok-abc123".to_string()];
-        let ctx = make_ctx(
-            resolver,
-            Default::default(),
-            secrets,
-            crate::sink::DEFAULT_MAX_WRITE_BYTES,
-        );
-        let node = parse_input("echo tok-abc123", &HashMap::new()).unwrap();
-        let out = execute(&node, &ctx).unwrap();
-        assert_eq!(out.stdout, "***\n");
     }
 
     #[test]

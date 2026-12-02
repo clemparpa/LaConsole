@@ -232,7 +232,6 @@ mod tests {
         let ctx = Ctx {
             resolver,
             sensibles: Default::default(),
-            secrets: vec![],
             limits: Limits::default(),
             trusted: None,
         };
@@ -415,7 +414,6 @@ mod tests {
         let ctx = Ctx {
             resolver,
             sensibles: Default::default(),
-            secrets: vec![],
             limits: Limits::default(),
             trusted: None,
         };
@@ -506,27 +504,6 @@ mod tests {
     }
 
     #[test]
-    fn sed_stream_output_masks_secrets() {
-        let dir = tempfile::tempdir().unwrap();
-        let resolver = Resolver::new(dir.path()).unwrap();
-        let ctx = Ctx {
-            resolver,
-            sensibles: Default::default(),
-            secrets: vec!["tok-abc123".to_string()],
-            limits: Limits::default(),
-            trusted: None,
-        };
-        let node = parse_input(
-            r#"echo "key tok-abc123 end" | sed "s/key/value/""#,
-            &HashMap::new(),
-        )
-        .unwrap();
-        let out = execute(&node, &ctx).unwrap();
-        assert_eq!(out.code, 0);
-        assert_eq!(out.stdout, "value *** end\n");
-    }
-
-    #[test]
     fn sed_stream_redirect_to_sensitive_file_is_denied() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("a.txt"), "A=1\n").unwrap();
@@ -535,7 +512,6 @@ mod tests {
         let ctx = Ctx {
             resolver,
             sensibles: crate::config::Sensibles::new(&["*.env"]).unwrap(),
-            secrets: vec![],
             limits: Limits::default(),
             trusted: None,
         };
@@ -575,7 +551,6 @@ mod tests {
         let ctx = Ctx {
             resolver,
             sensibles: crate::config::Sensibles::new(&["*.env"]).unwrap(),
-            secrets: vec![],
             limits: Limits::default(),
             trusted: None,
         };
@@ -598,7 +573,6 @@ mod tests {
         let ctx = Ctx {
             resolver,
             sensibles: Default::default(),
-            secrets: vec![],
             limits: Limits {
                 max_read_bytes: 1024,
                 ..Limits::default()

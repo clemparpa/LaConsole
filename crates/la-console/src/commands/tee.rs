@@ -57,7 +57,6 @@ mod tests {
         Ctx {
             resolver: Resolver::new(dir.path()).unwrap(),
             sensibles: Default::default(),
-            secrets: vec![],
             limits,
             trusted: None,
         }
@@ -170,7 +169,6 @@ mod tests {
         let ctx = Ctx {
             resolver,
             sensibles: crate::config::Sensibles::new(&["*.env"]).unwrap(),
-            secrets: vec![],
             limits: Limits::default(),
             trusted: None,
         };
@@ -180,27 +178,6 @@ mod tests {
             fs::read_to_string(dir.path().join(".env")).unwrap(),
             "ORIGINAL=1\n"
         );
-    }
-
-    #[test]
-    fn tee_masks_secrets_in_the_written_file() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("a.txt"), "token=tok-abc123\n").unwrap();
-        let resolver = Resolver::new(dir.path()).unwrap();
-        let ctx = Ctx {
-            resolver,
-            sensibles: Default::default(),
-            secrets: vec!["tok-abc123".to_string()],
-            limits: Limits::default(),
-            trusted: None,
-        };
-        let node = parse_input("cat a.txt | tee out.txt", &HashMap::new()).unwrap();
-        let out = execute(&node, &ctx).unwrap();
-        assert_eq!(out.code, 0);
-        assert_eq!(out.stdout, "token=***\n");
-        let content = fs::read_to_string(dir.path().join("out.txt")).unwrap();
-        assert_eq!(content, "token=***\n");
-        assert!(!content.contains("tok-abc123"));
     }
 
     #[test]

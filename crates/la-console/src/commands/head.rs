@@ -48,7 +48,6 @@ mod tests {
         let ctx = Ctx {
             resolver,
             sensibles: Default::default(),
-            secrets: vec![],
             limits,
             trusted: None,
         };
@@ -159,7 +158,6 @@ mod tests {
         let ctx = Ctx {
             resolver,
             sensibles: crate::config::Sensibles::new(&["*.env"]).unwrap(),
-            secrets: vec![],
             limits: Limits::default(),
             trusted: None,
         };

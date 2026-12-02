@@ -513,7 +513,6 @@ mod tests {
         Ctx {
             resolver: Resolver::new(dir.path()).unwrap(),
             sensibles: Default::default(),
-            secrets: vec![],
             limits: Limits::default(),
             trusted,
         }

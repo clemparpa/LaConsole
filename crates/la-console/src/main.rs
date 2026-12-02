@@ -61,9 +61,8 @@ fn main() {
         trusted_file: None,
         trusted_sha256: None,
         sensibles: config.sensibles,
-        // Masquage par valeur retiré (D1.9) : la console ne détient aucun
-        // secret.
-        secrets_file: None,
+        // D1.9 : masquage par format ; la console ne détient aucun secret.
+        secret_formats: config.secret_formats,
     };
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();

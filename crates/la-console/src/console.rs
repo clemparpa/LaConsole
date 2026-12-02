@@ -33,9 +33,8 @@ pub struct Options {
     pub trusted_sha256: Option<String>,
     /// Liste des fichiers sensibles, issue de `la-console.toml`.
     pub sensibles: crate::config::Sensibles,
-    /// Known secrets (one per line) masked as `***` in every output and
-    /// before any on-disk write.
-    pub secrets_file: Option<PathBuf>,
+    /// Formats de secrets masqués dans toutes les réponses (D1.9).
+    pub secret_formats: crate::mask::SecretFormats,
 }
 
 impl Default for Options {
@@ -46,7 +45,7 @@ impl Default for Options {
             trusted_file: None,
             trusted_sha256: None,
             sensibles: crate::config::Sensibles::none(),
-            secrets_file: None,
+            secret_formats: crate::mask::SecretFormats::none(),
         }
     }
 }
@@ -60,10 +59,6 @@ pub fn run<R: BufRead, W: Write>(
     let resolver = Resolver::new(root)
         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err.to_string()))?;
     let sensibles = opts.sensibles.clone();
-    let secrets = match &opts.secrets_file {
-        Some(path) => crate::sink::load_secrets(path)?,
-        None => Vec::new(),
-    };
     // The trusted registry is loaded once at startup; the sha256 checksum is
     // re-verified before every trusted execution.
     let trusted = match &opts.trusted_file {
@@ -84,7 +79,6 @@ pub fn run<R: BufRead, W: Write>(
     let ctx = Ctx {
         resolver,
         sensibles,
-        secrets,
         limits,
         trusted,
     };
@@ -99,13 +93,24 @@ pub fn run<R: BufRead, W: Write>(
         }
         // Une requête non UTF-8 reçoit une réponse d'erreur ; elle n'arrête
         // jamais la console.
-        let response = match std::str::from_utf8(&line) {
+        let mut response = match std::str::from_utf8(&line) {
             Ok(text) => handle_line(text, &ctx),
             Err(_) => denied("request is not valid UTF-8".to_string()),
         };
+        // Masquage par format (D1.9), sur la réponse complète : sortie
+        // normale et messages d'erreur.
+        mask_response(&mut response, &opts.secret_formats);
         serde_json::to_writer(&mut output, &response)?;
         output.write_all(b"\n")?;
         output.flush()?;
+    }
+}
+
+fn mask_response(response: &mut Response, formats: &crate::mask::SecretFormats) {
+    for text in [&mut response.stdout, &mut response.stderr] {
+        if let std::borrow::Cow::Owned(masked) = formats.mask(text) {
+            *text = masked;
+        }
     }
 }
 

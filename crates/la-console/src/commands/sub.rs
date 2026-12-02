@@ -66,7 +66,6 @@ mod tests {
         let ctx = Ctx {
             resolver,
             sensibles: Default::default(),
-            secrets: vec![],
             limits: Limits::default(),
             trusted: None,
         };
@@ -124,7 +123,6 @@ mod tests {
         let ctx = Ctx {
             resolver,
             sensibles,
-            secrets: vec![],
             limits: Limits::default(),
             trusted: None,
         };
@@ -147,7 +145,6 @@ mod tests {
         let ctx = Ctx {
             resolver,
             sensibles: Default::default(),
-            secrets: vec![],
             limits: Limits {
                 max_read_bytes: 1024,
                 ..Limits::default()
@@ -183,27 +180,5 @@ mod tests {
         assert_eq!(out.code, 1);
         assert!(out.stderr.contains("nope.txt"));
         assert!(!dir.path().join("nope.txt").exists());
-    }
-
-    #[test]
-    fn sub_masks_secrets_in_rewritten_file() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("a.txt"), "key tok-abc123 end\n").unwrap();
-        let resolver = Resolver::new(dir.path()).unwrap();
-        let secrets = vec!["tok-abc123".to_string()];
-        let ctx = Ctx {
-            resolver,
-            sensibles: Default::default(),
-            secrets,
-            limits: Limits::default(),
-            trusted: None,
-        };
-        let node = parse_input("sub key value a.txt", &HashMap::new()).unwrap();
-        let out = execute(&node, &ctx).unwrap();
-        assert_eq!(out.code, 0);
-        assert_eq!(
-            fs::read_to_string(dir.path().join("a.txt")).unwrap(),
-            "value *** end\n"
-        );
     }
 }

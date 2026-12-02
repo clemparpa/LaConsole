@@ -240,7 +240,6 @@ mod tests {
         Ctx {
             resolver: Resolver::new(dir.path()).unwrap(),
             sensibles: Default::default(),
-            secrets: vec![],
             limits,
             trusted: None,
         }
@@ -429,7 +428,6 @@ mod tests {
         let ctx = Ctx {
             resolver,
             sensibles: crate::config::Sensibles::new(&["*.env"]).unwrap(),
-            secrets: vec![],
             limits: Limits::default(),
             trusted: None,
         };
@@ -512,24 +510,6 @@ mod tests {
             fs::read_to_string(dir.path().join("out.txt")).unwrap(),
             "3\n"
         );
-    }
-
-    #[test]
-    fn json_output_masks_secrets() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("data.json"), r#"{"key":"tok-abc123"}"#).unwrap();
-        let resolver = Resolver::new(dir.path()).unwrap();
-        let ctx = Ctx {
-            resolver,
-            sensibles: Default::default(),
-            secrets: vec!["tok-abc123".to_string()],
-            limits: Limits::default(),
-            trusted: None,
-        };
-        let node = parse_input("json key data.json", &HashMap::new()).unwrap();
-        let out = execute(&node, &ctx).unwrap();
-        assert_eq!(out.code, 0);
-        assert_eq!(out.stdout, "\"***\"\n");
     }
 
     #[test]

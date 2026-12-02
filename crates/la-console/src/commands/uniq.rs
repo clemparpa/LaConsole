@@ -91,7 +91,6 @@ mod tests {
         let ctx = Ctx {
             resolver,
             sensibles: Default::default(),
-            secrets: vec![],
             limits: Limits::default(),
             trusted: None,
         };

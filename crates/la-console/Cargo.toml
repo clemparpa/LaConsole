@@ -6,7 +6,6 @@ license = "MIT OR Apache-2.0"
 description = "Confined fake console driven by an AI agent over a line-by-line JSON protocol"
 
 [dependencies]
-aho-corasick = "1"
 clap = { version = "4", features = ["derive"] }
 grep = "0.3"
 ignore = "0.4"

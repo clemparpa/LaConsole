@@ -43,6 +43,27 @@ pub enum ConfigError {
 #[serde(deny_unknown_fields)]
 struct RawConfig {
     sensitive_files: RawSensitiveFiles,
+    #[serde(default)]
+    secret_masking: RawSecretMasking,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSecretMasking {
+    #[serde(default)]
+    formats: std::collections::BTreeMap<String, RawSecretFormat>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSecretFormat {
+    pattern: String,
+    #[serde(default = "enabled_by_default")]
+    enabled: bool,
+}
+
+fn enabled_by_default() -> bool {
+    true
 }
 
 #[derive(Debug, Deserialize)]
@@ -55,6 +76,8 @@ struct RawSensitiveFiles {
 #[derive(Debug, Clone)]
 pub struct Config {
     pub sensibles: Sensibles,
+    /// Formats de secrets masqués dans les sorties (D1.9).
+    pub secret_formats: crate::mask::SecretFormats,
 }
 
 impl Config {
@@ -69,8 +92,16 @@ impl Config {
             .iter()
             .map(String::as_str)
             .collect();
+        let formats = raw
+            .secret_masking
+            .formats
+            .iter()
+            .filter(|(_, format)| format.enabled)
+            .map(|(name, format)| (name.as_str(), format.pattern.as_str()));
         Ok(Self {
             sensibles: Sensibles::new(&patterns)?,
+            secret_formats: crate::mask::SecretFormats::new(formats)
+                .map_err(ConfigError::Invalid)?,
         })
     }
 
@@ -303,6 +334,69 @@ mod tests {
             std::fs::read_to_string(dir.path().join(CONFIG_FILE)).unwrap(),
             "modifié"
         );
+    }
+
+    #[test]
+    fn default_formats_mask_decided_tokens_only() {
+        let f = Config::parse(DEFAULT_CONFIG).unwrap().secret_formats;
+        // Faux jetons construits à l'exécution (dépôt public).
+        let cases = [
+            (format!("{}{}", "ghp_", "a".repeat(36)), "github-token"),
+            (format!("{}{}", "gho_", "b".repeat(36)), "github-token"),
+            (format!("{}{}", "ghs_", "c".repeat(36)), "github-token"),
+            (
+                format!("{}{}", "github_pat_", "d".repeat(40)),
+                "github-token",
+            ),
+            (format!("{}{}", "AKIA", "Q".repeat(16)), "aws-access-key"),
+            (format!("{}{}", "xoxb-", "1".repeat(20)), "slack-token"),
+            (format!("{}{}", "xoxp-", "2".repeat(20)), "slack-token"),
+            (
+                format!("{}{}", "sk_live_", "e".repeat(24)),
+                "stripe-live-key",
+            ),
+            (format!("{}{}", "sk-ant-", "f".repeat(40)), "anthropic-key"),
+            (format!("{}{}", "sk-proj-", "g".repeat(40)), "openai-key"),
+            (format!("{}{}", "AIza", "h".repeat(35)), "google-api-key"),
+            (format!("{}{}", "npm_", "i".repeat(36)), "npm-token"),
+            (
+                format!(
+                    "-----BEGIN {k}-----\nabc\n-----END {k}-----",
+                    k = "PRIVATE KEY"
+                ),
+                "private-key",
+            ),
+        ];
+        for (secret, name) in cases {
+            let text = format!("x {secret} y");
+            assert_eq!(
+                f.mask(&text),
+                format!("x [secret masqué : {name}] y"),
+                "{secret}"
+            );
+        }
+        for clean in [
+            "ghp_court",
+            "sk_test_abcdefghijklmnop",
+            "AKIA-not-a-key",
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln",
+            "fn main() { println!(\"hello\"); }",
+        ] {
+            assert_eq!(f.mask(clean), clean);
+        }
+    }
+
+    #[test]
+    fn secret_masking_section_is_optional_and_validated() {
+        let base = "[sensitive_files]\npatterns = []\n";
+        assert!(Config::parse(base).unwrap().secret_formats.is_empty());
+        let disabled =
+            format!("{base}[secret_masking.formats.x]\npattern = 'X-[0-9]+'\nenabled = false\n");
+        assert!(Config::parse(&disabled).unwrap().secret_formats.is_empty());
+        let bad = format!("{base}[secret_masking.formats.x]\npattern = 'a['\n");
+        assert!(Config::parse(&bad).is_err());
+        let unknown = format!("{base}[secret_masking.formats.x]\npattern = 'a'\nother = 1\n");
+        assert!(Config::parse(&unknown).is_err());
     }
 
     #[test]

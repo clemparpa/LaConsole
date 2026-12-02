@@ -950,7 +950,6 @@ mod tests {
         let ctx = Ctx {
             resolver,
             sensibles: Default::default(),
-            secrets: vec![],
             limits: Limits::default(),
             trusted: None,
         };
@@ -966,7 +965,6 @@ mod tests {
         Ctx {
             resolver: Resolver::new(dir.path()).unwrap(),
             sensibles,
-            secrets: vec![],
             limits: Limits {
                 max_read_bytes: max_read,
                 ..Limits::default()
@@ -1455,7 +1453,6 @@ mod tests {
         let ctx = Ctx {
             resolver: Resolver::new(dir.path()).unwrap(),
             sensibles: Default::default(),
-            secrets: vec![],
             limits: Limits {
                 max_grep_matches: 10,
                 ..Limits::default()
@@ -1718,7 +1715,6 @@ mod tests {
         let ctx = Ctx {
             resolver: Resolver::new(dir.path()).unwrap(),
             sensibles: Default::default(),
-            secrets: vec![],
             limits: Limits {
                 max_grep_patterns: 10,
                 ..Limits::default()
@@ -1781,7 +1777,6 @@ mod tests {
             let ctx = Ctx {
                 resolver: Resolver::new(dir.path()).unwrap(),
                 sensibles: Default::default(),
-                secrets: vec![],
                 limits: Limits::default(),
                 trusted: None,
             };
@@ -1816,7 +1811,6 @@ mod tests {
             let ctx = Ctx {
                 resolver: Resolver::new(dir.path()).unwrap(),
                 sensibles: Default::default(),
-                secrets: vec![],
                 limits: Limits::default(),
                 trusted: None,
             };

@@ -87,7 +87,6 @@ impl Default for Limits {
 pub struct Ctx {
     pub resolver: Resolver,
     pub sensibles: crate::config::Sensibles,
-    pub secrets: Vec<String>,
     pub limits: Limits,
     pub trusted: Option<crate::trusted::TrustedRegistry>,
 }
@@ -248,7 +247,7 @@ fn exec_simple(
             raw.stdout.clone()
         };
         if final_output {
-            let mut sink = CallerSink::new(ctx.limits.max_output_bytes, &ctx.secrets);
+            let mut sink = CallerSink::new(ctx.limits.max_output_bytes);
             sink.write(&bytes).map_err(sink_to_exec)?;
             let (text, was_truncated) = sink.finish();
             out_string = text;
@@ -265,7 +264,7 @@ fn exec_simple(
         if let Some(sink) = err_file.as_mut() {
             sink.write(&raw.stderr).map_err(sink_to_exec)?;
         } else {
-            let mut sink = CallerSink::new(ctx.limits.max_output_bytes, &ctx.secrets);
+            let mut sink = CallerSink::new(ctx.limits.max_output_bytes);
             sink.write(&raw.stderr).map_err(sink_to_exec)?;
             let (text, was_truncated) = sink.finish();
             err_string = text;
@@ -568,7 +567,6 @@ fn new_file_sink(
         path,
         append,
         &ctx.sensibles,
-        &ctx.secrets,
         ctx.limits.max_write_bytes,
         Some(quota),
     )
@@ -761,7 +759,6 @@ pub(crate) fn write_file(
         rel,
         append,
         &ctx.sensibles,
-        &ctx.secrets,
         ctx.limits.max_write_bytes,
         Some(quota),
     )
@@ -780,13 +777,11 @@ mod tests {
     fn make_ctx(
         resolver: Resolver,
         sensibles: crate::config::Sensibles,
-        secrets: Vec<String>,
         max_read_bytes: usize,
     ) -> Ctx {
         Ctx {
             resolver,
             sensibles,
-            secrets,
             limits: Limits {
                 max_read_bytes,
                 ..Limits::default()
@@ -797,7 +792,7 @@ mod tests {
 
     fn run_cmd(dir: &tempfile::TempDir, cmd: &str) -> Result<ExecOutcome, ExecError> {
         let resolver = Resolver::new(dir.path()).unwrap();
-        let ctx = make_ctx(resolver, Default::default(), vec![], DEFAULT_MAX_READ_BYTES);
+        let ctx = make_ctx(resolver, Default::default(), DEFAULT_MAX_READ_BYTES);
         let node = parse_input(cmd, &HashMap::new()).unwrap();
         execute(&node, &ctx)
     }
@@ -856,7 +851,7 @@ mod tests {
         fs::write(dir.path().join(".env"), b"SECRET=1").unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
         let sensibles = crate::config::Sensibles::new(&["*.env"]).unwrap();
-        let ctx = make_ctx(resolver, sensibles, vec![], DEFAULT_MAX_READ_BYTES);
+        let ctx = make_ctx(resolver, sensibles, DEFAULT_MAX_READ_BYTES);
         let node = parse_input("cat < .env", &HashMap::new()).unwrap();
         let err = execute(&node, &ctx).unwrap_err();
         assert!(matches!(err, ExecError::Denied(_)));
@@ -867,7 +862,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("big.txt"), vec![b'x'; 2048]).unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
-        let ctx = make_ctx(resolver, Default::default(), vec![], 1024);
+        let ctx = make_ctx(resolver, Default::default(), 1024);
         let node = parse_input("cat < big.txt", &HashMap::new()).unwrap();
         let err = execute(&node, &ctx).unwrap_err();
         assert!(matches!(err, ExecError::Limit(_)));
@@ -889,7 +884,7 @@ mod tests {
         fs::write(dir.path().join(".env"), b"SECRET=1").unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
         let sensibles = crate::config::Sensibles::new(&["*.env"]).unwrap();
-        let ctx = make_ctx(resolver, sensibles, vec![], DEFAULT_MAX_READ_BYTES);
+        let ctx = make_ctx(resolver, sensibles, DEFAULT_MAX_READ_BYTES);
         let node = parse_input("cat .env", &HashMap::new()).unwrap();
         let err = execute(&node, &ctx).unwrap_err();
         assert!(matches!(err, ExecError::Denied(_)));
@@ -900,7 +895,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("big.txt"), b"0123456789").unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
-        let ctx = make_ctx(resolver, Default::default(), vec![], 4);
+        let ctx = make_ctx(resolver, Default::default(), 4);
         let node = parse_input("cat big.txt", &HashMap::new()).unwrap();
         let err = execute(&node, &ctx).unwrap_err();
         assert!(matches!(err, ExecError::Limit(_)));
@@ -962,23 +957,17 @@ mod tests {
     }
 
     #[test]
-    fn redirect_writes_through_file_sink_with_masking() {
+    fn redirect_writes_through_file_sink() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("in.txt"), b"token=tok-abc123\n").unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
-        let secrets = vec!["tok-abc123".to_string()];
-        let ctx = make_ctx(
-            resolver,
-            Default::default(),
-            secrets,
-            DEFAULT_MAX_READ_BYTES,
-        );
+        let ctx = make_ctx(resolver, Default::default(), DEFAULT_MAX_READ_BYTES);
         let node = parse_input("cat in.txt > out.txt", &HashMap::new()).unwrap();
         let out = execute(&node, &ctx).unwrap();
         assert_eq!(out.code, 0);
         assert_eq!(out.stdout, "");
         let content = fs::read_to_string(dir.path().join("out.txt")).unwrap();
-        assert_eq!(content, "token=***\n");
+        assert_eq!(content, "token=tok-abc123\n");
     }
 
     #[test]
@@ -1002,7 +991,6 @@ mod bound_tests {
         Ctx {
             resolver: Resolver::new(dir.path()).unwrap(),
             sensibles: Default::default(),
-            secrets: vec![],
             limits,
             trusted: None,
         }
@@ -1114,16 +1102,10 @@ mod helper_tests {
     use std::collections::HashMap;
     use std::fs;
 
-    fn make_ctx(
-        resolver: Resolver,
-        sensibles: crate::config::Sensibles,
-        secrets: Vec<String>,
-        limits: Limits,
-    ) -> Ctx {
+    fn make_ctx(resolver: Resolver, sensibles: crate::config::Sensibles, limits: Limits) -> Ctx {
         Ctx {
             resolver,
             sensibles,
-            secrets,
             limits,
             trusted: None,
         }
@@ -1148,7 +1130,7 @@ mod helper_tests {
         fs::write(dir.path().join("b.txt"), b"").unwrap();
         fs::write(dir.path().join("c.rs"), b"").unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
-        let ctx = make_ctx(resolver, Default::default(), vec![], Limits::default());
+        let ctx = make_ctx(resolver, Default::default(), Limits::default());
         let argv = args("cmd plain.txt *.txt");
         let paths = collect_paths(&ctx, &argv[1..]).unwrap();
         assert_eq!(paths.list, vec!["plain.txt", "a.txt", "b.txt"]);
@@ -1165,7 +1147,7 @@ mod helper_tests {
             max_glob_matches: 3,
             ..Limits::default()
         };
-        let ctx = make_ctx(resolver, Default::default(), vec![], limits);
+        let ctx = make_ctx(resolver, Default::default(), limits);
         let argv = args("cmd *.txt");
         assert!(matches!(
             collect_paths(&ctx, &argv[1..]),
@@ -1178,7 +1160,7 @@ mod helper_tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("a.txt"), b"data").unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
-        let ctx = make_ctx(resolver, Default::default(), vec![], Limits::default());
+        let ctx = make_ctx(resolver, Default::default(), Limits::default());
         assert_eq!(read_bounded(&ctx, "a.txt").unwrap(), b"data");
     }
 
@@ -1194,7 +1176,7 @@ mod helper_tests {
             max_read_bytes: 1024,
             ..Limits::default()
         };
-        let ctx = make_ctx(resolver, sensibles, vec![], limits);
+        let ctx = make_ctx(resolver, sensibles, limits);
         assert!(matches!(
             read_bounded(&ctx, "sub"),
             Err(ExecError::Fail(m)) if m.contains("not a regular file")
@@ -1221,18 +1203,12 @@ mod helper_tests {
     fn write_file_writes_appends_and_enforces_rules() {
         let dir = tempfile::tempdir().unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
-        let secrets = vec!["tok-abc123".to_string()];
-        let ctx = make_ctx(
-            resolver.clone(),
-            Default::default(),
-            secrets,
-            Limits::default(),
-        );
+        let ctx = make_ctx(resolver.clone(), Default::default(), Limits::default());
         write_file(&ctx, "out.txt", b"hello ", false, test_quota()).unwrap();
-        write_file(&ctx, "out.txt", b"tok-abc123", true, test_quota()).unwrap();
+        write_file(&ctx, "out.txt", b"world", true, test_quota()).unwrap();
         assert_eq!(
             fs::read_to_string(dir.path().join("out.txt")).unwrap(),
-            "hello ***"
+            "hello world"
         );
         assert!(matches!(
             write_file(&ctx, "../evil.txt", b"x", false, test_quota()),
@@ -1240,7 +1216,7 @@ mod helper_tests {
         ));
         assert!(!dir.path().parent().unwrap().join("evil.txt").exists());
         let sensibles = crate::config::Sensibles::new(&["*.env"]).unwrap();
-        let ctx = make_ctx(resolver.clone(), sensibles, vec![], Limits::default());
+        let ctx = make_ctx(resolver.clone(), sensibles, Limits::default());
         assert!(matches!(
             write_file(&ctx, ".env", b"x", false, test_quota()),
             Err(ExecError::Denied(_))
@@ -1250,7 +1226,7 @@ mod helper_tests {
             max_write_bytes: 3,
             ..Limits::default()
         };
-        let ctx = make_ctx(resolver.clone(), Default::default(), vec![], limits);
+        let ctx = make_ctx(resolver.clone(), Default::default(), limits);
         assert!(matches!(
             write_file(&ctx, "big.txt", b"too long", false, test_quota()),
             Err(ExecError::Limit(_))

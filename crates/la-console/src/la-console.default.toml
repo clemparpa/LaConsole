@@ -49,3 +49,42 @@ patterns = [
     "secrets.*",
     "credentials.*",
 ]
+
+[secret_masking]
+# Masquage par format : la console remplace dans toutes ses sorties, messages
+# d'erreur compris, les chaînes qui ont la forme d'un jeton connu par
+# `[secret masqué : <format>]`. C'est un filet, pas une garantie.
+#
+# Chaque format : une expression régulière (syntaxe de la crate Rust `regex`).
+# Pour en désactiver un : `enabled = false`, ou supprimez sa section.
+# Pour en ajouter un : une nouvelle section `[secret_masking.formats.<nom>]`.
+# Les jetons JWT ne sont pas masqués par défaut : trop fréquents dans les
+# données de test.
+
+[secret_masking.formats.private-key]
+# Bloc de clé privée, de l'en-tête à la fin du bloc (ou du texte).
+pattern = '(?is)-----BEGIN[A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END[A-Z0-9 ]*PRIVATE KEY-----|\z)'
+
+[secret_masking.formats.github-token]
+pattern = '\b(?:ghp|gho|ghs)_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{20,255}\b'
+
+[secret_masking.formats.aws-access-key]
+pattern = '\bAKIA[0-9A-Z]{16}\b'
+
+[secret_masking.formats.slack-token]
+pattern = '\bxox[bp]-[A-Za-z0-9-]{10,}'
+
+[secret_masking.formats.stripe-live-key]
+pattern = '\bsk_live_[A-Za-z0-9]{10,}'
+
+[secret_masking.formats.anthropic-key]
+pattern = '\bsk-ant-[A-Za-z0-9_-]{20,}'
+
+[secret_masking.formats.openai-key]
+pattern = '\bsk-proj-[A-Za-z0-9_-]{20,}'
+
+[secret_masking.formats.google-api-key]
+pattern = '\bAIza[0-9A-Za-z_-]{35}'
+
+[secret_masking.formats.npm-token]
+pattern = '\bnpm_[A-Za-z0-9]{36}\b'
