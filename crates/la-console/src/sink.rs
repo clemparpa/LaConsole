@@ -7,6 +7,7 @@ use aho_corasick::{AhoCorasick, MatchKind};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+use crate::config::Sensibles;
 use crate::resolve::{Denied, Resolver};
 
 pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 1024 * 1024;
@@ -200,7 +201,7 @@ impl FileSink {
         resolver: &Resolver,
         rel_path: &str,
         append: bool,
-        sensibles: &[regex::Regex],
+        sensibles: &Sensibles,
         secrets: &[String],
         max_write_bytes: usize,
         quota: Option<Arc<DiskQuota>>,
@@ -210,10 +211,8 @@ impl FileSink {
             .strip_prefix(resolver.root())
             .map_err(|_| Denied::AbsoluteOutsideRoot)?;
         let rel_str = crate::platform::path_to_slash(rel);
-        for pattern in sensibles {
-            if pattern.is_match(&rel_str) {
-                return Err(SinkError::Sensitive(rel_str.clone()));
-            }
+        if sensibles.is_sensitive(&rel_str, target.is_dir()) {
+            return Err(SinkError::Sensitive(rel_str));
         }
         let file = if append {
             OpenOptions::new().create(true).append(true).open(&target)?
@@ -329,13 +328,14 @@ impl Sink for PipeSink {
     }
 }
 
-pub fn sensitive_match(sensibles: &[regex::Regex], root: &Path, target: &Path) -> Option<String> {
+/// Renvoie le chemin relatif de `target` s'il est sensible (lui-même ou par un
+/// dossier parent), selon la liste de `la-console.toml`.
+pub fn sensitive_match(sensibles: &Sensibles, root: &Path, target: &Path) -> Option<String> {
     let rel = target.strip_prefix(root).ok()?;
     let rel_str = crate::platform::path_to_slash(rel);
     sensibles
-        .iter()
-        .find(|p| p.is_match(&rel_str))
-        .map(|_| rel_str)
+        .is_sensitive(&rel_str, target.is_dir())
+        .then_some(rel_str)
 }
 
 /// Hard bound on the size of the `--secrets-file` (fail-closed).
@@ -361,27 +361,6 @@ pub fn load_secrets(path: &Path) -> std::io::Result<Vec<String>> {
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .map(str::to_string)
         .collect())
-}
-
-/// Loads the sensitive-file patterns: one regex per line, `#` comments and
-/// blank lines ignored. Fail-closed: an invalid regex aborts the load.
-pub fn load_sensibles(path: &Path) -> std::io::Result<Vec<regex::Regex>> {
-    let content = std::fs::read_to_string(path)?;
-    let mut patterns = Vec::new();
-    for (idx, raw) in content.lines().enumerate() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let regex = regex::Regex::new(line).map_err(|err| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!("invalid sensitive pattern at line {}: {err}", idx + 1),
-            )
-        })?;
-        patterns.push(regex);
-    }
-    Ok(patterns)
 }
 
 #[cfg(test)]
@@ -459,9 +438,17 @@ mod tests {
     fn file_sink_denies_escape_before_creating_anything() {
         let dir = tempfile::tempdir().unwrap();
         let r = resolver(&dir);
-        let err = FileSink::create(&r, "../evil.txt", false, &[], &[], 1024, None)
-            .err()
-            .unwrap();
+        let err = FileSink::create(
+            &r,
+            "../evil.txt",
+            false,
+            &Sensibles::none(),
+            &[],
+            1024,
+            None,
+        )
+        .err()
+        .unwrap();
         assert!(matches!(err, SinkError::Denied(_)));
         assert!(!dir.path().join("../evil.txt").exists());
         assert!(!dir.path().parent().unwrap().join("evil.txt").exists());
@@ -471,7 +458,7 @@ mod tests {
     fn file_sink_denies_sensitive_path_before_opening() {
         let dir = tempfile::tempdir().unwrap();
         let r = resolver(&dir);
-        let sensibles = vec![regex::Regex::new(r".*\.env$").unwrap()];
+        let sensibles = Sensibles::new(&["*.env"]).unwrap();
         let err = FileSink::create(&r, ".env", false, &sensibles, &[], 1024, None)
             .err()
             .unwrap();
@@ -484,7 +471,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let r = resolver(&dir);
         let s = secrets(&["tok-abc123"]);
-        let mut sink = FileSink::create(&r, "out.txt", false, &[], &s, 1024, None).unwrap();
+        let mut sink =
+            FileSink::create(&r, "out.txt", false, &Sensibles::none(), &s, 1024, None).unwrap();
         sink.write(b"token=tok-abc123\n").unwrap();
         sink.finish().unwrap();
         let content = fs::read_to_string(dir.path().join("out.txt")).unwrap();
@@ -497,7 +485,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let r = resolver(&dir);
         let s = secrets(&["tok-abc123"]);
-        let mut sink = FileSink::create(&r, "out.txt", false, &[], &s, 1024, None).unwrap();
+        let mut sink =
+            FileSink::create(&r, "out.txt", false, &Sensibles::none(), &s, 1024, None).unwrap();
         sink.write(b"tok-ab").unwrap();
         sink.write(b"c123!").unwrap();
         sink.finish().unwrap();
@@ -509,7 +498,8 @@ mod tests {
     fn file_sink_enforces_write_bound() {
         let dir = tempfile::tempdir().unwrap();
         let r = resolver(&dir);
-        let mut sink = FileSink::create(&r, "out.txt", false, &[], &[], 5, None).unwrap();
+        let mut sink =
+            FileSink::create(&r, "out.txt", false, &Sensibles::none(), &[], 5, None).unwrap();
         assert_eq!(sink.write(b"abc").unwrap(), 3);
         assert!(matches!(
             sink.write(b"def"),
@@ -524,7 +514,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let r = resolver(&dir);
         fs::write(dir.path().join("log.txt"), b"one\n").unwrap();
-        let mut sink = FileSink::create(&r, "log.txt", true, &[], &[], 1024, None).unwrap();
+        let mut sink =
+            FileSink::create(&r, "log.txt", true, &Sensibles::none(), &[], 1024, None).unwrap();
         sink.write(b"two\n").unwrap();
         sink.finish().unwrap();
         assert_eq!(
@@ -538,7 +529,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let r = resolver(&dir);
         fs::write(dir.path().join("log.txt"), b"old-content").unwrap();
-        let mut sink = FileSink::create(&r, "log.txt", false, &[], &[], 1024, None).unwrap();
+        let mut sink =
+            FileSink::create(&r, "log.txt", false, &Sensibles::none(), &[], 1024, None).unwrap();
         sink.write(b"new").unwrap();
         sink.finish().unwrap();
         assert_eq!(
@@ -602,7 +594,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(dir.path()).unwrap();
         let target = root.join("cfg/.env");
-        let re = vec![regex::Regex::new(r".*\.env$").unwrap()];
+        let re = crate::config::Sensibles::new(&["*.env"]).unwrap();
         assert_eq!(
             sensitive_match(&re, &root, &target),
             Some("cfg/.env".to_string())
@@ -615,10 +607,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let r = resolver(&dir);
         let quota = std::sync::Arc::new(DiskQuota::new(5));
-        let mut a =
-            FileSink::create(&r, "a.txt", false, &[], &[], 1024, Some(quota.clone())).unwrap();
-        let mut b =
-            FileSink::create(&r, "b.txt", false, &[], &[], 1024, Some(quota.clone())).unwrap();
+        let mut a = FileSink::create(
+            &r,
+            "a.txt",
+            false,
+            &Sensibles::none(),
+            &[],
+            1024,
+            Some(quota.clone()),
+        )
+        .unwrap();
+        let mut b = FileSink::create(
+            &r,
+            "b.txt",
+            false,
+            &Sensibles::none(),
+            &[],
+            1024,
+            Some(quota.clone()),
+        )
+        .unwrap();
         a.write(b"abc").unwrap();
         b.write(b"de").unwrap();
         assert!(matches!(b.write(b"f"), Err(SinkError::QuotaExceeded(5))));

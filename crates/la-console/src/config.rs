@@ -1,0 +1,317 @@
+//! Configuration d'un dépôt : le fichier `la-console.toml` à sa racine
+//! (décisions D1.1, D1.2, D1.3, D1.12 et D1.13 de la phase 1).
+//!
+//! - Le fichier est obligatoire : sans lui, la console ne démarre pas.
+//! - Sa liste de fichiers sensibles est la liste réelle de la console : rien
+//!   n'est codé en dur en plus.
+//! - `la-console init` écrit le fichier de base ([`DEFAULT_CONFIG`]).
+
+use std::fs::OpenOptions;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use serde::Deserialize;
+
+/// Nom du fichier de configuration, à la racine du dépôt.
+pub const CONFIG_FILE: &str = "la-console.toml";
+
+/// Contenu écrit par `la-console init`.
+pub const DEFAULT_CONFIG: &str = include_str!("la-console.default.toml");
+
+/// Taille maximale du fichier de configuration.
+pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error(
+        "{CONFIG_FILE} introuvable dans {0} : la console ne démarre pas sans lui. \
+         Générez-le avec `la-console init --root {0}`, puis relisez-le."
+    )]
+    Missing(String),
+    #[error("{CONFIG_FILE} existe déjà dans {0} : rien n'a été écrit")]
+    AlreadyExists(String),
+    #[error("{CONFIG_FILE} : fichier trop gros ({MAX_CONFIG_BYTES} octets max)")]
+    TooLarge,
+    #[error("{CONFIG_FILE} : {0}")]
+    Invalid(String),
+    #[error("{CONFIG_FILE} : {0}")]
+    Io(#[from] std::io::Error),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawConfig {
+    sensitive_files: RawSensitiveFiles,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSensitiveFiles {
+    patterns: Vec<String>,
+}
+
+/// Configuration chargée et validée.
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub sensibles: Sensibles,
+}
+
+impl Config {
+    /// Analyse le contenu d'un `la-console.toml`. Échoue sur toute clé
+    /// inconnue ou tout motif invalide.
+    pub fn parse(text: &str) -> Result<Self, ConfigError> {
+        let raw: RawConfig =
+            toml::from_str(text).map_err(|err| ConfigError::Invalid(err.to_string()))?;
+        let patterns: Vec<&str> = raw
+            .sensitive_files
+            .patterns
+            .iter()
+            .map(String::as_str)
+            .collect();
+        Ok(Self {
+            sensibles: Sensibles::new(&patterns)?,
+        })
+    }
+
+    /// Charge `la-console.toml` à la racine `root`.
+    pub fn load(root: &Path) -> Result<Self, ConfigError> {
+        let path = root.join(CONFIG_FILE);
+        let file = match std::fs::File::open(&path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Err(ConfigError::Missing(root.display().to_string()));
+            }
+            Err(err) => return Err(err.into()),
+        };
+        let mut text = String::new();
+        file.take(MAX_CONFIG_BYTES + 1)
+            .read_to_string(&mut text)
+            .map_err(|err| ConfigError::Invalid(err.to_string()))?;
+        if text.len() as u64 > MAX_CONFIG_BYTES {
+            return Err(ConfigError::TooLarge);
+        }
+        Self::parse(&text)
+    }
+}
+
+/// Écrit le `la-console.toml` de base dans `root`. Ne remplace jamais un
+/// fichier existant.
+pub fn init(root: &Path) -> Result<PathBuf, ConfigError> {
+    let path = root.join(CONFIG_FILE);
+    let mut file = match OpenOptions::new().write(true).create_new(true).open(&path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(ConfigError::AlreadyExists(root.display().to_string()));
+        }
+        Err(err) => return Err(err.into()),
+    };
+    file.write_all(DEFAULT_CONFIG.as_bytes())?;
+    Ok(path)
+}
+
+/// Liste des fichiers sensibles : motifs au format `.gitignore`, comparés
+/// sans tenir compte de la casse (D1.2).
+#[derive(Debug, Clone)]
+pub struct Sensibles {
+    matcher: Gitignore,
+}
+
+impl Default for Sensibles {
+    fn default() -> Self {
+        Self::none()
+    }
+}
+
+impl Sensibles {
+    /// Aucun fichier sensible.
+    pub fn none() -> Self {
+        Self {
+            matcher: Gitignore::empty(),
+        }
+    }
+
+    pub fn new(patterns: &[&str]) -> Result<Self, ConfigError> {
+        let mut builder = GitignoreBuilder::new("");
+        builder
+            .case_insensitive(true)
+            .map_err(|err| ConfigError::Invalid(err.to_string()))?;
+        for pattern in patterns {
+            builder.add_line(None, pattern).map_err(|err| {
+                ConfigError::Invalid(format!("motif sensible invalide « {pattern} » : {err}"))
+            })?;
+        }
+        let matcher = builder
+            .build()
+            .map_err(|err| ConfigError::Invalid(err.to_string()))?;
+        Ok(Self { matcher })
+    }
+
+    /// Vrai si le chemin `rel`, relatif à la racine et écrit avec des `/`,
+    /// est sensible, lui-même ou par l'un de ses dossiers parents.
+    pub fn is_sensitive(&self, rel: &str, is_dir: bool) -> bool {
+        let rel = rel.trim_start_matches('/');
+        if rel.is_empty() {
+            return false;
+        }
+        self.matcher
+            .matched_path_or_any_parents(Path::new(rel), is_dir)
+            .is_ignore()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn default_sensibles() -> Sensibles {
+        Config::parse(DEFAULT_CONFIG).unwrap().sensibles
+    }
+
+    #[test]
+    fn default_config_is_valid() {
+        Config::parse(DEFAULT_CONFIG).unwrap();
+    }
+
+    #[test]
+    fn default_list_covers_decided_files() {
+        let s = default_sensibles();
+        for rel in [
+            ".env",
+            ".env.local",
+            "app/.env.production",
+            "certs/server.pem",
+            "tls.key",
+            "store.p12",
+            "store.pfx",
+            "id_rsa",
+            "keys/id_ed25519.pub",
+            "id_ecdsa",
+            ".npmrc",
+            "front/.npmrc",
+            ".yarnrc.yml",
+            ".pypirc",
+            ".netrc",
+            ".git-credentials",
+            ".aws/credentials",
+            "infra/.aws/config",
+            ".azure/profile",
+            ".gcloud/creds.json",
+            ".kube/config",
+            "home/.kube/config",
+            ".docker/config.json",
+            "terraform.tfstate",
+            "prod.tfvars",
+            "secrets.json",
+            "config/secrets.yml",
+            "credentials.json",
+        ] {
+            assert!(s.is_sensitive(rel, false), "{rel} devrait être sensible");
+        }
+        for rel in [".aws", ".azure", ".gcloud"] {
+            assert!(s.is_sensitive(rel, true), "{rel}/ devrait être sensible");
+        }
+    }
+
+    #[test]
+    fn env_templates_stay_readable() {
+        let s = default_sensibles();
+        for rel in [
+            ".env.example",
+            ".env.sample",
+            ".env.template",
+            "a/.env.example",
+        ] {
+            assert!(!s.is_sensitive(rel, false), "{rel} devrait rester lisible");
+        }
+    }
+
+    #[test]
+    fn ordinary_files_stay_readable() {
+        let s = default_sensibles();
+        for rel in [
+            "src/main.rs",
+            "README.md",
+            "Cargo.toml",
+            "la-console.toml",
+            "environment.ts",
+            "docs/secrets-management.md",
+            "kube/config",
+            "docker/config.json",
+        ] {
+            assert!(!s.is_sensitive(rel, false), "{rel} devrait rester lisible");
+        }
+    }
+
+    #[test]
+    fn matching_ignores_case() {
+        let s = default_sensibles();
+        for rel in [
+            ".ENV",
+            ".Env.Local",
+            "ID_RSA",
+            "Secrets.JSON",
+            ".AWS/credentials",
+        ] {
+            assert!(s.is_sensitive(rel, false), "{rel} devrait être sensible");
+        }
+        assert!(!s.is_sensitive(".ENV.EXAMPLE", false));
+    }
+
+    #[test]
+    fn list_is_fully_configurable() {
+        let s = Sensibles::new(&["*.secret", "!keep.secret"]).unwrap();
+        assert!(s.is_sensitive("a.secret", false));
+        assert!(!s.is_sensitive("keep.secret", false));
+        assert!(!s.is_sensitive(".env", false), "aucune liste cachée");
+        assert!(!Sensibles::none().is_sensitive(".env", false));
+    }
+
+    #[test]
+    fn unknown_keys_and_bad_patterns_are_refused() {
+        assert!(Config::parse("[sensitive_files]\npatterns = []\nother = 1\n").is_err());
+        assert!(Config::parse("[sensitive_files]\npatterns = []\n[x]\n").is_err());
+        assert!(Config::parse("").is_err());
+        assert!(Config::parse("[sensitive_files]\npatterns = [\"a[z-a]\"]\n").is_err());
+    }
+
+    #[test]
+    fn load_requires_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            Config::load(dir.path()),
+            Err(ConfigError::Missing(_))
+        ));
+        let msg = Config::load(dir.path()).unwrap_err().to_string();
+        assert!(msg.contains("la-console init"), "{msg}");
+    }
+
+    #[test]
+    fn init_writes_default_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = init(dir.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), DEFAULT_CONFIG);
+        Config::load(dir.path()).unwrap();
+        std::fs::write(dir.path().join(CONFIG_FILE), "modifié").unwrap();
+        assert!(matches!(
+            init(dir.path()),
+            Err(ConfigError::AlreadyExists(_))
+        ));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(CONFIG_FILE)).unwrap(),
+            "modifié"
+        );
+    }
+
+    #[test]
+    fn oversized_config_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut text = String::from("[sensitive_files]\npatterns = []\n");
+        text.push_str(&"#".repeat(MAX_CONFIG_BYTES as usize));
+        std::fs::write(dir.path().join(CONFIG_FILE), text).unwrap();
+        assert!(matches!(
+            Config::load(dir.path()),
+            Err(ConfigError::TooLarge)
+        ));
+    }
+}

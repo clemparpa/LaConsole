@@ -1,12 +1,12 @@
+mod common;
+
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 #[test]
 fn e2e_json_line_protocol() {
     let dir = tempfile::tempdir().unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
-        .arg("--root")
-        .arg(dir.path())
+    let mut child = common::console_command(dir.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -37,9 +37,7 @@ fn e2e_json_line_protocol() {
 #[test]
 fn e2e_rejects_sub_execution_at_parse_time() {
     let dir = tempfile::tempdir().unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
-        .arg("--root")
-        .arg(dir.path())
+    let mut child = common::console_command(dir.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -86,9 +84,7 @@ fn trusted_fixture(content: &str) -> TrustedFixture {
 }
 
 fn spawn_console(fx: &TrustedFixture, sha: &str) -> std::process::Child {
-    Command::new(env!("CARGO_BIN_EXE_la-console"))
-        .arg("--root")
-        .arg(fx.root.path())
+    common::console_command(fx.root.path())
         .arg("--trusted-file")
         .arg(&fx.trusted_file)
         .arg("--trusted-sha256")
@@ -161,9 +157,7 @@ fn e2e_trusted_denied_on_checksum_mismatch() {
 #[ignore = "phase 1 : trusted indisponible (D1.5), à reprendre en phase 2"]
 fn e2e_trusted_denied_when_not_configured() {
     let dir = tempfile::tempdir().unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
-        .arg("--root")
-        .arg(dir.path())
+    let mut child = common::console_command(dir.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -288,9 +282,7 @@ fn e2e_trusted_toml_backend_limit_denied_without_backend() {
 #[ignore = "phase 1 : trusted indisponible (D1.5), à reprendre en phase 2"]
 fn e2e_trusted_toml_entry_timeout_overrides_global() {
     let fx = trusted_toml_fixture("[commands.slow]\ncommand = \"sleep 30\"\ntimeout_secs = 1\n");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
-        .arg("--root")
-        .arg(fx.root.path())
+    let mut child = common::console_command(fx.root.path())
         .arg("--timeout-secs")
         .arg("30")
         .arg("--trusted-file")
@@ -333,9 +325,7 @@ fn e2e_trusted_txt_extension_is_refused() {
     let content = "[commands.hello]\ncommand = \"echo hi\"\n";
     std::fs::write(&trusted_file, content).unwrap();
     let sha = la_console::trusted::sha256_hex(content.as_bytes());
-    let output = Command::new(env!("CARGO_BIN_EXE_la-console"))
-        .arg("--root")
-        .arg(root.path())
+    let output = common::console_command(root.path())
         .arg("--trusted-file")
         .arg(&trusted_file)
         .arg("--trusted-sha256")
@@ -452,9 +442,7 @@ fn e2e_sed_on_stream_in_pipe() {
         "INFO start\nERROR boom\nINFO end\n",
     )
     .unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
-        .arg("--root")
-        .arg(dir.path())
+    let mut child = common::console_command(dir.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -519,9 +507,7 @@ fn e2e_tee_copies_stream_to_file_in_pipe() {
         "INFO start\nERROR boom\nINFO end\n",
     )
     .unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
-        .arg("--root")
-        .arg(dir.path())
+    let mut child = common::console_command(dir.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -607,9 +593,7 @@ fn e2e_tee_copies_stream_to_file_in_pipe() {
 #[test]
 fn e2e_max_output_bytes_truncates_stdout() {
     let dir = tempfile::tempdir().unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
-        .arg("--root")
-        .arg(dir.path())
+    let mut child = common::console_command(dir.path())
         .arg("--max-output-bytes")
         .arg("10")
         .stdin(Stdio::piped())
@@ -641,9 +625,7 @@ fn e2e_max_output_bytes_truncates_stdout() {
 #[ignore = "phase 1 : écriture indisponible (D1.5), à réactiver en phase 4"]
 fn e2e_help_lists_append_syntax() {
     let dir = tempfile::tempdir().unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
-        .arg("--root")
-        .arg(dir.path())
+    let mut child = common::console_command(dir.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -672,9 +654,7 @@ fn e2e_help_lists_append_syntax() {
 fn e2e_stdin_redirect_feeds_file() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("in.txt"), "hello from file\n").unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
-        .arg("--root")
-        .arg(dir.path())
+    let mut child = common::console_command(dir.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -718,9 +698,7 @@ fn e2e_grep_include_exclude_dir_filters() {
     std::fs::write(dir.path().join("src/a.rs"), "alpha\n").unwrap();
     std::fs::write(dir.path().join("notes.txt"), "alpha\n").unwrap();
     std::fs::write(dir.path().join("target/gen.rs"), "alpha\n").unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
-        .arg("--root")
-        .arg(dir.path())
+    let mut child = common::console_command(dir.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -769,9 +747,7 @@ fn e2e_json_extractor_on_pipe_and_files() {
     )
     .unwrap();
     std::fs::write(dir.path().join("bad.json"), "{not json").unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
-        .arg("--root")
-        .arg(dir.path())
+    let mut child = common::console_command(dir.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -853,9 +829,7 @@ fn e2e_json_extractor_on_pipe_and_files() {
 #[test]
 fn e2e_refuses_windows_style_paths() {
     let dir = tempfile::tempdir().unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
-        .arg("--root")
-        .arg(dir.path())
+    let mut child = common::console_command(dir.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -883,9 +857,7 @@ fn e2e_refuses_windows_style_paths() {
 #[test]
 fn e2e_refuses_backslash_paths_on_macos_linux() {
     let dir = tempfile::tempdir().unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
-        .arg("--root")
-        .arg(dir.path())
+    let mut child = common::console_command(dir.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -940,9 +912,7 @@ fn e2e_secrets_file_masks_known_secrets_in_output_and_on_disk() {
     let secrets_dir = tempfile::tempdir().unwrap();
     let secrets_file = secrets_dir.path().join("secrets.txt");
     std::fs::write(&secrets_file, "# known secrets\ntok-abc123\n").unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
-        .arg("--root")
-        .arg(dir.path())
+    let mut child = common::console_command(dir.path())
         .arg("--secrets-file")
         .arg(&secrets_file)
         .stdin(Stdio::piped())

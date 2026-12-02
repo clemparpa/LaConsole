@@ -1,5 +1,7 @@
+mod common;
+
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 
 struct Session {
     child: Child,
@@ -9,9 +11,7 @@ struct Session {
 
 impl Session {
     fn spawn(root: &std::path::Path) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
-            .arg("--root")
-            .arg(root)
+        let mut child = common::console_command(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -129,7 +129,7 @@ fn e2e_ls_lists_root_and_subdir() {
     let resp = session.send("ls");
     assert_eq!(resp["ok"], true);
     assert_eq!(resp["code"], 0);
-    assert_eq!(resp["stdout"], "a.txt\nb.txt\nsrc\n");
+    assert_eq!(resp["stdout"], "a.txt\nb.txt\nla-console.toml\nsrc\n");
     let resp = session.send("ls src");
     assert_eq!(resp["ok"], true);
     assert_eq!(resp["stdout"], "x.rs\n");
@@ -145,7 +145,7 @@ fn e2e_ls_all_lists_hidden_and_ignored() {
     let mut session = Session::spawn(dir.path());
     let resp = session.send("ls");
     assert_eq!(resp["ok"], true);
-    assert_eq!(resp["stdout"], "keep.txt\n");
+    assert_eq!(resp["stdout"], "keep.txt\nla-console.toml\n");
     let resp = session.send("ls --all");
     assert_eq!(resp["ok"], true);
     let stdout = resp["stdout"].as_str().unwrap();

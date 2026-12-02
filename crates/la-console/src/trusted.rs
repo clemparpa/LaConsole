@@ -510,7 +510,7 @@ mod tests {
     fn ctx_with(dir: &tempfile::TempDir, trusted: Option<TrustedRegistry>) -> Ctx {
         Ctx {
             resolver: Resolver::new(dir.path()).unwrap(),
-            sensibles: vec![],
+            sensibles: Default::default(),
             secrets: vec![],
             limits: Limits::default(),
             trusted,
@@ -794,7 +794,7 @@ mod tests {
         let content = "[commands.noop]\ncommand = \"true\"\n\n[commands.noop.flags]\n\"--verbose\" = { description = \"mode verbeux\" }\n";
         let (_trusted_dir, registry) = registry_for(dir.path(), content, Some(sha_of(content)));
         let mut ctx = ctx_with(&dir, Some(registry));
-        ctx.sensibles = vec![regex::Regex::new(r".*\.env$").unwrap()];
+        ctx.sensibles = crate::config::Sensibles::new(&["*.env"]).unwrap();
         let out = run_cmd(&ctx, "trusted noop ok.txt --verbose").unwrap();
         assert_eq!(out.code, 0);
         let err = run_cmd(&ctx, "trusted noop ../evil.txt").unwrap_err();

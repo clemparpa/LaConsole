@@ -1,46 +1,73 @@
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
 #[derive(Parser)]
 #[command(
     name = "la-console",
     version,
-    about = "Confined fake console for AI agents"
+    about = "Confined fake console for AI agents",
+    args_conflicts_with_subcommands = true,
+    subcommand_negates_reqs = true
 )]
 struct Cli {
-    #[arg(long, value_name = "PATH")]
-    root: PathBuf,
+    #[command(subcommand)]
+    command: Option<CliCommand>,
+    /// Racine du dépôt ; elle doit contenir `la-console.toml`.
+    #[arg(long, value_name = "PATH", required = true)]
+    root: Option<PathBuf>,
     #[arg(long, value_name = "N", default_value_t = la_console::commands::DEFAULT_COMMAND_TIMEOUT_SECS)]
     timeout_secs: u64,
     #[arg(long, value_name = "N")]
     max_output_bytes: Option<usize>,
-    #[arg(long, value_name = "PATH")]
-    sensibles_file: Option<PathBuf>,
-    /// File of known secrets (one per line, `#` comments): every occurrence
-    /// is masked as `***` in outputs and before any on-disk write.
-    #[arg(long, value_name = "PATH")]
-    secrets_file: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum CliCommand {
+    /// Écrit le `la-console.toml` de base à la racine du dépôt (refus s'il
+    /// existe déjà).
+    Init {
+        #[arg(long, value_name = "PATH")]
+        root: PathBuf,
+    },
+}
+
+fn fail(message: impl std::fmt::Display) -> ! {
+    eprintln!("error: {message}");
+    std::process::exit(1);
 }
 
 fn main() {
     let cli = Cli::parse();
-    if let Err(err) = std::fs::canonicalize(&cli.root) {
-        eprintln!("error: cannot resolve root {}: {err}", cli.root.display());
-        std::process::exit(1);
+    if let Some(CliCommand::Init { root }) = cli.command {
+        match la_console::config::init(&root) {
+            Ok(path) => {
+                eprintln!(
+                    "{} écrit. Relisez la liste des fichiers sensibles avant de lancer la console.",
+                    path.display()
+                );
+                return;
+            }
+            Err(err) => fail(err),
+        }
     }
+    let root = cli.root.expect("clap impose --root sans sous-commande");
+    let root = std::fs::canonicalize(&root)
+        .unwrap_or_else(|err| fail(format!("cannot resolve root {}: {err}", root.display())));
+    let config = la_console::config::Config::load(&root).unwrap_or_else(|err| fail(err));
     let opts = la_console::console::Options {
         timeout_secs: cli.timeout_secs,
         max_output_bytes: cli.max_output_bytes,
         // Phase 1 : `trusted` indisponible (D1.5), aucun manifeste chargé.
         trusted_file: None,
         trusted_sha256: None,
-        sensibles_file: cli.sensibles_file,
-        secrets_file: cli.secrets_file,
+        sensibles: config.sensibles,
+        // Masquage par valeur retiré (D1.9) : la console ne détient aucun
+        // secret.
+        secrets_file: None,
     };
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
-    if let Err(err) = la_console::console::run(&cli.root, &opts, stdin.lock(), stdout.lock()) {
-        eprintln!("error: {err}");
-        std::process::exit(1);
+    if let Err(err) = la_console::console::run(&root, &opts, stdin.lock(), stdout.lock()) {
+        fail(err);
     }
 }

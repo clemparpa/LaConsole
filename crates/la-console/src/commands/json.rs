@@ -238,7 +238,7 @@ mod tests {
     fn ctx_with(dir: &tempfile::TempDir, limits: Limits) -> Ctx {
         Ctx {
             resolver: Resolver::new(dir.path()).unwrap(),
-            sensibles: vec![],
+            sensibles: Default::default(),
             secrets: vec![],
             limits,
             trusted: None,
@@ -427,7 +427,7 @@ mod tests {
         let resolver = Resolver::new(dir.path()).unwrap();
         let ctx = Ctx {
             resolver,
-            sensibles: vec![regex::Regex::new(r".*\.env$").unwrap()],
+            sensibles: crate::config::Sensibles::new(&["*.env"]).unwrap(),
             secrets: vec![],
             limits: Limits::default(),
             trusted: None,
@@ -520,7 +520,7 @@ mod tests {
         let resolver = Resolver::new(dir.path()).unwrap();
         let ctx = Ctx {
             resolver,
-            sensibles: vec![],
+            sensibles: Default::default(),
             secrets: vec!["tok-abc123".to_string()],
             limits: Limits::default(),
             trusted: None,

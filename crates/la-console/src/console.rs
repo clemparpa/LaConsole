@@ -31,7 +31,8 @@ pub struct Options {
     pub max_output_bytes: Option<usize>,
     pub trusted_file: Option<PathBuf>,
     pub trusted_sha256: Option<String>,
-    pub sensibles_file: Option<PathBuf>,
+    /// Liste des fichiers sensibles, issue de `la-console.toml`.
+    pub sensibles: crate::config::Sensibles,
     /// Known secrets (one per line) masked as `***` in every output and
     /// before any on-disk write.
     pub secrets_file: Option<PathBuf>,
@@ -44,7 +45,7 @@ impl Default for Options {
             max_output_bytes: None,
             trusted_file: None,
             trusted_sha256: None,
-            sensibles_file: None,
+            sensibles: crate::config::Sensibles::none(),
             secrets_file: None,
         }
     }
@@ -58,10 +59,7 @@ pub fn run<R: BufRead, W: Write>(
 ) -> std::io::Result<()> {
     let resolver = Resolver::new(root)
         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err.to_string()))?;
-    let sensibles = match &opts.sensibles_file {
-        Some(path) => crate::sink::load_sensibles(path)?,
-        None => Vec::new(),
-    };
+    let sensibles = opts.sensibles.clone();
     let secrets = match &opts.secrets_file {
         Some(path) => crate::sink::load_secrets(path)?,
         None => Vec::new(),

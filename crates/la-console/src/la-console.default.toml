@@ -1,0 +1,51 @@
+# Configuration de LaConsole pour ce dépôt.
+#
+# Généré par `la-console init`. Versionnez ce fichier : la console refuse de
+# démarrer sans lui. Tout ce qu'il contient est modifiable.
+
+[sensitive_files]
+# Fichiers que l'agent ne peut jamais lire, même avec `--all`.
+#
+# Motifs au format .gitignore, comparés sans tenir compte de la casse :
+# - un motif sans `/` s'applique à n'importe quelle profondeur (`.env`) ;
+# - un motif finissant par `/` désigne un dossier et tout son contenu ;
+# - un motif précédé de `!` rend un fichier à nouveau lisible.
+patterns = [
+    # Variables d'environnement. Les modèles restent lisibles.
+    ".env",
+    ".env.*",
+    "!.env.example",
+    "!.env.sample",
+    "!.env.template",
+
+    # Clés privées et certificats.
+    "*.pem",
+    "*.key",
+    "*.p12",
+    "*.pfx",
+    "id_rsa*",
+    "id_ed25519*",
+    "id_ecdsa*",
+
+    # Identifiants des gestionnaires de paquets et d'outils.
+    ".npmrc",
+    ".yarnrc.yml",
+    ".pypirc",
+    ".netrc",
+    ".git-credentials",
+
+    # Identifiants des fournisseurs cloud et des outils d'infrastructure.
+    ".aws/",
+    ".azure/",
+    ".gcloud/",
+    "**/.kube/config",
+    "**/.docker/config.json",
+
+    # État et variables Terraform.
+    "*.tfstate",
+    "*.tfvars",
+
+    # Fichiers de secrets génériques.
+    "secrets.*",
+    "credentials.*",
+]

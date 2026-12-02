@@ -913,7 +913,7 @@ mod tests {
         let resolver = Resolver::new(dir.path()).unwrap();
         let ctx = Ctx {
             resolver,
-            sensibles: vec![],
+            sensibles: Default::default(),
             secrets: vec![],
             limits: Limits::default(),
             trusted: None,
@@ -922,7 +922,11 @@ mod tests {
         execute(&node, &ctx)
     }
 
-    fn ctx_with(dir: &tempfile::TempDir, sensibles: Vec<regex::Regex>, max_read: usize) -> Ctx {
+    fn ctx_with(
+        dir: &tempfile::TempDir,
+        sensibles: crate::config::Sensibles,
+        max_read: usize,
+    ) -> Ctx {
         Ctx {
             resolver: Resolver::new(dir.path()).unwrap(),
             sensibles,
@@ -996,7 +1000,7 @@ mod tests {
         fs::write(dir.path().join(".env"), "SECRET=1\n").unwrap();
         let ctx = ctx_with(
             &dir,
-            vec![regex::Regex::new(r".*\.env$").unwrap()],
+            crate::config::Sensibles::new(&["*.env"]).unwrap(),
             1024 * 1024,
         );
         let node = parse_input("grep SECRET .env", &HashMap::new()).unwrap();
@@ -1010,7 +1014,7 @@ mod tests {
     fn grep_denies_oversized_file() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("big.txt"), vec![b'a'; 2048]).unwrap();
-        let ctx = ctx_with(&dir, vec![], 1024);
+        let ctx = ctx_with(&dir, Default::default(), 1024);
         let node = parse_input("grep a big.txt", &HashMap::new()).unwrap();
         assert!(matches!(
             execute(&node, &ctx).unwrap_err(),
@@ -1393,7 +1397,7 @@ mod tests {
         fs::write(dir.path().join(".env"), "SECRET=1\n").unwrap();
         let ctx = ctx_with(
             &dir,
-            vec![regex::Regex::new(r".*\.env$").unwrap()],
+            crate::config::Sensibles::new(&["*.env"]).unwrap(),
             1024 * 1024,
         );
         let node = parse_input("grep -i SECRET .env", &HashMap::new()).unwrap();
@@ -1413,7 +1417,7 @@ mod tests {
         fs::write(dir.path().join("a.txt"), content).unwrap();
         let ctx = Ctx {
             resolver: Resolver::new(dir.path()).unwrap(),
-            sensibles: vec![],
+            sensibles: Default::default(),
             secrets: vec![],
             limits: Limits {
                 max_grep_matches: 10,
@@ -1618,7 +1622,7 @@ mod tests {
         fs::write(dir.path().join(".env"), "alpha\n").unwrap();
         let ctx = ctx_with(
             &dir,
-            vec![regex::Regex::new(r".*\.env$").unwrap()],
+            crate::config::Sensibles::new(&["*.env"]).unwrap(),
             1024 * 1024,
         );
         let node = parse_input("grep -f .env x .", &HashMap::new()).unwrap();
@@ -1641,7 +1645,7 @@ mod tests {
     fn grep_file_denies_oversized_and_rejects_non_utf8() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("big.txt"), vec![b'a'; 2048]).unwrap();
-        let ctx = ctx_with(&dir, vec![], 1024);
+        let ctx = ctx_with(&dir, Default::default(), 1024);
         let node = parse_input("grep -f big.txt x .", &HashMap::new()).unwrap();
         assert!(matches!(
             execute(&node, &ctx).unwrap_err(),
@@ -1676,7 +1680,7 @@ mod tests {
         fs::write(dir.path().join("a.txt"), "p0\n").unwrap();
         let ctx = Ctx {
             resolver: Resolver::new(dir.path()).unwrap(),
-            sensibles: vec![],
+            sensibles: Default::default(),
             secrets: vec![],
             limits: Limits {
                 max_grep_patterns: 10,
@@ -1739,7 +1743,7 @@ mod tests {
             };
             let ctx = Ctx {
                 resolver: Resolver::new(dir.path()).unwrap(),
-                sensibles: vec![],
+                sensibles: Default::default(),
                 secrets: vec![],
                 limits: Limits::default(),
                 trusted: None,
@@ -1774,7 +1778,7 @@ mod tests {
             };
             let ctx = Ctx {
                 resolver: Resolver::new(dir.path()).unwrap(),
-                sensibles: vec![],
+                sensibles: Default::default(),
                 secrets: vec![],
                 limits: Limits::default(),
                 trusted: None,

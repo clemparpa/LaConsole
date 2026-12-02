@@ -14,7 +14,7 @@ const FILTERS: [&str; 7] = ["head", "tail", "wc", "sort", "uniq", "cut", "tr"];
 fn ctx_for(dir: &tempfile::TempDir) -> Ctx {
     Ctx {
         resolver: Resolver::new(dir.path()).unwrap(),
-        sensibles: vec![],
+        sensibles: Default::default(),
         secrets: vec![],
         limits: Limits::default(),
         trusted: None,

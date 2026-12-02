@@ -65,7 +65,7 @@ mod tests {
         let resolver = Resolver::new(dir.path()).unwrap();
         let ctx = Ctx {
             resolver,
-            sensibles: vec![],
+            sensibles: Default::default(),
             secrets: vec![],
             limits: Limits::default(),
             trusted: None,
@@ -120,7 +120,7 @@ mod tests {
         ));
         fs::write(dir.path().join(".env"), "A=1\n").unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
-        let sensibles = vec![regex::Regex::new(r".*\.env$").unwrap()];
+        let sensibles = crate::config::Sensibles::new(&["*.env"]).unwrap();
         let ctx = Ctx {
             resolver,
             sensibles,
@@ -146,7 +146,7 @@ mod tests {
         let resolver = Resolver::new(dir.path()).unwrap();
         let ctx = Ctx {
             resolver,
-            sensibles: vec![],
+            sensibles: Default::default(),
             secrets: vec![],
             limits: Limits {
                 max_read_bytes: 1024,
@@ -193,7 +193,7 @@ mod tests {
         let secrets = vec!["tok-abc123".to_string()];
         let ctx = Ctx {
             resolver,
-            sensibles: vec![],
+            sensibles: Default::default(),
             secrets,
             limits: Limits::default(),
             trusted: None,

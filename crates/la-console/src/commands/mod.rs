@@ -86,7 +86,7 @@ impl Default for Limits {
 #[derive(Clone)]
 pub struct Ctx {
     pub resolver: Resolver,
-    pub sensibles: Vec<regex::Regex>,
+    pub sensibles: crate::config::Sensibles,
     pub secrets: Vec<String>,
     pub limits: Limits,
     pub trusted: Option<crate::trusted::TrustedRegistry>,
@@ -698,7 +698,7 @@ mod tests {
 
     fn make_ctx(
         resolver: Resolver,
-        sensibles: Vec<regex::Regex>,
+        sensibles: crate::config::Sensibles,
         secrets: Vec<String>,
         max_read_bytes: usize,
     ) -> Ctx {
@@ -716,7 +716,7 @@ mod tests {
 
     fn run_cmd(dir: &tempfile::TempDir, cmd: &str) -> Result<ExecOutcome, ExecError> {
         let resolver = Resolver::new(dir.path()).unwrap();
-        let ctx = make_ctx(resolver, vec![], vec![], DEFAULT_MAX_READ_BYTES);
+        let ctx = make_ctx(resolver, Default::default(), vec![], DEFAULT_MAX_READ_BYTES);
         let node = parse_input(cmd, &HashMap::new()).unwrap();
         execute(&node, &ctx)
     }
@@ -774,7 +774,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join(".env"), b"SECRET=1").unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
-        let sensibles = vec![regex::Regex::new(r".*\.env$").unwrap()];
+        let sensibles = crate::config::Sensibles::new(&["*.env"]).unwrap();
         let ctx = make_ctx(resolver, sensibles, vec![], DEFAULT_MAX_READ_BYTES);
         let node = parse_input("cat < .env", &HashMap::new()).unwrap();
         let err = execute(&node, &ctx).unwrap_err();
@@ -786,7 +786,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("big.txt"), vec![b'x'; 2048]).unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
-        let ctx = make_ctx(resolver, vec![], vec![], 1024);
+        let ctx = make_ctx(resolver, Default::default(), vec![], 1024);
         let node = parse_input("cat < big.txt", &HashMap::new()).unwrap();
         let err = execute(&node, &ctx).unwrap_err();
         assert!(matches!(err, ExecError::Limit(_)));
@@ -807,7 +807,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join(".env"), b"SECRET=1").unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
-        let sensibles = vec![regex::Regex::new(r".*\.env$").unwrap()];
+        let sensibles = crate::config::Sensibles::new(&["*.env"]).unwrap();
         let ctx = make_ctx(resolver, sensibles, vec![], DEFAULT_MAX_READ_BYTES);
         let node = parse_input("cat .env", &HashMap::new()).unwrap();
         let err = execute(&node, &ctx).unwrap_err();
@@ -819,7 +819,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("big.txt"), b"0123456789").unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
-        let ctx = make_ctx(resolver, vec![], vec![], 4);
+        let ctx = make_ctx(resolver, Default::default(), vec![], 4);
         let node = parse_input("cat big.txt", &HashMap::new()).unwrap();
         let err = execute(&node, &ctx).unwrap_err();
         assert!(matches!(err, ExecError::Limit(_)));
@@ -886,7 +886,12 @@ mod tests {
         fs::write(dir.path().join("in.txt"), b"token=tok-abc123\n").unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
         let secrets = vec!["tok-abc123".to_string()];
-        let ctx = make_ctx(resolver, vec![], secrets, DEFAULT_MAX_READ_BYTES);
+        let ctx = make_ctx(
+            resolver,
+            Default::default(),
+            secrets,
+            DEFAULT_MAX_READ_BYTES,
+        );
         let node = parse_input("cat in.txt > out.txt", &HashMap::new()).unwrap();
         let out = execute(&node, &ctx).unwrap();
         assert_eq!(out.code, 0);
@@ -914,7 +919,7 @@ mod bound_tests {
     fn ctx_with(dir: &tempfile::TempDir, limits: Limits) -> Ctx {
         Ctx {
             resolver: Resolver::new(dir.path()).unwrap(),
-            sensibles: vec![],
+            sensibles: Default::default(),
             secrets: vec![],
             limits,
             trusted: None,
@@ -1028,7 +1033,7 @@ mod helper_tests {
 
     fn make_ctx(
         resolver: Resolver,
-        sensibles: Vec<regex::Regex>,
+        sensibles: crate::config::Sensibles,
         secrets: Vec<String>,
         limits: Limits,
     ) -> Ctx {
@@ -1060,7 +1065,7 @@ mod helper_tests {
         fs::write(dir.path().join("b.txt"), b"").unwrap();
         fs::write(dir.path().join("c.rs"), b"").unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
-        let ctx = make_ctx(resolver, vec![], vec![], Limits::default());
+        let ctx = make_ctx(resolver, Default::default(), vec![], Limits::default());
         let argv = args("cmd plain.txt *.txt");
         let paths = collect_paths(&ctx, &argv[1..]).unwrap();
         assert_eq!(paths, vec!["plain.txt", "a.txt", "b.txt"]);
@@ -1077,7 +1082,7 @@ mod helper_tests {
             max_glob_matches: 3,
             ..Limits::default()
         };
-        let ctx = make_ctx(resolver, vec![], vec![], limits);
+        let ctx = make_ctx(resolver, Default::default(), vec![], limits);
         let argv = args("cmd *.txt");
         assert!(matches!(
             collect_paths(&ctx, &argv[1..]),
@@ -1090,7 +1095,7 @@ mod helper_tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("a.txt"), b"data").unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
-        let ctx = make_ctx(resolver, vec![], vec![], Limits::default());
+        let ctx = make_ctx(resolver, Default::default(), vec![], Limits::default());
         assert_eq!(read_bounded(&ctx, "a.txt").unwrap(), b"data");
     }
 
@@ -1101,7 +1106,7 @@ mod helper_tests {
         fs::write(dir.path().join("big.bin"), vec![0u8; 2048]).unwrap();
         fs::write(dir.path().join(".env"), b"X=1").unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
-        let sensibles = vec![regex::Regex::new(r".*\.env$").unwrap()];
+        let sensibles = crate::config::Sensibles::new(&["*.env"]).unwrap();
         let limits = Limits {
             max_read_bytes: 1024,
             ..Limits::default()
@@ -1134,7 +1139,12 @@ mod helper_tests {
         let dir = tempfile::tempdir().unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
         let secrets = vec!["tok-abc123".to_string()];
-        let ctx = make_ctx(resolver.clone(), vec![], secrets, Limits::default());
+        let ctx = make_ctx(
+            resolver.clone(),
+            Default::default(),
+            secrets,
+            Limits::default(),
+        );
         write_file(&ctx, "out.txt", b"hello ", false, test_quota()).unwrap();
         write_file(&ctx, "out.txt", b"tok-abc123", true, test_quota()).unwrap();
         assert_eq!(
@@ -1146,7 +1156,7 @@ mod helper_tests {
             Err(ExecError::Denied(_))
         ));
         assert!(!dir.path().parent().unwrap().join("evil.txt").exists());
-        let sensibles = vec![regex::Regex::new(r".*\.env$").unwrap()];
+        let sensibles = crate::config::Sensibles::new(&["*.env"]).unwrap();
         let ctx = make_ctx(resolver.clone(), sensibles, vec![], Limits::default());
         assert!(matches!(
             write_file(&ctx, ".env", b"x", false, test_quota()),
@@ -1157,7 +1167,7 @@ mod helper_tests {
             max_write_bytes: 3,
             ..Limits::default()
         };
-        let ctx = make_ctx(resolver.clone(), vec![], vec![], limits);
+        let ctx = make_ctx(resolver.clone(), Default::default(), vec![], limits);
         assert!(matches!(
             write_file(&ctx, "big.txt", b"too long", false, test_quota()),
             Err(ExecError::Limit(_))

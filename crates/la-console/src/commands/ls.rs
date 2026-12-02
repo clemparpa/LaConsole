@@ -109,7 +109,7 @@ mod tests {
         let resolver = Resolver::new(dir.path()).unwrap();
         let ctx = Ctx {
             resolver,
-            sensibles: vec![],
+            sensibles: Default::default(),
             secrets: vec![],
             limits: Limits::default(),
             trusted: None,
@@ -182,7 +182,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join(".env"), b"X=1").unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
-        let sensibles = vec![regex::Regex::new(r".*\.env$").unwrap()];
+        let sensibles = crate::config::Sensibles::new(&["*.env"]).unwrap();
         let ctx = Ctx {
             resolver,
             sensibles,

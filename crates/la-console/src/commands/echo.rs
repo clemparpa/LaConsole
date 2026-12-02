@@ -32,7 +32,7 @@ mod tests {
 
     fn make_ctx(
         resolver: Resolver,
-        sensibles: Vec<regex::Regex>,
+        sensibles: crate::config::Sensibles,
         secrets: Vec<String>,
         max_write_bytes: usize,
     ) -> Ctx {
@@ -52,7 +52,7 @@ mod tests {
         let resolver = Resolver::new(dir.path()).unwrap();
         let ctx = make_ctx(
             resolver,
-            vec![],
+            Default::default(),
             vec![],
             crate::sink::DEFAULT_MAX_WRITE_BYTES,
         );
@@ -130,7 +130,7 @@ mod tests {
     fn echo_redirect_denies_sensitive_target() {
         let dir = tempfile::tempdir().unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
-        let sensibles = vec![regex::Regex::new(r".*\.env$").unwrap()];
+        let sensibles = crate::config::Sensibles::new(&["*.env"]).unwrap();
         let ctx = make_ctx(
             resolver,
             sensibles,
@@ -147,7 +147,7 @@ mod tests {
     fn echo_redirect_enforces_write_bound() {
         let dir = tempfile::tempdir().unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
-        let ctx = make_ctx(resolver, vec![], vec![], 3);
+        let ctx = make_ctx(resolver, Default::default(), vec![], 3);
         let node = parse_input("echo too-long > out.txt", &HashMap::new()).unwrap();
         let err = execute(&node, &ctx).unwrap_err();
         assert!(matches!(err, ExecError::Limit(m) if m.contains("write bound")));
@@ -160,7 +160,7 @@ mod tests {
         let secrets = vec!["tok-abc123".to_string()];
         let ctx = make_ctx(
             resolver,
-            vec![],
+            Default::default(),
             secrets,
             crate::sink::DEFAULT_MAX_WRITE_BYTES,
         );
@@ -178,7 +178,7 @@ mod tests {
         let secrets = vec!["tok-abc123".to_string()];
         let ctx = make_ctx(
             resolver,
-            vec![],
+            Default::default(),
             secrets,
             crate::sink::DEFAULT_MAX_WRITE_BYTES,
         );

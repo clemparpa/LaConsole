@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod commands;
+pub mod config;
 pub mod console;
 pub mod parse;
 pub mod platform;

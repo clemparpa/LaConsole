@@ -13,7 +13,7 @@ use std::collections::HashMap;
 fn ctx_for(dir: &tempfile::TempDir) -> Ctx {
     Ctx {
         resolver: Resolver::new(dir.path()).unwrap(),
-        sensibles: vec![],
+        sensibles: Default::default(),
         secrets: vec![],
         limits: Limits::default(),
         trusted: None,

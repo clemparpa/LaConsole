@@ -124,7 +124,7 @@ mod tests {
     fn ctx_with(dir: &tempfile::TempDir, trusted: Option<crate::trusted::TrustedRegistry>) -> Ctx {
         Ctx {
             resolver: Resolver::new(dir.path()).unwrap(),
-            sensibles: vec![],
+            sensibles: Default::default(),
             secrets: vec![],
             limits: Limits::default(),
             trusted,

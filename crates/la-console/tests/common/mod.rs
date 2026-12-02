@@ -15,16 +15,15 @@ pub struct Session {
 }
 
 impl Session {
-    /// Lance la console sur `root`, sans autre option.
+    /// Lance la console sur `root`, sans autre option. Écrit le
+    /// `la-console.toml` de base s'il est absent.
     pub fn start(root: &Path) -> Self {
         Self::start_with(root, &[])
     }
 
     /// Lance la console sur `root` avec des arguments supplémentaires.
     pub fn start_with(root: &Path, extra: &[&str]) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
-            .arg("--root")
-            .arg(root)
+        let mut child = console_command(root)
             .args(extra)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -80,4 +79,30 @@ pub fn assert_denied(resp: &serde_json::Value, needle: &str) {
         stderr(resp).contains(needle),
         "stderr ne contient pas « {needle} » : {resp}"
     );
+}
+
+/// Écrit le `la-console.toml` de base dans `root` s'il est absent.
+pub fn ensure_config(root: &Path) {
+    let path = root.join(la_console::config::CONFIG_FILE);
+    if !path.exists() {
+        std::fs::write(path, la_console::config::DEFAULT_CONFIG).unwrap();
+    }
+}
+
+/// Lance le binaire avec `args` et attend sa fin.
+pub fn run_bin(args: &[&std::ffi::OsStr]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_la-console"))
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+/// Commande `la-console --root <root>`, avec le `la-console.toml` de base
+/// écrit s'il est absent.
+pub fn console_command(root: &Path) -> Command {
+    ensure_config(root);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_la-console"));
+    cmd.arg("--root").arg(root);
+    cmd
 }
