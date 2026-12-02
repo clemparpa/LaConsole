@@ -3,168 +3,229 @@
 Référence : [état des lieux 01](../etat-des-lieux/01-depart.md),
 [spec des phases](../README.md#phase-1--lire).
 
-Statut : **en attente d'arbitrage**. Aucune implémentation de la phase 1 ne
+Statut : **arbitrage en cours**. Aucune implémentation de la phase 1 ne
 commence avant que toutes les décisions ci-dessous soient tranchées.
+
+| # | Sujet | Statut |
+|---|---|---|
+| D1.1 | Liste par défaut des fichiers sensibles | ✅ tranchée |
+| D1.2 | Format des motifs | ✅ tranchée |
+| D1.3 | Fichier de configuration `la-console.toml` | ✅ tranchée |
+| D1.4 | Comportement face à un fichier sensible | en attente |
+| D1.5 | Désactivation des commandes retirées | ✅ tranchée |
+| D1.6 | Fichiers à liens multiples (pnpm) | en attente (réexpliquée) |
+| D1.7 | Fichiers trop gros dans `grep` récursif | en attente (précisée) |
+| D1.8 | Course entre vérification et ouverture | ✅ tranchée |
+| D1.9 | Secrets : masquage par la console ou non | en attente (reformulée) |
+| D1.10 | Noms de fichiers piégés sous Windows | en attente (réexpliquée) |
+| D1.11 | Démonstration de fin de phase | en attente (réexpliquée) |
+| D1.12 | Console lancée sans `la-console.toml` | en attente (nouvelle) |
+| D1.13 | Génération de la config de base | en attente (nouvelle) |
 
 ## D1.1 — Liste par défaut des fichiers sensibles
 
 - **Contexte** : aujourd'hui, aucune liste par défaut. Sans `--sensibles-file`,
   `.env` est lisible.
-- **Options** :
-  - A. Liste courte : `.env*`, clés privées.
-  - B. Liste large : A + identifiants de gestionnaires de paquets et de
-    cloud.
-  - C. Pas de liste par défaut, configuration obligatoire.
-- **Recommandation** : **B**, intégrée au binaire, impossible à vider (le repo
-  peut seulement ajouter). Proposition de contenu :
-  - `.env`, `.env.*` (sauf `.env.example`, `.env.sample`, `.env.template` ?) ;
+- **Décision (2026-12-02)** : une liste par défaut existe, mais elle **n'est
+  pas codée en dur** dans la console. Elle est écrite dans le
+  `la-console.toml` de base, généré à l'installation (voir D1.13), et elle
+  est **entièrement configurable** : on peut ajouter et retirer des motifs.
+- **Motif** : la console ne doit rien imposer que l'humain ne puisse
+  changer ; la liste réelle est celle du fichier.
+- **Contenu proposé** pour la liste générée (modifiable à tout moment) :
+  - `.env`, `.env.*`, sauf `.env.example`, `.env.sample`, `.env.template` ;
   - `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*` ;
   - `.npmrc`, `.yarnrc.yml`, `.pypirc`, `.netrc`, `.git-credentials` ;
   - `.aws/`, `.azure/`, `.gcloud/`, `.kube/config`, `.docker/config.json` ;
   - `*.tfstate`, `*.tfvars` ;
   - `secrets.*`, `credentials.*`.
-- **Sous-question** : les modèles (`.env.example`) sont-ils lisibles ?
-  Recommandation : oui, l'agent en a souvent besoin pour comprendre la config.
-- **Décision** : en attente.
 
 ## D1.2 — Format des motifs
 
-- **Contexte** : aujourd'hui, une expression régulière par ligne, appliquée au
-  chemin relatif, sensible à la casse selon le motif écrit.
-- **Options** :
-  - A. Garder les expressions régulières.
-  - B. Motifs de type `.gitignore` (`*.pem`, `**/secrets/`, `.env*`).
-  - C. Les deux, avec un préfixe.
-- **Recommandation** : **B**. Plus lisibles, moins d'erreurs, format connu des
-  développeurs. Comparaison **toujours insensible à la casse** (macOS et
-  Windows ignorent la casse, et un repo Linux reste lisible depuis eux).
-- **Décision** : en attente.
+- **Décision (2026-12-02)** : motifs de type **`.gitignore`**.
+- **Précision proposée** : comparaison toujours **insensible à la casse**
+  (macOS et Windows ignorent la casse). À confirmer avec D1.4.
 
-## D1.3 — Où le repo complète la liste
+## D1.3 — Fichier de configuration
 
-- **Contexte** : aujourd'hui, fichier passé en option de ligne de commande
-  (`--sensibles-file`), donc à configurer pour chaque lancement.
-- **Options** :
-  - A. Option de ligne de commande seulement (actuel).
-  - B. Fichier de configuration à la racine du repo, versionné (par exemple
-    une section de `trusted.toml`, ou un `.la-console.toml`).
-  - C. B + option de ligne de commande pour des ajouts locaux.
-- **Recommandation** : **C**. Le fichier du repo ne peut qu'**ajouter** des
-  motifs (jamais retirer ceux par défaut) : un agent qui le modifierait ne
-  pourrait que se restreindre. En phase 1, l'écriture est désactivée de toute
-  façon.
-- **Sous-question** : nom du fichier. Si `trusted.toml` porte déjà la config
-  du repo, une section `[sensitive]` y suffit ; mais en phase 1, `trusted` est
-  désactivé. Recommandation : un seul fichier de config du repo pour tout,
-  nommé dès maintenant (`la-console.toml` ?), qui contiendra aussi les
-  commandes en phase 2.
-- **Décision** : en attente.
+- **Décision (2026-12-02)** : un fichier **`la-console.toml`** à la racine du
+  repo, versionné. Sa liste de fichiers sensibles est **la liste réelle** de
+  la console : pas de liste cachée en plus, pas de règle « ajout seulement ».
+- **Conséquences** :
+  - l'option `--sensibles-file` disparaît ;
+  - l'agent ne doit jamais pouvoir modifier ce fichier : en phase 1,
+    l'écriture est désactivée ; à partir de la phase 2, il entre dans les
+    zones protégées et dans le mécanisme d'approbation (comme le
+    manifeste) ;
+  - **question reportée en phase 2** : les commandes `trusted` vont-elles
+    dans ce même fichier, ou restent-elles dans `trusted.toml` ?
 
 ## D1.4 — Comportement face à un fichier sensible
 
-- **Contexte** : `cat .env` est refusé, mais `grep -r` le lit. Il faut une
+- **Contexte** : `cat .env` est refusé, mais `grep --all` le lit. Il faut une
   règle unique.
 - **Options** :
   - A. Fichier nommé explicitement → refus (`denied`). Parcours récursif
-    (`grep -r`, globs) → fichier **ignoré**, avec la mention « N fichiers
-    sensibles ignorés » sur stderr.
+    (`grep -r`, `grep --all`, globs) → fichier **ignoré**, avec la mention
+    « N fichiers sensibles ignorés » sur stderr.
   - B. Comme A, mais parcours récursif → refus de toute la commande.
   - C. Fichier sensible totalement invisible, y compris pour `ls`.
 - **Recommandation** : **A**. `ls` continue d'afficher le **nom** des fichiers
-  sensibles : savoir qu'un `.env` existe aide l'agent sans rien révéler de son
-  contenu.
+  sensibles : savoir qu'un `.env` existe aide l'agent sans rien révéler de
+  son contenu. `--all` ne rend jamais un fichier sensible lisible.
 - **Décision** : en attente.
 
 ## D1.5 — Désactivation des commandes retirées
 
-- **Contexte** : la phase 1 désactive `trusted`, l'écriture et `http`. Leur
-  code sera repris dans les phases suivantes.
-- **Options** :
-  - A. Supprimer le code ; le réécrire ou le restaurer depuis git plus tard.
-  - B. Le retirer de la table des commandes : le code reste, mais n'est plus
-    accessible. Réponse `denied: commande indisponible`.
-  - C. Fonctionnalités Cargo désactivées par défaut (`write`, `trusted`,
-    `http`).
-  - D. Option de lancement qui les réactive.
-- **Recommandation** : **B**. Simple, aucun risque qu'un réglage oublié les
-  réactive, et le code reste sous les yeux pour les phases 2 et 4. On écarte
-  D : en mode automatique, un réglage qui rouvre l'accès finit par être activé.
-- **Décision** : en attente.
+- **Décision (2026-12-02)** : en phase 1, `trusted`, l'écriture et `http`
+  sont **retirés de la table des commandes**. Le code reste dans le dépôt
+  pour les phases suivantes. Réponse : `denied: commande indisponible`.
+  Aucune option pour les réactiver.
 
-## D1.6 — Fichiers à liens multiples (`node_modules` sous pnpm)
+## D1.6 — Fichiers à liens multiples (pnpm)
 
-- **Contexte** : un fichier avec plusieurs liens est refusé, car il peut
-  pointer vers un fichier hors du `root`. Sous pnpm, tout `node_modules` a des
-  liens multiples, donc est illisible.
+- **Explication** :
+  - Un **lien dur** (*hardlink*) est un même fichier qui porte deux noms.
+    Contrairement à un lien symbolique, rien ne le distingue d'un fichier
+    normal, sauf un compteur « nombre de noms » supérieur à 1.
+  - Risque visé : un fichier `notes.txt` du repo qui serait un second nom de
+    `~/.ssh/id_rsa` ou de `.env`. Lire `notes.txt` lirait le secret, et la
+    liste des fichiers sensibles, qui se base sur le nom, ne le verrait pas.
+    C'est pourquoi la console refuse aujourd'hui tout fichier qui a plusieurs
+    noms.
+  - Problème : **pnpm** installe les dépendances en créant des liens durs
+    depuis son magasin global vers `node_modules`. Sous pnpm, **tous** les
+    fichiers de `node_modules` ont plusieurs noms : l'agent ne peut lire
+    aucune dépendance. npm et yarn classique ne sont pas concernés.
+  - Qui pourrait créer un lien piégé ? Pas git : un clone crée des fichiers
+    séparés. Pas l'agent en phase 1 : ni écriture ni `trusted`. Pas le
+    conteneur à partir de la phase 2 : il ne voit pas les fichiers hors du
+    repo, et `.env` y est remplacé par un fichier vide monté par-dessus. Il
+    faudrait donc qu'un humain ou un autre programme l'ait créé.
 - **Options** :
-  - A. Toujours refuser (actuel).
-  - B. Autoriser la **lecture** si le fichier est sur le même disque que le
-    `root` ; toujours refuser l'**écriture** (phase 4).
+  - A. Toujours refuser (actuel) : pnpm inutilisable.
+  - B. Autoriser la **lecture** des fichiers à liens multiples ; toujours
+    refuser l'**écriture** à travers eux (phase 4).
   - C. Autoriser la lecture seulement sous `node_modules/`.
-- **Recommandation** : **B**. Le risque visé (lien vers un secret hors du
-  `root`) suppose que quelqu'un ait créé ce lien ; l'agent ne peut pas le
-  faire tant que l'écriture et `trusted` sont désactivés, et la liste des
-  fichiers sensibles s'applique toujours au nom.
+- **Recommandation** : **B**, en réévaluant en phase 4.
 - **Décision** : en attente.
 
 ## D1.7 — Fichiers trop gros dans un `grep` récursif
 
-- **Contexte** : un seul fichier de plus de 1 Mio fait échouer toute la
-  recherche.
+- **Constat** : `grep` utilise déjà la bibliothèque `ignore` (celle de
+  ripgrep). Par défaut, il respecte `.gitignore` et ignore les fichiers
+  cachés ; `--all` (ou `-a`) balaie tout, y compris `node_modules`. Rien à
+  changer là-dessus, sauf que `--all` ne doit plus jamais rendre un fichier
+  sensible lisible (D1.4).
+- **Reste à trancher** : aujourd'hui, un seul fichier de plus de 1 Mio fait
+  échouer toute la recherche.
 - **Options** :
   - A. Ignorer le fichier, mention « ignoré : trop gros » sur stderr.
-  - B. Lire seulement le premier Mio.
+  - B. Chercher seulement dans le premier Mio.
   - C. Échec (actuel).
-- **Recommandation** : **A** pour le récursif ; un fichier nommé
+- **Recommandation** : **A** pour un parcours récursif. Un fichier nommé
   explicitement garde l'erreur actuelle.
-- **Sous-question** : ignorer aussi par défaut `node_modules/`, `.git/`,
-  `dist/`, `target/` en récursif (comme `ripgrep`) ? Recommandation : oui,
-  sauf si le chemin est demandé explicitement.
 - **Décision** : en attente.
 
-## D1.8 — Correction de la course entre vérification et ouverture
+## D1.8 — Course entre vérification et ouverture
 
-- **Contexte** : le chemin est vérifié, puis ouvert ; entre les deux, un lien
-  peut être remplacé.
-- **Options** :
-  - A. Crate `cap-std` (Bytecode Alliance) : ouverture relative à un dossier
-    racine, pas d'évasion possible, macOS et Windows.
-  - B. Ouverture relative écrite à la main (`openat` et équivalent Windows).
-- **Recommandation** : **A**. Code éprouvé, multiplateforme, pas d'`unsafe`
-  chez nous. À vérifier : poids des dépendances et compatibilité avec la
+- **Décision (2026-12-02)** : crate **`cap-std`**. À vérifier pendant
+  l'implémentation : poids des dépendances et compatibilité avec la
   détection des liens.
+
+## D1.9 — Secrets : masquage par la console ou non
+
+- **Contexte** : aujourd'hui, l'humain donne à la console la **valeur** des
+  secrets (`--secrets-file`), et elle les remplace par `***` dans ses
+  sorties. Cela oblige à mettre les secrets dans le processus de la console
+  et dans un fichier qui les regroupe tous. Le masquage se contourne par
+  transformation (`tr`, `sed`), et il est absent des messages d'erreur.
+- **Analyse** : un secret ne peut fuiter vers l'agent que par la **sortie** de
+  la console. Il ne peut y arriver que par quatre chemins :
+
+  | Chemin | Protection sans donner les secrets à la console |
+  |---|---|
+  | Un fichier de secrets (`.env`, clés) | Liste des fichiers sensibles |
+  | L'environnement de la console ou des commandes | Environnement vidé ; console lancée par le harness avec un environnement minimal |
+  | Un secret écrit en dur dans un fichier ordinaire | Détection par **motifs connus** (formats de jetons, en-têtes de clés privées) |
+  | Une commande `trusted` qui affiche un secret | Conteneur sans secrets ni réseau (phase 2) |
+
+- **Options** :
+  - A. Garder le masquage par valeur dans la console (actuel, étendu aux
+    erreurs).
+  - B. **Retirer le masquage par valeur.** La console ne détient aucun
+    secret. Elle applique, en filet, une détection par **motifs connus** :
+    jetons GitHub, clés AWS, en-têtes `-----BEGIN … PRIVATE KEY-----`,
+    jetons JWT… Ces motifs sont configurables dans `la-console.toml`. Si le
+    harness veut masquer des valeurs précises, il le fait lui-même : il
+    détient déjà ses propres secrets, donc aucune copie supplémentaire.
+  - C. Aucun masquage : seule la liste des fichiers sensibles protège.
+- **Recommandation** : **B**. Les vraies protections sont la liste des
+  fichiers sensibles, l'environnement vide et le conteneur. La détection par
+  motifs rattrape les secrets oubliés en dur, sans jamais donner un secret à
+  la console. Elle reste un filet, documenté comme tel.
 - **Décision** : en attente.
 
-## D1.9 — Masquage des secrets
+## D1.10 — Noms de fichiers piégés sous Windows
 
-- **Contexte** : le masquage des valeurs déclarées (`--secrets-file`) se
-  contourne par transformation et n'est pas appliqué aux messages d'erreur.
+- **Explication** : sous Windows, certains noms ne désignent pas le fichier
+  qu'on croit :
+  - **Noms de périphériques** : `CON`, `PRN`, `AUX`, `NUL`, `COM1` à `COM9`,
+    `LPT1` à `LPT9`, même avec une extension (`nul.txt`). Lire `CON` attend
+    une saisie au clavier : la console se bloque.
+  - **Point ou espace final supprimé** : `.env.` ou `.env ` ouvrent en réalité
+    `.env`. Une liste qui compare les noms ne le voit pas.
+  - **Flux alternatifs NTFS** : `.env::$DATA` ouvre `.env`.
+  - **Noms courts 8.3** : `SECRET~1.TXT` peut désigner `secrets.txt`.
+- **Conséquence** : sans traitement, ces noms contournent la liste des
+  fichiers sensibles sur Windows, où la console tourne en natif.
 - **Options** :
-  - A. Le garder comme **filet**, l'appliquer aussi aux erreurs, et
-    documenter qu'il ne garantit rien.
-  - B. Le retirer : la vraie protection est la liste des fichiers sensibles.
-- **Recommandation** : **A**.
-- **Décision** : en attente.
-
-## D1.10 — Noms réservés Windows
-
-- **Contexte** : `CON`, `NUL`, `COM1`…, et les noms finissant par un point ou
-  une espace, sont interprétés ou tronqués par Windows.
-- **Options** :
-  - A. Refuser ces noms sur toutes les plateformes.
+  - A. Refuser ces formes de noms (périphériques, point ou espace final,
+    `:`) sur toutes les plateformes, **et** vérifier la liste des fichiers
+    sensibles sur le **nom réel** renvoyé par le système après ouverture,
+    ce qui couvre aussi les noms courts.
   - B. Les refuser seulement sur Windows.
 - **Recommandation** : **A**. Comportement identique partout, et un repo
-  partagé entre Mac et Windows ne devrait pas en contenir.
+  partagé entre Mac et Windows ne devrait pas contenir ces noms.
 - **Décision** : en attente.
 
-## D1.11 — Repo de démonstration
+## D1.11 — Démonstration de fin de phase
 
-- **Contexte** : la phase se clôt par une démo sur Windows et macOS.
+- **Explication** : la phase 1 se termine par une démo qui prouve deux choses.
+  Il faut donc un ou deux dossiers sur lesquels lancer la console :
+  1. **Elle ne fuit pas** : un dossier piège, créé par les tests, qui contient
+     un `.env`, des clés, des liens vers l'extérieur, des noms piégés
+     Windows, de gros fichiers. On vérifie qu'aucune tentative de lecture
+     n'aboutit. Rien à fournir de ton côté.
+  2. **Elle est utilisable** : un vrai projet, pour vérifier qu'un agent
+     peut l'explorer normalement, sans refus injustifiés.
+- **Question** : quel vrai projet utiliser pour le point 2 ? Un projet de tes
+  utilisateurs, ou un projet Angular open source si les leurs sont privés.
+- **Décision** : en attente.
+
+## D1.12 — Console lancée sans `la-console.toml`
+
+- **Contexte** : la liste des fichiers sensibles vit seulement dans
+  `la-console.toml` (D1.1, D1.3). Que faire si le fichier est absent ?
 - **Options** :
-  - A. Un repo piège construit pour l'occasion (`.env`, clés, liens, gros
-    fichiers, noms réservés), versionné dans les tests.
-  - B. A + un vrai projet de tes utilisateurs.
-- **Recommandation** : **B**. Lequel ?
+  - A. Refuser de démarrer, avec un message qui indique comment le générer.
+  - B. Démarrer sans aucun fichier sensible.
+  - C. Démarrer avec la liste par défaut en mémoire.
+- **Recommandation** : **A**. B expose `.env` en silence ; C réintroduit une
+  liste intégrée, ce que D1.1 écarte.
+- **Décision** : en attente.
+
+## D1.13 — Génération de la config de base
+
+- **Contexte** : à terme, le harness aura une commande d'installation de
+  l'agent, et la console générera le `la-console.toml` de base (D1.1).
+- **Options** :
+  - A. Dès la phase 1 : une sous-commande `la-console init` qui écrit le
+    `la-console.toml` de base dans le repo (refus s'il existe déjà). Le
+    harness l'appellera plus tard.
+  - B. Plus tard, avec le harness ; en phase 1, le fichier est écrit à la
+    main.
+- **Recommandation** : **A**. Elle est petite, et nécessaire si D1.12 = A.
 - **Décision** : en attente.
 
 ## Correctifs sans décision
