@@ -1,0 +1,660 @@
+//! Une session `trusted` v2 : ce que la console prépare au démarrage et ce
+//! qu'elle fait à chaque `trusted <nom>`.
+//!
+//! Au démarrage, le manifeste et le Dockerfile sont lus une seule fois ;
+//! l'empreinte de ces octets doit être approuvée (D2.1). Chaque commande
+//! tourne dans un conteneur neuf, détruit à la fin ou au délai (D2.9).
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use super::approval::{image_tag, repo_key, ApprovalError, Sources, Store};
+use super::engine::{Engine, EngineError};
+use super::manifest::{Manifest, DOCKERFILE, MANIFEST_FILE};
+use super::plan::{
+    container_user, find_sensitive, home_volume, run_args, volume_name, Network, RunSpec, LABEL,
+    LABEL_PID, LABEL_REPO,
+};
+use crate::commands::ExecError;
+use crate::config::{Config, ContainerLimits, Sensibles};
+
+/// Délai de `la-console install` (lancée par l'humain).
+pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(24 * 3600);
+
+/// Résultat d'une commande qui a tourné jusqu'au bout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outcome {
+    pub code: i32,
+    pub stdout: String,
+    pub stderr: String,
+    pub truncated: bool,
+}
+
+#[derive(Debug)]
+enum State {
+    Ready {
+        manifest: Manifest,
+        image: String,
+    },
+    /// `trusted` refusé, avec la raison.
+    Unavailable(String),
+}
+
+#[derive(Debug)]
+pub struct Session {
+    root: PathBuf,
+    key: String,
+    state: State,
+    sensibles: Sensibles,
+    limits: Option<ContainerLimits>,
+    engine: Engine,
+    store: Option<Store>,
+    max_output: usize,
+    seq: AtomicU64,
+}
+
+impl Session {
+    /// Lit le manifeste et le Dockerfile une seule fois et vérifie
+    /// l'approbation. Ne échoue jamais : toute erreur rend `trusted`
+    /// indisponible, avec sa raison.
+    pub fn load(
+        root: &Path,
+        config: &Config,
+        engine: Engine,
+        store: Result<Store, ApprovalError>,
+        max_output: usize,
+    ) -> Self {
+        let key = repo_key(root);
+        let (store, store_err) = match store {
+            Ok(store) => (Some(store), None),
+            Err(err) => (None, Some(err.to_string())),
+        };
+        let state = match (&store, store_err) {
+            (Some(store), _) => load_state(root, &key, store),
+            (None, err) => State::Unavailable(err.unwrap_or_default()),
+        };
+        Self {
+            root: root.to_path_buf(),
+            key,
+            state,
+            sensibles: config.sensibles.clone(),
+            limits: config.container_limits.clone(),
+            engine,
+            store,
+            max_output,
+            seq: AtomicU64::new(0),
+        }
+    }
+
+    /// Manifeste approuvé, si `trusted` est disponible.
+    pub fn manifest(&self) -> Option<&Manifest> {
+        match &self.state {
+            State::Ready { manifest, .. } => Some(manifest),
+            State::Unavailable(_) => None,
+        }
+    }
+
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    fn ready(&self) -> Result<(&Manifest, &str), ExecError> {
+        match &self.state {
+            State::Ready { manifest, image } => Ok((manifest, image)),
+            State::Unavailable(reason) => Err(ExecError::Denied(format!(
+                "trusted indisponible : {reason}"
+            ))),
+        }
+    }
+
+    /// `trusted <name>` : lance la commande du manifeste, sans réseau.
+    pub fn run(&self, name: &str) -> Result<Outcome, ExecError> {
+        let (manifest, image) = self.ready()?;
+        let Some(cmd) = manifest.command(name) else {
+            let known: Vec<&str> = manifest.commands.keys().map(String::as_str).collect();
+            return Err(ExecError::Denied(format!(
+                "trusted : commande inconnue « {name} » (disponibles : {})",
+                known.join(", ")
+            )));
+        };
+        self.launch(
+            image,
+            &cmd.program,
+            &cmd.args,
+            &cmd.env,
+            Network::None,
+            Duration::from_secs(cmd.timeout_secs),
+            &format!("trusted {name}"),
+        )
+    }
+
+    /// `la-console install` : lance l'installation du manifeste, avec le
+    /// réseau (D2.6). Jamais offerte à l'agent.
+    pub fn install(&self) -> Result<Outcome, ExecError> {
+        let (manifest, image) = self.ready()?;
+        let Some(install) = &manifest.container.install else {
+            return Err(ExecError::Fail(format!(
+                "{MANIFEST_FILE} : aucune commande `install` dans [container]"
+            )));
+        };
+        self.launch(
+            image,
+            &install.program,
+            &install.args,
+            &Default::default(),
+            Network::Default,
+            INSTALL_TIMEOUT,
+            "install",
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn launch(
+        &self,
+        image: &str,
+        program: &str,
+        args: &[String],
+        env: &std::collections::BTreeMap<String, String>,
+        network: Network,
+        timeout: Duration,
+        what: &str,
+    ) -> Result<Outcome, ExecError> {
+        let (manifest, _) = self.ready()?;
+        let limits = self.limits.as_ref().ok_or_else(|| {
+            ExecError::Denied(format!(
+                "trusted indisponible : section [container_limits] absente de {} \
+                 (ajoutez par exemple : memory_mib = 4096, pids = 1024, cpus = 2)",
+                crate::config::CONFIG_FILE
+            ))
+        })?;
+        self.engine.check().map_err(denied)?;
+        if self
+            .engine
+            .call(&["image", "inspect", "--format", "{{.Id}}", image])
+            .is_err()
+        {
+            return Err(ExecError::Denied(format!(
+                "trusted indisponible : image {image} introuvable dans le moteur ; \
+                 relancez `la-console approve --root {}`",
+                self.root.display()
+            )));
+        }
+        let volumes = &manifest.container.volumes;
+        self.create_mountpoints(volumes)?;
+        let user = container_user(&self.root);
+        self.ensure_volumes(image, volumes, &user)?;
+        let overlays = find_sensitive(&self.root, &self.sensibles, volumes).map_err(|err| {
+            ExecError::Denied(format!("recouvrement des fichiers sensibles : {err}"))
+        })?;
+        let (empty_file, empty_dir) = self.empty_mounts()?;
+        let pid = std::process::id();
+        let name = format!(
+            "la-console-{}-{pid}-{}",
+            self.key,
+            self.seq.fetch_add(1, Ordering::Relaxed)
+        );
+        let spec = RunSpec {
+            key: &self.key,
+            name: &name,
+            pid,
+            image,
+            root: &self.root,
+            program,
+            args,
+            env,
+            volumes,
+            overlays: &overlays,
+            empty_file: &empty_file,
+            empty_dir: &empty_dir,
+            limits,
+            user: &user,
+            network,
+        };
+        let engine = self.engine.clone();
+        let done = self
+            .engine
+            .run(&run_args(&spec), timeout, self.max_output, None, || {
+                let _ = engine.call(&["rm", "--force", &name]);
+            })
+            .map_err(denied)?;
+        if done.timed_out {
+            return Err(ExecError::Limit(format!(
+                "{what} : délai dépassé ({} s), conteneur arrêté",
+                timeout.as_secs()
+            )));
+        }
+        let Some(code) = done.code else {
+            return Err(ExecError::Fail(format!("{what} : moteur interrompu")));
+        };
+        if code == 125 {
+            // Code réservé par `docker run` à ses propres erreurs (montage,
+            // image, options) : la commande n'a pas tourné.
+            return Err(ExecError::Fail(format!(
+                "{what} : le moteur n'a pas lancé le conteneur ({})",
+                done.stderr_line()
+            )));
+        }
+        Ok(Outcome {
+            code,
+            truncated: done.stdout.cut > 0 || done.stderr.cut > 0,
+            stdout: String::from_utf8_lossy(&done.stdout.bytes).into_owned(),
+            stderr: String::from_utf8_lossy(&done.stderr.bytes).into_owned(),
+        })
+    }
+
+    /// Le point de montage d'un volume doit exister dans le repo, monté en
+    /// lecture seule : la console crée les dossiers vides manquants, sans
+    /// suivre de lien.
+    #[allow(clippy::disallowed_methods)] // dossiers déclarés par l'humain dans le manifeste
+    fn create_mountpoints(&self, volumes: &[String]) -> Result<(), ExecError> {
+        for volume in volumes {
+            let mut path = self.root.clone();
+            for part in volume.split('/') {
+                path.push(part);
+                match std::fs::symlink_metadata(&path) {
+                    Ok(meta) if meta.is_dir() => {}
+                    Ok(_) => {
+                        return Err(ExecError::Denied(format!(
+                            "volume « {volume} » : {} n'est pas un dossier",
+                            path.display()
+                        )))
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        std::fs::create_dir(&path).map_err(|err| {
+                            ExecError::Fail(format!("volume « {volume} » : {err}"))
+                        })?;
+                    }
+                    Err(err) => {
+                        return Err(ExecError::Fail(format!("volume « {volume} » : {err}")))
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Crée les volumes manquants du repo et les donne à l'utilisateur du
+    /// conteneur (un conteneur bref, root avec la seule capacité `CHOWN`,
+    /// sans réseau).
+    fn ensure_volumes(&self, image: &str, volumes: &[String], user: &str) -> Result<(), ExecError> {
+        let mut names: Vec<String> = volumes.iter().map(|v| volume_name(&self.key, v)).collect();
+        names.push(home_volume(&self.key));
+        let filter = format!("label={LABEL_REPO}={}", self.key);
+        let existing = self
+            .engine
+            .call(&["volume", "ls", "--quiet", "--filter", &filter])
+            .map_err(denied)?;
+        let existing: Vec<&str> = existing.lines().map(str::trim).collect();
+        let missing: Vec<&String> = names
+            .iter()
+            .filter(|name| !existing.contains(&name.as_str()))
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let repo_label = format!("--label={LABEL_REPO}={}", self.key);
+        for name in &missing {
+            self.engine
+                .call(&[
+                    "volume",
+                    "create",
+                    &format!("--label={LABEL}"),
+                    &repo_label,
+                    name,
+                ])
+                .map_err(denied)?;
+        }
+        let mut args: Vec<String> = [
+            "run",
+            "--rm",
+            "--pull=never",
+            "--log-driver=none",
+            "--network=none",
+            "--cap-drop=ALL",
+            "--cap-add=CHOWN",
+            "--security-opt=no-new-privileges",
+            "--read-only",
+            "--user=0:0",
+            "--entrypoint=chown",
+        ]
+        .map(String::from)
+        .to_vec();
+        args.push(format!("--label={LABEL}"));
+        args.push(repo_label.clone());
+        args.push(format!("--label={LABEL_PID}={}", std::process::id()));
+        for (idx, name) in missing.iter().enumerate() {
+            args.push("--mount".into());
+            args.push(format!(
+                "type=volume,src={name},dst=/la-console-volume-{idx}"
+            ));
+        }
+        args.push(image.to_string());
+        args.push(user.to_string());
+        args.extend((0..missing.len()).map(|idx| format!("/la-console-volume-{idx}")));
+        let done = self
+            .engine
+            .run(&args, super::engine::SHORT_TIMEOUT, 64 * 1024, None, || {})
+            .map_err(denied)?;
+        if !done.success() {
+            for name in &missing {
+                let _ = self.engine.call(&["volume", "rm", name]);
+            }
+            return Err(ExecError::Fail(format!(
+                "préparation des volumes ({}) : l'image doit contenir `chown`",
+                done.stderr_line()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Fichier vide et dossier vide montés sur les chemins sensibles, dans
+    /// le dossier de configuration (partagé avec le moteur sur macOS et
+    /// Windows, comme tout le dossier personnel).
+    #[allow(clippy::disallowed_methods)] // dossier de la console, hors du repo
+    fn empty_mounts(&self) -> Result<(PathBuf, PathBuf), ExecError> {
+        let fail = |err: std::io::Error| ExecError::Fail(format!("recouvrement : {err}"));
+        let store = self
+            .store
+            .as_ref()
+            .expect("session prête seulement avec un dossier de configuration");
+        let dir = store.dir().join("mounts");
+        let empty_dir = dir.join("empty-dir");
+        std::fs::create_dir_all(&empty_dir).map_err(fail)?;
+        if std::fs::read_dir(&empty_dir)
+            .map_err(fail)?
+            .next()
+            .is_some()
+        {
+            return Err(ExecError::Denied(format!(
+                "recouvrement : {} doit rester vide",
+                empty_dir.display()
+            )));
+        }
+        let empty_file = dir.join("empty-file");
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&empty_file)
+            .map_err(fail)?;
+        file.set_len(0).map_err(fail)?;
+        Ok((empty_file, empty_dir))
+    }
+
+    /// Supprime les conteneurs du repo laissés par une console arrêtée
+    /// brutalement (D2.9). Ceux d'une console encore vivante sont gardés.
+    pub fn remove_orphans(&self) {
+        if self.manifest().is_none() || self.engine.check().is_err() {
+            return;
+        }
+        let filter = format!("label={LABEL_REPO}={}", self.key);
+        let format = format!("{{{{.ID}}}} {{{{.Label \"{LABEL_PID}\"}}}}");
+        let Ok(list) = self
+            .engine
+            .call(&["ps", "--all", "--filter", &filter, "--format", &format])
+        else {
+            return;
+        };
+        let own = std::process::id();
+        for line in list.lines() {
+            let mut parts = line.split_whitespace();
+            let (Some(id), pid) = (parts.next(), parts.next().and_then(|p| p.parse().ok())) else {
+                continue;
+            };
+            if pid.is_some_and(|pid: u32| pid == own || process_alive(pid)) {
+                continue;
+            }
+            let _ = self.engine.call(&["rm", "--force", id]);
+        }
+    }
+}
+
+fn denied(err: EngineError) -> ExecError {
+    match err {
+        EngineError::Failed(message) => ExecError::Fail(format!("moteur de conteneur : {message}")),
+        other => ExecError::Denied(format!("trusted indisponible : {other}")),
+    }
+}
+
+fn load_state(root: &Path, key: &str, store: &Store) -> State {
+    let approve = format!("lancez `la-console approve --root {}`", root.display());
+    let sources = match Sources::read(root) {
+        Ok(Some(sources)) => sources,
+        Ok(None) => {
+            return State::Unavailable(format!("aucun {MANIFEST_FILE} à la racine du repo"))
+        }
+        Err(err) => return State::Unavailable(err.to_string()),
+    };
+    let manifest = match std::str::from_utf8(&sources.manifest) {
+        Ok(text) => match Manifest::parse(text) {
+            Ok(manifest) => manifest,
+            Err(err) => return State::Unavailable(err.to_string()),
+        },
+        Err(_) => return State::Unavailable(format!("{MANIFEST_FILE} n'est pas en UTF-8")),
+    };
+    let Some(digest) = sources.digest() else {
+        return State::Unavailable(format!("{DOCKERFILE} absent : {approve}"));
+    };
+    match store.approved(root) {
+        Ok(Some(approved)) if approved == digest => State::Ready {
+            manifest,
+            image: image_tag(key, &digest),
+        },
+        Ok(Some(_)) => State::Unavailable(format!(
+            "{MANIFEST_FILE} ou {DOCKERFILE} modifié depuis l'approbation : {approve}"
+        )),
+        Ok(None) => State::Unavailable(format!("{MANIFEST_FILE} non approuvé : {approve}")),
+        Err(err) => State::Unavailable(err.to_string()),
+    }
+}
+
+/// Vrai si le processus `pid` existe encore.
+fn process_alive(pid: u32) -> bool {
+    let pid = pid.to_string();
+    if cfg!(windows) {
+        std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .output()
+            .map(|out| String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\"")))
+            .unwrap_or(true)
+    } else {
+        std::process::Command::new("kill")
+            .args(["-0", &pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MANIFEST: &str = "version = 2\n[commands.test]\ndescription = \"t\"\n\
+        program = \"true\"\ntimeout_secs = 5\n[container]\nimage = \"alpine:3.20\"\n";
+
+    struct Fixture {
+        repo: tempfile::TempDir,
+        config: tempfile::TempDir,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let repo = tempfile::tempdir().unwrap();
+            std::fs::write(repo.path().join(MANIFEST_FILE), MANIFEST).unwrap();
+            std::fs::create_dir(repo.path().join(".la-console")).unwrap();
+            std::fs::write(repo.path().join(DOCKERFILE), "FROM alpine:3.20\n").unwrap();
+            Self {
+                repo,
+                config: tempfile::tempdir().unwrap(),
+            }
+        }
+
+        fn store(&self) -> Store {
+            Store::at(self.config.path())
+        }
+
+        fn approve(&self) {
+            let digest = Sources::read(self.repo.path())
+                .unwrap()
+                .unwrap()
+                .digest()
+                .unwrap();
+            self.store().record(self.repo.path(), &digest).unwrap();
+        }
+
+        fn session(&self, engine: Engine) -> Session {
+            let config = Config::parse(crate::config::DEFAULT_CONFIG).unwrap();
+            Session::load(self.repo.path(), &config, engine, Ok(self.store()), 1024)
+        }
+
+        fn denial(&self) -> String {
+            match self.session(missing_engine()).run("test") {
+                Err(ExecError::Denied(message)) => message,
+                other => panic!("refus attendu : {other:?}"),
+            }
+        }
+    }
+
+    fn missing_engine() -> Engine {
+        Engine::new("/nonexistent/la-console-docker")
+    }
+
+    #[test]
+    fn unapproved_manifest_is_denied() {
+        let f = Fixture::new();
+        let msg = f.denial();
+        assert!(
+            msg.contains("non approuvé") && msg.contains("la-console approve"),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn approved_manifest_is_ready_until_a_file_changes() {
+        let f = Fixture::new();
+        f.approve();
+        assert!(f.session(missing_engine()).manifest().is_some());
+        std::fs::write(f.repo.path().join(DOCKERFILE), "FROM alpine:3.21\n").unwrap();
+        let msg = f.denial();
+        assert!(msg.contains("modifié depuis l'approbation"), "{msg}");
+        f.approve();
+        std::fs::write(
+            f.repo.path().join(MANIFEST_FILE),
+            MANIFEST.replace("5", "6"),
+        )
+        .unwrap();
+        assert!(f.denial().contains("modifié depuis l'approbation"));
+    }
+
+    #[test]
+    fn manifest_is_read_once_at_load() {
+        let f = Fixture::new();
+        f.approve();
+        let session = f.session(missing_engine());
+        std::fs::write(f.repo.path().join(MANIFEST_FILE), "garbage").unwrap();
+        assert_eq!(
+            session.manifest().unwrap().command("test").unwrap().program,
+            "true"
+        );
+    }
+
+    #[test]
+    fn missing_files_are_reported() {
+        let f = Fixture::new();
+        std::fs::remove_file(f.repo.path().join(DOCKERFILE)).unwrap();
+        assert!(f.denial().contains(".la-console/Dockerfile absent"));
+        std::fs::remove_file(f.repo.path().join(MANIFEST_FILE)).unwrap();
+        assert!(f.denial().contains("aucun trusted.toml"));
+        std::fs::write(f.repo.path().join(MANIFEST_FILE), "version = 1").unwrap();
+        assert!(f.denial().contains("trusted.toml"));
+    }
+
+    #[test]
+    fn missing_engine_is_denied_clearly() {
+        let f = Fixture::new();
+        f.approve();
+        let msg = f.denial();
+        assert!(
+            msg.contains("introuvable") && msg.contains("dockerd (moby)"),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn unknown_command_and_missing_limits_are_denied() {
+        let f = Fixture::new();
+        f.approve();
+        let session = f.session(missing_engine());
+        let Err(ExecError::Denied(msg)) = session.run("build") else {
+            panic!()
+        };
+        assert!(msg.contains("« build »") && msg.contains("test"), "{msg}");
+        let config = Config::parse("[sensitive_files]\npatterns = []\n").unwrap();
+        let session = Session::load(
+            f.repo.path(),
+            &config,
+            missing_engine(),
+            Ok(f.store()),
+            1024,
+        );
+        let Err(ExecError::Denied(msg)) = session.run("test") else {
+            panic!()
+        };
+        assert!(msg.contains("[container_limits]"), "{msg}");
+    }
+
+    #[test]
+    fn install_requires_an_install_command() {
+        let f = Fixture::new();
+        f.approve();
+        assert!(matches!(
+            f.session(missing_engine()).install(),
+            Err(ExecError::Fail(msg)) if msg.contains("install")
+        ));
+    }
+
+    #[test]
+    fn no_config_dir_makes_trusted_unavailable() {
+        let f = Fixture::new();
+        let config = Config::parse(crate::config::DEFAULT_CONFIG).unwrap();
+        let session = Session::load(
+            f.repo.path(),
+            &config,
+            missing_engine(),
+            Err(ApprovalError::NoConfigDir),
+            1024,
+        );
+        let Err(ExecError::Denied(msg)) = session.run("test") else {
+            panic!()
+        };
+        assert!(msg.contains("LA_CONSOLE_CONFIG_DIR"), "{msg}");
+    }
+
+    #[test]
+    fn mountpoints_are_created_without_following_links() {
+        let f = Fixture::new();
+        let session = f.session(missing_engine());
+        session
+            .create_mountpoints(&["a/b".to_string(), "target".to_string()])
+            .unwrap();
+        assert!(f.repo.path().join("a/b").is_dir());
+        std::fs::write(f.repo.path().join("file"), "x").unwrap();
+        assert!(session.create_mountpoints(&["file".to_string()]).is_err());
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            std::os::unix::fs::symlink(outside.path(), f.repo.path().join("link")).unwrap();
+            assert!(session.create_mountpoints(&["link/x".to_string()]).is_err());
+            assert!(!outside.path().join("x").exists());
+        }
+    }
+
+    #[test]
+    fn own_process_is_alive() {
+        assert!(process_alive(std::process::id()));
+        assert!(!process_alive(u32::MAX - 7));
+    }
+}
