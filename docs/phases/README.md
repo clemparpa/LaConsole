@@ -201,9 +201,11 @@ après un changement de dépendances.
 
 - Démo : sur ce dépôt (`cargo build`, `cargo clippy`, `cargo test`) et sur
   un projet d'une autre chaîne d'outils, l'agent enchaîne construire,
-  linter, tester sans intervention.
-- Démo : un changement de lockfile déclenche la réinstallation, puis les tests
-  passent.
+  linter, tester sans intervention. Projet de l'autre chaîne : Node avec
+  pnpm (décision D3.9).
+- Démo : un changement de lockfile (déclaré dans le manifeste) fait refuser
+  `trusted` avec un message qui demande `la-console install` à l'humain ;
+  après l'installation, les tests passent (décisions D3.4 et D3.4 bis).
 
 ### Phase 4 — Modifier
 
