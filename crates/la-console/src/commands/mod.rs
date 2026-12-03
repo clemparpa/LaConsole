@@ -14,6 +14,7 @@ pub mod sub;
 pub mod tail;
 pub mod tee;
 pub mod tr;
+pub mod trusted;
 pub mod uniq;
 pub mod wc;
 
@@ -88,9 +89,9 @@ pub struct Ctx {
     pub resolver: Resolver,
     pub sensibles: crate::config::Sensibles,
     pub limits: Limits,
-    /// Section `trusted` de `help` : les commandes du manifeste, ou la
-    /// raison de leur absence (D3.1). `None` : pas de section.
-    pub trusted_help: Option<Arc<str>>,
+    /// Session `trusted` (conteneur) : `None`, `trusted` est indisponible
+    /// et `help` n'a pas de section `trusted`.
+    pub trusted: Option<Arc<crate::container::session::Session>>,
 }
 
 /// Structured classification of an execution error, serialized into the
@@ -148,6 +149,9 @@ pub struct ExecOutcome {
     pub stdout: String,
     pub stderr: String,
     pub truncated: bool,
+    /// Le code vient d'une commande `trusted` qui a échoué (`kind = "exit"`,
+    /// D2.12, D3.3).
+    pub exit: bool,
 }
 
 #[derive(Debug)]
@@ -182,10 +186,27 @@ fn exec_node(node: &Node, input: &[u8], ctx: &Ctx) -> Result<SimpleResult, ExecE
         }
         Node::Pipe(cmds) => {
             let mut data = input.to_vec();
+            // `trusted` en tête (D3.3) : le pipe continue même si elle
+            // échoue ; son code et son stderr reviennent dans la réponse.
+            let mut head: Option<ExecOutcome> = None;
             for (idx, cmd) in cmds.iter().enumerate() {
                 let is_last = idx + 1 == cmds.len();
-                let result = exec_simple(cmd, &data, ctx, is_last)?;
-                if is_last || result.outcome.code != 0 {
+                let mut result = exec_simple(cmd, &data, ctx, is_last)?;
+                if is_last {
+                    if let Some(head) = head {
+                        let outcome = &mut result.outcome;
+                        outcome.stderr = head.stderr + &outcome.stderr;
+                        outcome.truncated |= head.truncated;
+                        if head.exit {
+                            outcome.code = head.code;
+                            outcome.exit = true;
+                        }
+                    }
+                    return Ok(result);
+                }
+                if crate::parse::is_trusted(cmd) {
+                    head = Some(result.outcome);
+                } else if result.outcome.code != 0 {
                     return Ok(result);
                 }
                 data = result.pipe_data;
@@ -202,6 +223,9 @@ fn exec_simple(
     ctx: &Ctx,
     final_output: bool,
 ) -> Result<SimpleResult, ExecError> {
+    if crate::parse::is_trusted(cmd) {
+        return trusted::exec(cmd, ctx, final_output);
+    }
     let quota = Arc::new(DiskQuota::new(ctx.limits.max_command_write_bytes));
 
     let mut out_file: Option<FileSink> = None;
@@ -290,6 +314,7 @@ fn exec_simple(
             stdout: out_string,
             stderr: err_string,
             truncated,
+            exit: false,
         },
         pipe_data,
     })
@@ -802,7 +827,7 @@ mod tests {
                 max_read_bytes,
                 ..Limits::default()
             },
-            trusted_help: None,
+            trusted: None,
         }
     }
 
@@ -1008,7 +1033,7 @@ mod bound_tests {
             resolver: Resolver::new(dir.path()).unwrap(),
             sensibles: Default::default(),
             limits,
-            trusted_help: None,
+            trusted: None,
         }
     }
 
@@ -1123,7 +1148,7 @@ mod helper_tests {
             resolver,
             sensibles,
             limits,
-            trusted_help: None,
+            trusted: None,
         }
     }
 

@@ -972,7 +972,7 @@ mod tests {
             resolver,
             sensibles: Default::default(),
             limits: Limits::default(),
-            trusted_help: None,
+            trusted: None,
         };
         let node = parse_input(cmd, &HashMap::new()).unwrap();
         execute(&node, &ctx)
@@ -990,7 +990,7 @@ mod tests {
                 max_read_bytes: max_read,
                 ..Limits::default()
             },
-            trusted_help: None,
+            trusted: None,
         }
     }
 
@@ -1478,7 +1478,7 @@ mod tests {
                 max_grep_matches: 10,
                 ..Limits::default()
             },
-            trusted_help: None,
+            trusted: None,
         };
         for cmd in ["grep hit a.txt", "grep -o hit a.txt", "grep -v zzz a.txt"] {
             let node = parse_input(cmd, &HashMap::new()).unwrap();
@@ -1740,7 +1740,7 @@ mod tests {
                 max_grep_patterns: 10,
                 ..Limits::default()
             },
-            trusted_help: None,
+            trusted: None,
         };
         let node = parse_input("grep -f pats.txt a.txt", &HashMap::new()).unwrap();
         assert!(matches!(
@@ -1799,7 +1799,7 @@ mod tests {
                 resolver: Resolver::new(dir.path()).unwrap(),
                 sensibles: Default::default(),
                 limits: Limits::default(),
-                trusted_help: None,
+                trusted: None,
             };
             match execute(&node, &ctx) {
                 Ok(out) => {
@@ -1833,7 +1833,7 @@ mod tests {
                 resolver: Resolver::new(dir.path()).unwrap(),
                 sensibles: Default::default(),
                 limits: Limits::default(),
-                trusted_help: None,
+                trusted: None,
             };
             match execute(&node, &ctx) {
                 Ok(out) => {

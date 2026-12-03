@@ -67,7 +67,7 @@ mod tests {
             resolver,
             sensibles: Default::default(),
             limits: Limits::default(),
-            trusted_help: None,
+            trusted: None,
         };
         let node = parse_input(cmd, &HashMap::new()).unwrap();
         execute(&node, &ctx)
@@ -124,7 +124,7 @@ mod tests {
             resolver,
             sensibles,
             limits: Limits::default(),
-            trusted_help: None,
+            trusted: None,
         };
         let node = parse_input("sub A B .env", &HashMap::new()).unwrap();
         assert!(matches!(
@@ -149,7 +149,7 @@ mod tests {
                 max_read_bytes: 1024,
                 ..Limits::default()
             },
-            trusted_help: None,
+            trusted: None,
         };
         let node = parse_input("sub a b big.txt", &HashMap::new()).unwrap();
         assert!(matches!(

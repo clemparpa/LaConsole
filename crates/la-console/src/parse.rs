@@ -437,7 +437,14 @@ impl TokenParser<'_> {
             if cmds.len() > 1 && idx != 0 && is_trusted(cmd) {
                 return Err(ParseError::TrustedInPipe);
             }
-            if idx + 1 < cmds.len() && !cmd.redirects.is_empty() {
+            // Seule exception (D3.3) : `trusted … 2>&1 | …` envoie ses deux
+            // flux dans le pipe.
+            let head_merge = is_trusted(cmd)
+                && cmd
+                    .redirects
+                    .iter()
+                    .all(|r| matches!(r, Redirect::ErrToOut));
+            if idx + 1 < cmds.len() && !cmd.redirects.is_empty() && !head_merge {
                 return Err(ParseError::RedirectInPipe);
             }
             let stream_pos = cmds.len() > 1 && idx > 0;
@@ -1016,6 +1023,18 @@ mod tests {
         ));
         let node = parse("ls | cat > out.txt").unwrap();
         assert!(matches!(node, Node::Pipe(_)));
+        assert!(matches!(
+            parse("ls 2>&1 | cat"),
+            Err(ParseError::RedirectInPipe)
+        ));
+        let node = parse("trusted test 2>&1 | cat").unwrap();
+        assert!(matches!(node, Node::Pipe(_)));
+        for bad in ["trusted test > out | cat", "trusted test 2>&1 < a | cat"] {
+            assert!(
+                matches!(parse(bad), Err(ParseError::RedirectInPipe)),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

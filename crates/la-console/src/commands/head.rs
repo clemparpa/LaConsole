@@ -49,7 +49,7 @@ mod tests {
             resolver,
             sensibles: Default::default(),
             limits,
-            trusted_help: None,
+            trusted: None,
         };
         let node = parse_input(cmd, &HashMap::new()).unwrap();
         execute(&node, &ctx)
@@ -159,7 +159,7 @@ mod tests {
             resolver,
             sensibles: crate::config::Sensibles::new(&["*.env"]).unwrap(),
             limits: Limits::default(),
-            trusted_help: None,
+            trusted: None,
         };
         let node = parse_input("head .env", &HashMap::new()).unwrap();
         assert!(matches!(

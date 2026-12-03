@@ -42,7 +42,7 @@ mod tests {
                 max_write_bytes,
                 ..Limits::default()
             },
-            trusted_help: None,
+            trusted: None,
         }
     }
 

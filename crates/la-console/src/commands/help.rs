@@ -16,13 +16,11 @@ pub(crate) fn run(
             stdout: render_all(ctx).into_bytes(),
             stderr: Vec::new(),
         }),
-        Some(arg) if arg.text == "trusted" && !arg.glob && ctx.trusted_help.is_some() => {
-            Ok(RawOutput {
-                code: 0,
-                stdout: ctx.trusted_help.as_deref().unwrap_or_default().into(),
-                stderr: Vec::new(),
-            })
-        }
+        Some(arg) if arg.text == "trusted" && !arg.glob && ctx.trusted.is_some() => Ok(RawOutput {
+            code: 0,
+            stdout: trusted_section(ctx).into_bytes(),
+            stderr: Vec::new(),
+        }),
         Some(arg) => {
             if arg.glob {
                 return Err(ExecError::Fail("help: glob is not allowed".to_string()));
@@ -54,10 +52,17 @@ pub(crate) fn render_all(ctx: &Ctx) -> String {
             out.push_str(&format!("    {syntax}\n"));
         }
     }
-    if let Some(trusted) = &ctx.trusted_help {
-        out.push_str(trusted);
-    }
+    out.push_str(&trusted_section(ctx));
     out
+}
+
+/// Section `trusted` (D3.1) : les commandes du manifeste, ou la raison de
+/// leur absence ; vide sans session.
+fn trusted_section(ctx: &Ctx) -> String {
+    ctx.trusted
+        .as_ref()
+        .map(|session| session.help())
+        .unwrap_or_default()
 }
 
 fn render_one(spec: &CommandSpec) -> String {
@@ -76,21 +81,36 @@ mod tests {
     use crate::resolve::Resolver;
     use std::collections::HashMap;
 
-    fn ctx_with(dir: &tempfile::TempDir, trusted_help: Option<&str>) -> Ctx {
+    /// Session réelle sur un repo sans manifeste : `trusted` indisponible,
+    /// avec sa raison.
+    fn session(dir: &tempfile::TempDir) -> Arc<crate::container::session::Session> {
+        let config = crate::config::Config::parse(crate::config::DEFAULT_CONFIG).unwrap();
+        Arc::new(crate::container::session::Session::load(
+            dir.path(),
+            &config,
+            crate::container::engine::Engine::new("/nonexistent/docker"),
+            Ok(crate::container::approval::Store::at(
+                dir.path().join("cfg"),
+            )),
+            1024,
+        ))
+    }
+
+    fn ctx_with(dir: &tempfile::TempDir, with_session: bool) -> Ctx {
         Ctx {
             resolver: Resolver::new(dir.path()).unwrap(),
             sensibles: Default::default(),
             limits: Limits::default(),
-            trusted_help: trusted_help.map(Arc::from),
+            trusted: with_session.then(|| session(dir)),
         }
     }
 
     fn run_with(
         dir: &tempfile::TempDir,
         cmd: &str,
-        trusted_help: Option<&str>,
+        with_session: bool,
     ) -> Result<RawOutput, ExecError> {
-        let ctx = ctx_with(dir, trusted_help);
+        let ctx = ctx_with(dir, with_session);
         let node = parse_input(cmd, &HashMap::new()).unwrap();
         let crate::parse::Node::Simple(simple) = node else {
             panic!("expected simple command");
@@ -99,7 +119,7 @@ mod tests {
     }
 
     fn run_cmd(dir: &tempfile::TempDir, cmd: &str) -> Result<RawOutput, ExecError> {
-        run_with(dir, cmd, None)
+        run_with(dir, cmd, false)
     }
 
     #[test]
@@ -175,14 +195,18 @@ mod tests {
     }
 
     #[test]
-    fn help_shows_the_trusted_section_when_given() {
+    fn help_shows_the_trusted_section_with_a_session() {
         let dir = tempfile::tempdir().unwrap();
-        let section = "trusted - x\n  trusted test\n    t\n";
-        let all = run_with(&dir, "help", Some(section)).unwrap();
+        let section = session(&dir).help();
+        assert!(
+            section.starts_with("trusted - ") && section.contains("aucun trusted.toml"),
+            "{section}"
+        );
+        let all = run_with(&dir, "help", true).unwrap();
         let text = String::from_utf8(all.stdout).unwrap();
         assert!(text.starts_with("available commands:\n"));
-        assert!(text.ends_with(section), "{text}");
-        let one = run_with(&dir, "help trusted", Some(section)).unwrap();
+        assert!(text.ends_with(&section), "{text}");
+        let one = run_with(&dir, "help trusted", true).unwrap();
         assert_eq!(one.stdout, section.as_bytes());
         assert!(run_cmd(&dir, "help trusted").is_err());
         assert!(!String::from_utf8(run_cmd(&dir, "help").unwrap().stdout)

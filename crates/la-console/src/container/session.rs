@@ -141,7 +141,15 @@ impl Session {
 
     /// `trusted <name> [--arg valeur…]` : lance la commande du manifeste,
     /// sans réseau, avec les arguments de l'agent contrôlés (D3.2).
-    pub fn run(&self, name: &str, words: &[String]) -> Result<Outcome, ExecError> {
+    ///
+    /// `max_output` : octets gardés de chaque flux (début et fin), selon que
+    /// la sortie va dans la réponse ou dans un pipe (D3.3).
+    pub fn run(
+        &self,
+        name: &str,
+        words: &[String],
+        max_output: usize,
+    ) -> Result<Outcome, ExecError> {
         let (manifest, image) = self.ready()?;
         let Some(cmd) = manifest.command(name) else {
             let known: Vec<&str> = manifest.commands.keys().map(String::as_str).collect();
@@ -165,6 +173,7 @@ impl Session {
             &cmd.env,
             Network::None,
             Duration::from_secs(cmd.timeout_secs),
+            max_output,
             &format!("trusted {name}"),
         )
     }
@@ -264,6 +273,7 @@ impl Session {
             &Default::default(),
             Network::Default,
             INSTALL_TIMEOUT,
+            self.max_output,
             "install",
         )?;
         if outcome.code == 0 {
@@ -283,6 +293,7 @@ impl Session {
         env: &std::collections::BTreeMap<String, String>,
         network: Network,
         timeout: Duration,
+        max_output: usize,
         what: &str,
     ) -> Result<Outcome, ExecError> {
         let (manifest, _) = self.ready()?;
@@ -340,7 +351,7 @@ impl Session {
         let engine = self.engine.clone();
         let done = self
             .engine
-            .run(&run_args(&spec), timeout, self.max_output, None, || {
+            .run(&run_args(&spec), timeout, max_output, None, || {
                 let _ = engine.call(&["rm", "--force", &name]);
             })
             .map_err(denied)?;
@@ -642,7 +653,7 @@ mod tests {
         }
 
         fn denial(&self) -> String {
-            match self.session(missing_engine()).run("test", &[]) {
+            match self.session(missing_engine()).run("test", &[], 1024) {
                 Err(ExecError::Denied(message)) => message,
                 other => panic!("refus attendu : {other:?}"),
             }
@@ -736,7 +747,7 @@ mod tests {
         let f = Fixture::new();
         f.approve();
         let session = f.session(missing_engine());
-        let Err(ExecError::Denied(msg)) = session.run("build", &[]) else {
+        let Err(ExecError::Denied(msg)) = session.run("build", &[], 1024) else {
             panic!()
         };
         assert!(msg.contains("« build »") && msg.contains("test"), "{msg}");
@@ -748,7 +759,7 @@ mod tests {
             Ok(f.store()),
             1024,
         );
-        let Err(ExecError::Denied(msg)) = session.run("test", &[]) else {
+        let Err(ExecError::Denied(msg)) = session.run("test", &[], 1024) else {
             panic!()
         };
         assert!(msg.contains("[container_limits]"), "{msg}");
@@ -839,14 +850,16 @@ mod tests {
         f.approve();
         let session = f.session(missing_engine());
         let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let Err(ExecError::Denied(msg)) = session.run("test", &words(&["--level", "c"])) else {
+        let Err(ExecError::Denied(msg)) = session.run("test", &words(&["--level", "c"]), 1024)
+        else {
             panic!()
         };
         assert!(
             msg.contains("« c »") && msg.contains("syntaxe : trusted test --level <a|b>"),
             "{msg}"
         );
-        let Err(ExecError::Denied(msg)) = session.run("test", &words(&["--level", "a"])) else {
+        let Err(ExecError::Denied(msg)) = session.run("test", &words(&["--level", "a"]), 1024)
+        else {
             panic!()
         };
         assert!(msg.contains("moteur de conteneur introuvable"), "{msg}");
@@ -907,7 +920,7 @@ mod tests {
             Err(ApprovalError::NoConfigDir),
             1024,
         );
-        let Err(ExecError::Denied(msg)) = session.run("test", &[]) else {
+        let Err(ExecError::Denied(msg)) = session.run("test", &[], 1024) else {
             panic!()
         };
         assert!(msg.contains("LA_CONSOLE_CONFIG_DIR"), "{msg}");

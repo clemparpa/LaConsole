@@ -167,27 +167,40 @@ fn help_lists_the_manifest_commands() {
     console.close();
 }
 
+/// Formes de D3.3 : acceptées, elles vont jusqu'au moteur (absent ici) ;
+/// les autres sont refusées avant.
 #[test]
-fn trusted_must_stand_alone_without_arguments() {
+fn trusted_line_shapes() {
     let repo = Repo::new(SIMPLE_MANIFEST);
     repo.record_approval();
     let mut console = repo.console(Some(NO_ENGINE), &[]);
     for cmd in [
+        "trusted test",
         "trusted test | cat",
-        "cat a | trusted test",
+        "trusted test 2>&1",
+        "trusted test 2>&1 | grep x",
         "trusted test; ls",
         "ls && trusted test",
-        "trusted test > out.txt",
-        "trusted test 2>&1",
+        "trusted test && trusted test",
     ] {
-        let resp = console.exec(cmd);
-        assert_eq!(resp["kind"], "denied", "{cmd}: {resp}");
+        assert_denied(&console.exec(cmd), "moteur de conteneur introuvable");
     }
-    assert_denied(&console.exec("trusted test --verbose"), "aucun argument");
-    assert_denied(&console.exec("trusted build"), "« build »");
-    assert_denied(&console.exec("trusted"), "manquant");
+    for (cmd, why) in [
+        ("cat a | trusted test", "first command of a pipe"),
+        ("trusted test > out.txt", "redirection vers un fichier"),
+        ("trusted test 2> err.txt", "redirection vers un fichier"),
+        ("trusted test < status.txt", "2>&1"),
+        ("trusted test --verbose", "aucun argument"),
+        ("trusted build", "« build »"),
+        ("trusted", "manquant"),
+    ] {
+        assert_eq!(console.exec(cmd)["kind"], "denied", "{cmd}");
+        let resp = console.exec(cmd);
+        assert!(stderr(&resp).contains(why), "{cmd}: {resp}");
+    }
     console.close();
     assert!(!repo.root.join("out.txt").exists());
+    assert!(!repo.root.join("err.txt").exists());
 }
 
 #[test]
@@ -290,6 +303,77 @@ fn container_test_succeeds_then_fails() {
     assert_eq!(resp["code"], 3);
     assert_eq!(resp["kind"], "exit");
     assert_eq!(stdout(&resp), "3");
+    console.close();
+}
+
+/// D3.3 : `trusted` en tête de pipe, `2>&1`, `&&` et `;`. Un échec en tête
+/// laisse le pipe continuer ; le code et `kind = "exit"` sont les siens.
+#[test]
+fn trusted_in_pipes_and_sequences() {
+    if !docker_tests_enabled() {
+        return;
+    }
+    let manifest = r#"version = 2
+
+[commands.lines]
+description = "Trois lignes, une erreur, un code"
+program = "sh"
+args = ["-c", "printf 'alpha\\nbeta\\ngamma\\n'; echo oups >&2; exit $(cat status.txt)"]
+timeout_secs = 60
+
+[commands.big]
+description = "Sortie de 6 Mio avec une ligne au milieu"
+program = "sh"
+args = ["-c", "yes aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | head -c 3000000; echo; echo AIGUILLE; yes bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb | head -c 3000000"]
+timeout_secs = 60
+
+[container]
+image = "alpine:3.20"
+"#;
+    let (repo, _cleanup) = approved_repo(manifest);
+    repo.write("status.txt", "0");
+    let mut console = repo.console(None, &[]);
+
+    let resp = console.exec("trusted lines | grep beta");
+    assert_eq!(
+        (resp["ok"].as_bool(), stdout(&resp)),
+        (Some(true), "(stdin):2:beta\n"),
+        "{resp}"
+    );
+    assert_eq!(stderr(&resp), "oups\n", "stderr de trusted gardé : {resp}");
+
+    let resp = console.exec("trusted lines 2>&1 | wc -l");
+    assert_eq!(stdout(&resp), "4\n", "{resp}");
+    assert_eq!(stderr(&resp), "");
+
+    let resp = console.exec("trusted lines && trusted lines 2>&1");
+    assert_eq!(stdout(&resp), "alpha\nbeta\ngamma\noups\n", "{resp}");
+
+    // La sortie entière (6 Mio) entre dans le pipe : grep voit le milieu,
+    // bien au-delà de la borne de la réponse (1 Mio).
+    let resp = console.exec("trusted big | grep AIGUILLE");
+    assert!(stdout(&resp).ends_with(":AIGUILLE\n"), "{resp}");
+    assert_eq!(stdout(&resp).lines().count(), 1, "{resp}");
+
+    repo.write("status.txt", "4");
+    let resp = console.exec("trusted lines | grep gamma");
+    assert_eq!(resp["ok"], false, "{resp}");
+    assert_eq!(
+        (resp["code"].as_u64(), resp["kind"].as_str()),
+        (Some(4), Some("exit"))
+    );
+    assert_eq!(
+        stdout(&resp),
+        "(stdin):3:gamma\n",
+        "le pipe continue : {resp}"
+    );
+
+    let resp = console.exec("trusted lines; echo jamais");
+    assert_eq!(
+        (resp["code"].as_u64(), resp["kind"].as_str()),
+        (Some(4), Some("exit"))
+    );
+    assert_eq!(stdout(&resp), "alpha\nbeta\ngamma\n", "{resp}");
     console.close();
 }
 
@@ -561,6 +645,8 @@ fn changed_lockfile_requires_install_by_the_human() {
 
 /// Console tuée net pendant une commande (D3.7) : le `timeout` copié dans
 /// l'image arrête le conteneur seul, délai + 30 s plus tard.
+/// Délai de 10 s : assez pour voir le conteneur démarrer avant que la
+/// console ne l'arrête elle-même, même sur un moteur chargé.
 #[test]
 fn container_stops_by_itself_when_the_console_is_killed() {
     if !docker_tests_enabled() {
@@ -568,7 +654,7 @@ fn container_stops_by_itself_when_the_console_is_killed() {
     }
     let manifest = SIMPLE_MANIFEST.replace(
         "args = [\"-c\", \"cat status.txt; exit $(cat status.txt)\"]\ntimeout_secs = 60",
-        "args = [\"-c\", \"sleep 600\"]\ntimeout_secs = 2",
+        "args = [\"-c\", \"sleep 600\"]\ntimeout_secs = 10",
     );
     assert_ne!(manifest, SIMPLE_MANIFEST);
     let (repo, _cleanup) = approved_repo(&manifest);
@@ -587,7 +673,7 @@ fn container_stops_by_itself_when_the_console_is_killed() {
     let killed = Instant::now();
     std::thread::sleep(Duration::from_secs(5));
     assert!(!running().trim().is_empty(), "arrêté trop tôt");
-    let deadline = killed + Duration::from_secs(32 + 20);
+    let deadline = killed + Duration::from_secs(40 + 20);
     while !running().trim().is_empty() {
         assert!(
             Instant::now() < deadline,
