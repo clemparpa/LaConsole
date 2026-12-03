@@ -365,33 +365,38 @@ objection :
 | `a7d93fb` | Nightly : fuzz et mutation |
 | `618f9df` | Portabilité Linux et Windows |
 
-### Interprétations à valider
+### Interprétations tranchées (2026-12-03)
 
-Points où l'implémentation a dû préciser une décision. À confirmer ou
-corriger :
+Points où l'implémentation a dû préciser une décision, tranchés par
+l'utilisateur :
 
-1. **D1.5** : les commandes retirées sont refusées par une **liste
+1. **D1.5** — validé : les commandes retirées sont refusées par une **liste
    d'autorisation** contrôlée à l'entrée de la console, sur toute la ligne
    avant exécution. Elles restent dans la table interne, pour que leur code
-   et ses tests unitaires continuent de tourner. Effet identique pour
-   l'agent.
-2. **D1.4** : `ls .env` affiche le nom (« `ls` affiche toujours le nom »),
-   sans ouvrir le fichier. Entrer dans un dossier sensible (`ls .aws`) reste
-   refusé.
-3. **D1.4** : les globs sont traités comme un parcours : un fichier sensible
+   et ses tests unitaires continuent de tourner.
+2. **D1.4** — comportement actuel conservé : `ls .env` affiche le nom du
+   fichier sans l'ouvrir ; le contenu d'un dossier sensible n'est pas listé
+   (`ls .aws` refusé), car les noms qu'il contient sont déjà une
+   information.
+3. **D1.4** — validé : les globs sont un parcours ; un fichier sensible
    trouvé par un glob est ignoré et compté.
-4. **D1.7** : un fichier trouvé par un glob et plus gros que 10 Mio donne
-   l'erreur `limit`, comme un fichier nommé ; seul le parcours récursif
-   l'ignore.
-5. **D1.1** : `.kube/config` et `.docker/config.json` sont écrits
+4. **D1.7** — corrigé : dans `grep`, un glob est un parcours. Un fichier
+   trouvé par un glob et plus gros que 10 Mio est ignoré avec la mention
+   « N fichiers trop gros ignorés » ; seul un fichier nommé explicitement
+   donne `limit`.
+5. **D1.1** — validé : `.kube/config` et `.docker/config.json` sont écrits
    `**/.kube/config` et `**/.docker/config.json` pour valoir à toute
    profondeur (au format `.gitignore`, un motif avec `/` est ancré à la
    racine).
-6. **D1.9** : le masquage porte sur la réponse finale, pas sur les flux entre
-   commandes d'un pipe. Une clé privée est masquée de l'en-tête jusqu'à la
-   fin du bloc, ou jusqu'à la fin du texte si la fin du bloc manque.
-7. Un glob qui ne trouve rien ne fait plus lire l'entrée standard (`cat *.x`
-   sans correspondance n'affiche rien).
+6. **D1.9** — validé : le masquage porte sur la réponse finale, pas sur les
+   flux entre commandes d'un pipe. Une clé privée est masquée de l'en-tête
+   jusqu'à la fin du bloc, ou jusqu'à la fin du texte si la fin du bloc
+   manque.
+7. Validé et précisé : un glob qui ne trouve rien ne fait pas lire l'entrée
+   standard ; il donne « `<commande>: <motif>: aucun fichier ne correspond` »
+   et le code 1, après traitement des autres arguments. Un glob dont les
+   seules correspondances sont sensibles donne la mention des fichiers
+   sensibles ignorés, pas ce message.
 
 ### Reste avant la clôture
 

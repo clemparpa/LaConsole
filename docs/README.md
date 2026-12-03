@@ -94,9 +94,11 @@ récursif, glob), il est ignoré et compté : « N fichiers sensibles ignorés �
 `ls` affiche toujours son nom, sans l'ouvrir ; entrer dans un dossier sensible
 est refusé. `--all` ne rend jamais un fichier sensible lisible.
 
-`grep` a sa propre limite de 10 Mio par fichier : en parcours, un fichier plus
-gros est ignoré avec une mention ; nommé explicitement, il donne `limit`. Les
-globs qui sortent du `root` sont refusés avant toute expansion.
+`grep` a sa propre limite de 10 Mio par fichier : en parcours (récursif ou
+glob), un fichier plus gros est ignoré avec une mention ; nommé explicitement,
+il donne `limit`. Les globs qui sortent du `root` sont refusés avant toute
+expansion. Un glob qui ne trouve rien donne « aucun fichier ne correspond » et
+le code 1, après traitement des autres arguments.
 
 ## Documents de référence
 
