@@ -2,4 +2,5 @@
 //! `docs/phases/decisions/phase-2.md`). Le code v1 (`crate::trusted`) reste
 //! dans le dépôt, inaccessible (D2.13).
 
+pub mod capture;
 pub mod manifest;
