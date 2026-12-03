@@ -643,6 +643,94 @@ fn changed_lockfile_requires_install_by_the_human() {
     console.close();
 }
 
+/// Copie récursive d'un dossier d'exemple (sans `node_modules`).
+fn copy_dir(src: &Path, dst: &Path) {
+    std::fs::create_dir_all(dst).unwrap();
+    for entry in std::fs::read_dir(src).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name() == "node_modules" {
+            continue;
+        }
+        let to = dst.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &to);
+        } else {
+            std::fs::copy(entry.path(), to).unwrap();
+        }
+    }
+}
+
+/// Démo de sortie de la phase 3 (D3.9) : `examples/pnpm-demo`, un projet
+/// Node géré par pnpm, de l'approbation aux tests.
+#[test]
+fn pnpm_demo_end_to_end() {
+    if !docker_tests_enabled() {
+        return;
+    }
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/pnpm-demo");
+    let manifest = std::fs::read_to_string(example.join("trusted.toml")).unwrap();
+    let repo = Repo::new(&manifest);
+    copy_dir(&example, &repo.root);
+    let _cleanup = EngineCleanup(repo_key(&repo.root));
+    let out = repo.cli(&["approve", "--yes"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let mut console = repo.console(None, &[]);
+    assert_denied(&console.exec("trusted test"), "jamais installées");
+    console.close();
+    let out = repo.cli(&["install"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let mut console = repo.console(None, &[]);
+    let help = console.exec("help trusted");
+    assert!(
+        stdout(&help).contains("trusted test [--file <path>] [--tap]"),
+        "{help}"
+    );
+    let resp = console.exec("trusted test");
+    assert_eq!(resp["ok"], true, "{resp}");
+    assert!(stdout(&resp).contains("pass 3"), "{resp}");
+    let resp = console.exec("trusted test --file test/parse.test.js --tap");
+    assert_eq!(resp["ok"], true, "{resp}");
+    assert!(stdout(&resp).contains("TAP version"), "{resp}");
+    assert!(stdout(&resp).contains("pass 2"), "{resp}");
+    assert_denied(&console.exec("trusted test --file node_modules"), "volume");
+
+    repo.write(
+        "test/broken.test.js",
+        "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\n\
+         test(\"cassé exprès\", () => assert.equal(1, 2));\n",
+    );
+    let resp = console.exec("trusted test 2>&1 | grep cassé");
+    assert_eq!(
+        (resp["code"].as_u64(), resp["kind"].as_str()),
+        (Some(1), Some("exit")),
+        "{resp}"
+    );
+    assert!(stdout(&resp).contains("cassé exprès"), "{resp}");
+
+    let lock = std::fs::read_to_string(repo.root.join("pnpm-lock.yaml")).unwrap();
+    repo.write("pnpm-lock.yaml", &format!("{lock}\n"));
+    assert_denied(
+        &console.exec("trusted test"),
+        "pnpm-lock.yaml modifié depuis la dernière installation",
+    );
+    console.close();
+    // `node_modules` est un volume : rien sur l'hôte.
+    let host = std::fs::read_dir(repo.root.join("node_modules"))
+        .unwrap()
+        .count();
+    assert_eq!(host, 0);
+}
+
 /// Console tuée net pendant une commande (D3.7) : le `timeout` copié dans
 /// l'image arrête le conteneur seul, délai + 30 s plus tard.
 /// Délai de 10 s : assez pour voir le conteneur démarrer avant que la
