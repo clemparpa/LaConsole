@@ -12,7 +12,6 @@ pub mod parse;
 pub mod platform;
 pub mod resolve;
 pub mod sink;
-pub mod trusted;
 
 #[cfg(test)]
 mod tests {

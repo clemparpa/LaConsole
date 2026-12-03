@@ -102,7 +102,6 @@ mod tests {
             resolver,
             sensibles: Default::default(),
             limits,
-            trusted: None,
         };
         let node = parse_input(cmd, &HashMap::new()).unwrap();
         execute(&node, &ctx)

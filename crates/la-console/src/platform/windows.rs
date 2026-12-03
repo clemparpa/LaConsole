@@ -1,6 +1,5 @@
 //! Windows-native implementations — phase 1 of spec/platform.md runs
-//! fail-closed here: no shell (`trusted` denied), no POSIX process groups
-//! (`taskkill /T` instead), no seatbelt/WSL2 backend yet.
+//! fail-closed here.
 //!
 //! Note on file identity: `std::os::windows::fs::MetadataExt::
 //! {volume_serial_number, file_index}` is nightly-only and `same-file` 1.x
@@ -11,9 +10,8 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
 
-use super::{hardlink_escape_ids, taskkill_args, FileId};
+use super::{hardlink_escape_ids, FileId};
 
 /// `dunce::canonicalize`: like `fs::canonicalize` but without the verbatim
 /// `\\?\` prefix, so path comparisons stay byte-comparable with user input.
@@ -56,7 +54,6 @@ pub fn hardlink_escape(root: &Path, target: &Path) -> bool {
     }
 }
 
-/// No shell on Windows native in phase 1: `trusted` is denied fail-closed.
 /// Lecture (D1.6) : refuse seulement une cible sur un autre volume que la
 /// racine ; un fichier à liens multiples reste lisible. Incertitude : refus.
 pub fn foreign_device(root: &Path, target: &Path) -> bool {
@@ -64,38 +61,6 @@ pub fn foreign_device(root: &Path, target: &Path) -> bool {
         (Some((root_id, _)), Some((target_id, _))) => hardlink_escape_ids(&root_id, &target_id),
         _ => true,
     }
-}
-
-pub fn shell() -> Option<&'static str> {
-    None
-}
-
-pub fn default_path_entries() -> Vec<PathBuf> {
-    vec![
-        PathBuf::from(r"C:\Windows\System32"),
-        PathBuf::from(r"C:\Windows"),
-    ]
-}
-
-/// No POSIX process groups on Windows: no-op (the tree kill uses
-/// `taskkill /T /F`).
-pub fn set_new_process_group(_cmd: &mut Command) {}
-
-/// Kills the child (always), then the whole tree best-effort via
-/// `taskkill /T /F /PID <pid>`.
-pub fn kill_process_tree(child: &mut Child) {
-    let _ = child.kill();
-    let _ = Command::new("taskkill")
-        .args(taskkill_args(child.id()))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-}
-
-/// No signals on Windows: the native exit code, truncated to `u16`.
-pub fn exit_code(status: &ExitStatus) -> u16 {
-    status.code().unwrap_or(1) as u16
 }
 
 #[doc(hidden)]
@@ -111,10 +76,5 @@ pub mod testutil {
         } else {
             std::os::windows::fs::symlink_file(original, link)
         }
-    }
-
-    /// No unix exec bit on Windows: no-op.
-    pub fn set_exec_mode(_path: &Path) -> std::io::Result<()> {
-        Ok(())
     }
 }

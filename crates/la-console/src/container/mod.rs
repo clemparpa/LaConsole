@@ -1,6 +1,6 @@
 //! `trusted` v2 : commandes du projet lancées dans un conteneur (phase 2,
-//! `docs/phases/decisions/phase-2.md`). Le code v1 (`crate::trusted`) reste
-//! dans le dépôt, inaccessible (D2.13).
+//! `docs/phases/decisions/phase-2.md`). Le code v1 a été retiré en phase 3
+//! (D3.8).
 
 pub mod admin;
 pub mod approval;

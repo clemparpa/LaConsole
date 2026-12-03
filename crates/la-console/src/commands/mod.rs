@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use crate::parse::{expand_globs, Arg, Node, Redirect, SimpleCommand};
 use crate::resolve::Resolver;
-use crate::sink::{sensitive_match, CallerSink, DiskQuota, FileSink, PipeSink, Sink, SinkError};
+use crate::sink::{CallerSink, DiskQuota, FileSink, PipeSink, Sink, SinkError};
 
 pub const DEFAULT_MAX_READ_BYTES: usize = 1024 * 1024;
 pub const DEFAULT_MAX_LS_ENTRIES: usize = 10_000;
@@ -88,7 +88,6 @@ pub struct Ctx {
     pub resolver: Resolver,
     pub sensibles: crate::config::Sensibles,
     pub limits: Limits,
-    pub trusted: Option<crate::trusted::TrustedRegistry>,
 }
 
 /// Structured classification of an execution error, serialized into the
@@ -449,12 +448,6 @@ pub static COMMANDS: &[CommandSpec] = &[
         run: tee::run,
     },
     CommandSpec {
-        name: "trusted",
-        syntaxes: &["trusted <name> [args...]"],
-        summary: "run a command declared in the trusted file",
-        run: crate::trusted::run,
-    },
-    CommandSpec {
         name: "help",
         syntaxes: &["help", "help <command>"],
         summary: "list available commands and their syntaxes",
@@ -464,9 +457,10 @@ pub static COMMANDS: &[CommandSpec] = &[
 
 /// Commandes offertes à l'agent en phase 1 : console en lecture seule
 /// (décision D1.5, `docs/phases/decisions/phase-1.md`). Liste d'autorisation :
-/// toute commande absente est refusée. `trusted`, `http`, `sub` et `tee`
-/// restent dans [`COMMANDS`] pour les phases suivantes, mais l'agent ne peut
-/// pas les atteindre, et aucune option ne les réactive.
+/// toute commande absente est refusée. `http`, `sub` et `tee` restent dans
+/// [`COMMANDS`] pour les phases suivantes, mais l'agent ne peut pas les
+/// atteindre, et aucune option ne les réactive. `trusted` est traitée par la
+/// console avant ces commandes (`container`).
 pub const AVAILABLE_COMMANDS: &[&str] = &[
     "cat", "cut", "echo", "grep", "head", "help", "json", "ls", "sed", "sort", "tail", "tr",
     "uniq", "wc",
@@ -539,7 +533,7 @@ fn run_with_timeout(
     ctx: &Ctx,
     quota: Arc<DiskQuota>,
 ) -> Result<RawOutput, ExecError> {
-    let timeout_secs = crate::trusted::command_timeout_secs(cmd, ctx);
+    let timeout_secs = ctx.limits.command_timeout_secs;
     let timeout = Duration::from_secs(timeout_secs);
     let (tx, rx) = std::sync::mpsc::channel();
     let owned = ctx.clone();
@@ -588,17 +582,6 @@ pub(crate) fn sink_to_exec(err: SinkError) -> ExecError {
         }
         SinkError::Io(io) => ExecError::Fail(format!("i/o error: {io}")),
     }
-}
-
-pub(crate) fn check_read_path(ctx: &Ctx, rel: &str) -> Result<std::path::PathBuf, ExecError> {
-    let target = ctx
-        .resolver
-        .resolve(rel)
-        .map_err(|err| ExecError::Denied(format!("{rel}: {err}")))?;
-    if let Some(sensitive) = sensitive_match(&ctx.sensibles, ctx.resolver.root(), &target) {
-        return Err(ExecError::Denied(format!("sensitive file: {sensitive}")));
-    }
-    Ok(target)
 }
 
 /// Chemins à lire, après expansion des globs.
@@ -816,7 +799,6 @@ mod tests {
                 max_read_bytes,
                 ..Limits::default()
             },
-            trusted: None,
         }
     }
 
@@ -1022,7 +1004,6 @@ mod bound_tests {
             resolver: Resolver::new(dir.path()).unwrap(),
             sensibles: Default::default(),
             limits,
-            trusted: None,
         }
     }
 
@@ -1137,7 +1118,6 @@ mod helper_tests {
             resolver,
             sensibles,
             limits,
-            trusted: None,
         }
     }
 

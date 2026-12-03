@@ -7,13 +7,13 @@ use crate::sink::DiskQuota;
 pub(crate) fn run(
     cmd: &SimpleCommand,
     _input: &[u8],
-    ctx: &Ctx,
+    _ctx: &Ctx,
     _quota: &Arc<DiskQuota>,
 ) -> Result<RawOutput, ExecError> {
     match cmd.argv.get(1) {
         None => Ok(RawOutput {
             code: 0,
-            stdout: render_all(ctx).into_bytes(),
+            stdout: render_all().into_bytes(),
             stderr: Vec::new(),
         }),
         Some(arg) => {
@@ -39,7 +39,7 @@ pub(crate) fn run(
     }
 }
 
-pub(crate) fn render_all(ctx: &Ctx) -> String {
+pub(crate) fn render_all() -> String {
     let mut out = String::from("available commands:\n");
     for spec in COMMANDS.iter().filter(|spec| is_available(spec.name)) {
         out.push_str(&format!("  {} - {}\n", spec.name, spec.summary));
@@ -47,62 +47,7 @@ pub(crate) fn render_all(ctx: &Ctx) -> String {
             out.push_str(&format!("    {syntax}\n"));
         }
     }
-    // Phase 1 : `trusted` est indisponible (D1.5) ; la section n'apparaît que
-    // si un registre est chargé, ce que la console ne fait plus.
-    if let Some(registry) = &ctx.trusted {
-        out.push_str("trusted commands: ");
-        let entries = registry.entries_sorted();
-        if entries.is_empty() {
-            out.push_str("none declared\n");
-        } else {
-            out.push_str("declared in the trusted file\n");
-            for entry in entries {
-                out.push_str(&format!(
-                    "  {} = {}{}\n",
-                    entry.name,
-                    entry.command,
-                    entry_options(entry)
-                ));
-                if let Some(desc) = &entry.description {
-                    out.push_str(&format!("    description: {desc}\n"));
-                }
-                for (flag, spec) in &entry.flags {
-                    match &spec.description {
-                        Some(d) => out.push_str(&format!("    flag {flag}: {d}\n")),
-                        None => out.push_str(&format!("    flag {flag}\n")),
-                    }
-                }
-            }
-        }
-    }
     out
-}
-
-fn entry_options(entry: &crate::trusted::TrustedEntry) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    if entry.no_path_check {
-        parts.push("no_path_check".to_string());
-    }
-    if let Some(t) = entry.timeout_secs {
-        parts.push(format!("timeout_secs={t}"));
-    }
-    if let Some(b) = entry.max_write_bytes {
-        parts.push(format!("max_write_bytes={b}"));
-    }
-    if let Some(b) = entry.mem_bytes {
-        parts.push(format!("mem_bytes={b}"));
-    }
-    if let Some(c) = entry.cpus {
-        parts.push(format!("cpus={c}"));
-    }
-    if let Some(n) = entry.network {
-        parts.push(format!("network={n}"));
-    }
-    if parts.is_empty() {
-        String::new()
-    } else {
-        format!(" [{}]", parts.join(", "))
-    }
 }
 
 fn render_one(spec: &CommandSpec) -> String {
@@ -121,17 +66,16 @@ mod tests {
     use crate::resolve::Resolver;
     use std::collections::HashMap;
 
-    fn ctx_with(dir: &tempfile::TempDir, trusted: Option<crate::trusted::TrustedRegistry>) -> Ctx {
+    fn ctx_with(dir: &tempfile::TempDir) -> Ctx {
         Ctx {
             resolver: Resolver::new(dir.path()).unwrap(),
             sensibles: Default::default(),
             limits: Limits::default(),
-            trusted,
         }
     }
 
     fn run_cmd(dir: &tempfile::TempDir, cmd: &str) -> Result<RawOutput, ExecError> {
-        let ctx = ctx_with(dir, None);
+        let ctx = ctx_with(dir);
         let node = parse_input(cmd, &HashMap::new()).unwrap();
         let crate::parse::Node::Simple(simple) = node else {
             panic!("expected simple command");
@@ -177,7 +121,6 @@ mod tests {
                 assert!(text.contains(syntax), "missing syntax {syntax}");
             }
         }
-        assert!(!text.contains("trusted commands"));
     }
 
     #[test]
@@ -210,47 +153,5 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let err = run_cmd(&dir, "help nope").unwrap_err();
         assert!(matches!(err, ExecError::Fail(m) if m.contains("unknown command")));
-    }
-
-    #[test]
-    fn help_lists_trusted_entries_when_configured() {
-        let dir = tempfile::tempdir().unwrap();
-        let trusted_dir = tempfile::tempdir().unwrap();
-        let trusted_file = trusted_dir.path().join("trusted.toml");
-        std::fs::write(
-            &trusted_file,
-            "[commands.build]\ncommand = \"cargo build --locked\"\n\n\
-             [commands.run-tests]\ncommand = \"cargo test\"\nno_path_check = true\n",
-        )
-        .unwrap();
-        let sha = crate::trusted::sha256_hex(std::fs::read(&trusted_file).unwrap().as_slice());
-        let registry =
-            crate::trusted::TrustedRegistry::load(&trusted_file, Some(sha), dir.path()).unwrap();
-        let ctx = ctx_with(&dir, Some(registry));
-        let text = render_all(&ctx);
-        assert!(text.contains("build = cargo build --locked"));
-        assert!(text.contains("run-tests = cargo test [no_path_check]"));
-    }
-
-    #[test]
-    fn help_lists_toml_entry_limits_description_and_flags() {
-        let dir = tempfile::tempdir().unwrap();
-        let trusted_dir = tempfile::tempdir().unwrap();
-        let trusted_file = trusted_dir.path().join("trusted.toml");
-        std::fs::write(
-            &trusted_file,
-            "[commands.build]\ncommand = \"cargo build\"\ndescription = \"Compile le projet\"\ntimeout_secs = 600\nnetwork = \"none\"\n\n\
-             [commands.build.flags]\n\"--release\" = { description = \"Build optimise\" }\n\"-j\" = {}\n",
-        )
-        .unwrap();
-        let sha = crate::trusted::sha256_hex(std::fs::read(&trusted_file).unwrap().as_slice());
-        let registry =
-            crate::trusted::TrustedRegistry::load(&trusted_file, Some(sha), dir.path()).unwrap();
-        let ctx = ctx_with(&dir, Some(registry));
-        let text = render_all(&ctx);
-        assert!(text.contains("build = cargo build [timeout_secs=600, network=none]"));
-        assert!(text.contains("description: Compile le projet"));
-        assert!(text.contains("flag --release: Build optimise"));
-        assert!(text.contains("flag -j\n"));
     }
 }

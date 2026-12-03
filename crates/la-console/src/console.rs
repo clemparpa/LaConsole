@@ -1,13 +1,12 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use crate::commands::{check_available, execute, Ctx, ErrorKind, ExecError, Limits};
 use crate::parse::Node;
 use crate::resolve::Resolver;
-use crate::trusted::TrustedRegistry;
 
 #[derive(Debug, Deserialize)]
 pub struct Request {
@@ -31,8 +30,6 @@ pub struct Response {
 pub struct Options {
     pub timeout_secs: u64,
     pub max_output_bytes: Option<usize>,
-    pub trusted_file: Option<PathBuf>,
-    pub trusted_sha256: Option<String>,
     /// Liste des fichiers sensibles, issue de `la-console.toml`.
     pub sensibles: crate::config::Sensibles,
     /// Formats de secrets masqués dans toutes les réponses (D1.9).
@@ -46,8 +43,6 @@ impl Default for Options {
         Self {
             timeout_secs: crate::commands::DEFAULT_COMMAND_TIMEOUT_SECS,
             max_output_bytes: None,
-            trusted_file: None,
-            trusted_sha256: None,
             sensibles: crate::config::Sensibles::none(),
             secret_formats: crate::mask::SecretFormats::none(),
             container: None,
@@ -64,16 +59,6 @@ pub fn run<R: BufRead, W: Write>(
     let resolver = Resolver::new(root)
         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err.to_string()))?;
     let sensibles = opts.sensibles.clone();
-    // The trusted registry is loaded once at startup; the sha256 checksum is
-    // re-verified before every trusted execution.
-    let trusted = match &opts.trusted_file {
-        Some(path) => Some(
-            TrustedRegistry::load(path, opts.trusted_sha256.clone(), resolver.root()).map_err(
-                |err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err.to_string()),
-            )?,
-        ),
-        None => None,
-    };
     let limits = Limits {
         command_timeout_secs: opts.timeout_secs,
         max_output_bytes: opts
@@ -85,15 +70,11 @@ pub fn run<R: BufRead, W: Write>(
         resolver,
         sensibles,
         limits,
-        trusted,
     };
     let mut line = Vec::new();
     loop {
         line.clear();
         if input.read_until(b'\n', &mut line)? == 0 {
-            if let Some(trusted) = &ctx.trusted {
-                trusted.cleanup_home();
-            }
             return Ok(());
         }
         // Une requête non UTF-8 reçoit une réponse d'erreur ; elle n'arrête

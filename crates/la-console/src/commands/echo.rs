@@ -42,7 +42,6 @@ mod tests {
                 max_write_bytes,
                 ..Limits::default()
             },
-            trusted: None,
         }
     }
 
@@ -189,14 +188,5 @@ mod tests {
         let out = run_cmd(&dir, "echo a && echo b").unwrap();
         assert_eq!(out.code, 0);
         assert_eq!(out.stdout, "b\n");
-    }
-
-    #[test]
-    fn trusted_is_denied_without_registry() {
-        let dir = tempfile::tempdir().unwrap();
-        let err = run_cmd(&dir, "trusted build").unwrap_err();
-        assert!(
-            matches!(err, ExecError::Denied(m) if m.contains("not configured") && m.contains("trusted"))
-        );
     }
 }

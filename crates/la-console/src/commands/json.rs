@@ -244,7 +244,6 @@ mod tests {
             resolver: Resolver::new(dir.path()).unwrap(),
             sensibles: Default::default(),
             limits,
-            trusted: None,
         }
     }
 
@@ -432,7 +431,6 @@ mod tests {
             resolver,
             sensibles: crate::config::Sensibles::new(&["*.env"]).unwrap(),
             limits: Limits::default(),
-            trusted: None,
         };
         let node = parse_input("json a .env", &HashMap::new()).unwrap();
         assert!(matches!(execute(&node, &ctx), Err(ExecError::Denied(_))));

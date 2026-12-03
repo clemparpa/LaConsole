@@ -6,9 +6,8 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
 
-use super::{hardlink_escape_ids, shell_group_kill_script, FileId};
+use super::{hardlink_escape_ids, FileId};
 
 pub fn canonicalize(path: &Path) -> io::Result<PathBuf> {
     fs::canonicalize(path)
@@ -58,59 +57,11 @@ pub fn foreign_device(root: &Path, target: &Path) -> bool {
     }
 }
 
-pub fn shell() -> Option<&'static str> {
-    Some("/bin/sh")
-}
-
-pub fn default_path_entries() -> Vec<PathBuf> {
-    vec![
-        PathBuf::from("/usr/local/bin"),
-        PathBuf::from("/usr/bin"),
-        PathBuf::from("/bin"),
-    ]
-}
-
-pub fn set_new_process_group(cmd: &mut Command) {
-    use std::os::unix::process::CommandExt;
-    cmd.process_group(0);
-}
-
-/// Kills the child (always) and then its whole process group (best-effort
-/// via the shell, since the child was spawned with `process_group(0)` so
-/// pgid == child pid).
-pub fn kill_process_tree(child: &mut Child) {
-    let _ = child.kill();
-    let Some(sh) = shell() else {
-        return;
-    };
-    let _ = Command::new(sh)
-        .arg("-c")
-        .arg(shell_group_kill_script(child.id()))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-}
-
-pub fn exit_code(status: &ExitStatus) -> u16 {
-    use std::os::unix::process::ExitStatusExt;
-    status
-        .signal()
-        .map(|s| 128 + s)
-        .or_else(|| status.code())
-        .unwrap_or(1) as u16
-}
-
 #[doc(hidden)]
 pub mod testutil {
     use std::path::Path;
 
     pub fn symlink(original: &Path, link: &Path) -> std::io::Result<()> {
         std::os::unix::fs::symlink(original, link)
-    }
-
-    pub fn set_exec_mode(path: &Path) -> std::io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
     }
 }

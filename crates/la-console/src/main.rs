@@ -152,9 +152,6 @@ fn main() {
     let opts = la_console::console::Options {
         timeout_secs: cli.timeout_secs,
         max_output_bytes: cli.max_output_bytes,
-        // Manifeste v1 : inaccessible (D2.13).
-        trusted_file: None,
-        trusted_sha256: None,
         sensibles: config.sensibles,
         // D1.9 : masquage par format ; la console ne détient aucun secret.
         secret_formats: config.secret_formats,
