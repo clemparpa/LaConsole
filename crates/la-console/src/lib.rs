@@ -13,6 +13,7 @@ pub mod platform;
 pub mod protected;
 pub mod resolve;
 pub mod sink;
+pub mod write;
 
 #[cfg(test)]
 mod tests {

@@ -1,0 +1,500 @@
+//! Point d'accès unique aux fichiers en écriture (phase 4).
+//!
+//! Toute écriture de la console dans le repo passe par ce module, comme
+//! toute lecture passe par [`crate::access`]. Règles appliquées à chaque
+//! écriture, sur toutes les plateformes :
+//!
+//! - confinement : le chemin est résolu sous la racine ; le dossier parent
+//!   est ouvert à travers la racine ouverte avec `cap-std`, puis on vérifie
+//!   que le dossier ouvert est bien celui qui a été contrôlé. Les
+//!   opérations suivantes sont relatives à ce dossier ouvert : un chemin
+//!   modifié entre-temps ne les détourne pas ;
+//! - zones protégées (D4.4) : refus avant toute écriture ;
+//! - écriture atomique (critère de la phase 4) : le contenu est écrit dans
+//!   un fichier temporaire du même dossier, puis renommé sur la cible. Un
+//!   échec laisse la cible intacte ;
+//! - quota (D4.6) : les octets écrits par une requête sont comptés et
+//!   bornés ;
+//! - un fichier à liens multiples est refusé, comme un fichier spécial ;
+//!   un nom finissant par `.` ou une espace est refusé (Windows les retire
+//!   en silence, ce qui contournerait le contrôle du nom).
+
+use std::ffi::OsString;
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::platform;
+use crate::protected::Protected;
+use crate::resolve::Resolver;
+use crate::sink::DiskQuota;
+
+#[derive(Debug, thiserror::Error)]
+pub enum WriteError {
+    /// Refus de sécurité (chemin, zone protégée, fichier spécial...).
+    #[error("{0}")]
+    Denied(String),
+    /// Quota d'écriture de la requête dépassé.
+    #[error("{0}")]
+    Limit(String),
+    /// Échec ordinaire (dossier absent, cible qui est un dossier...).
+    #[error("{0}")]
+    Fail(String),
+}
+
+/// Ce qui existe à l'emplacement d'une cible.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Existing {
+    Nothing,
+    File,
+    Dir,
+}
+
+/// Cible d'écriture contrôlée : chemin réel, relatif à la racine.
+#[derive(Debug, Clone)]
+pub struct Target {
+    /// Chemin relatif réel, avec des `/` (messages, contrôles).
+    pub rel: String,
+    parent: PathBuf,
+    name: OsString,
+    pub existing: Existing,
+}
+
+/// Les règles d'écriture d'une requête.
+pub struct Writer<'a> {
+    pub resolver: &'a Resolver,
+    pub protected: &'a Protected,
+    pub quota: &'a DiskQuota,
+}
+
+impl Writer<'_> {
+    /// Contrôle `input` comme cible d'écriture, sans rien écrire.
+    pub fn target(&self, input: &str) -> Result<Target, WriteError> {
+        let denied = |why: &dyn std::fmt::Display| WriteError::Denied(format!("{input}: {why}"));
+        let path = self.resolver.resolve(input).map_err(|err| denied(&err))?;
+        let rel = path
+            .strip_prefix(self.resolver.root())
+            .map_err(|_| denied(&"path outside root"))?
+            .to_path_buf();
+        let (Some(name), Some(parent)) = (rel.file_name(), rel.parent()) else {
+            return Err(denied(&"the root itself cannot be written"));
+        };
+        for component in rel.components() {
+            if let Component::Normal(part) = component {
+                let part = part.to_string_lossy();
+                if part.ends_with('.') || part.ends_with(' ') {
+                    return Err(denied(&"name ending with '.' or ' ' refused"));
+                }
+            }
+        }
+        let rel_str = platform::path_to_slash(&rel);
+        // Une cible absente peut devenir un fichier ou un dossier : les deux
+        // formes de motif sont contrôlées.
+        if self.protected.is_protected(&rel_str, false)
+            || self.protected.is_protected(&rel_str, true)
+        {
+            return Err(WriteError::Denied(format!("protected path: {rel_str}")));
+        }
+        let existing = match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() => Existing::File,
+            Ok(meta) if meta.is_dir() => Existing::Dir,
+            Ok(_) => return Err(denied(&"special file refused (not a regular file)")),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Existing::Nothing,
+            Err(err) => return Err(WriteError::Fail(format!("{input}: {err}"))),
+        };
+        Ok(Target {
+            rel: rel_str,
+            parent: parent.to_path_buf(),
+            name: name.to_os_string(),
+            existing,
+        })
+    }
+
+    /// Remplace (ou crée) le fichier `target` par `content`, atomiquement.
+    pub fn replace(&self, target: &Target, content: &[u8]) -> Result<(), WriteError> {
+        self.consume(content.len())?;
+        self.commit(target, |tmp| tmp.write_all(content))
+    }
+
+    /// Ajoute `content` à la fin du fichier `target` (créé s'il manque),
+    /// atomiquement : copie de l'existant, ajout, puis renommage.
+    pub fn append(&self, target: &Target, content: &[u8]) -> Result<(), WriteError> {
+        self.consume(content.len())?;
+        let dir = self.open_parent(target)?;
+        let mut existing = match target.existing {
+            Existing::File => Some(self.open_existing(&dir, target)?),
+            _ => None,
+        };
+        self.commit_in(&dir, target, |tmp| {
+            if let Some(file) = existing.as_mut() {
+                std::io::copy(file, tmp)?;
+            }
+            tmp.write_all(content)
+        })
+    }
+
+    /// Ouvre en lecture le fichier existant de la cible, sans suivre de
+    /// lien (Unix) ni bloquer, et exige un fichier ordinaire.
+    fn open_existing(
+        &self,
+        dir: &cap_std::fs::Dir,
+        target: &Target,
+    ) -> Result<cap_std::fs::File, WriteError> {
+        let mut options = cap_std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use cap_std::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let file = dir
+            .open_with(&target.name, &options)
+            .map_err(|err| self.fail(target, &err))?;
+        let meta = file.metadata().map_err(|err| self.fail(target, &err))?;
+        if !meta.is_file() {
+            return Err(WriteError::Denied(format!(
+                "{}: special file refused (not a regular file)",
+                target.rel
+            )));
+        }
+        Ok(file)
+    }
+
+    fn consume(&self, len: usize) -> Result<(), WriteError> {
+        self.quota.try_consume(len as u64).map_err(|max| {
+            WriteError::Limit(format!("write quota exceeded: {max} bytes max per request"))
+        })
+    }
+
+    fn fail(&self, target: &Target, err: &dyn std::fmt::Display) -> WriteError {
+        WriteError::Fail(format!("{}: {err}", target.rel))
+    }
+
+    /// Ouvre le dossier parent de `target` par la racine `cap-std`, puis
+    /// vérifie qu'il s'agit bien du dossier contrôlé.
+    pub(crate) fn open_parent(&self, target: &Target) -> Result<cap_std::fs::Dir, WriteError> {
+        let cap_rel: &Path = if target.parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            &target.parent
+        };
+        let dir = self
+            .resolver
+            .root_dir()
+            .open_dir(cap_rel)
+            .map_err(|err| match err.kind() {
+                std::io::ErrorKind::NotFound => {
+                    self.fail(target, &"parent directory does not exist")
+                }
+                std::io::ErrorKind::PermissionDenied if err.raw_os_error().is_none() => {
+                    WriteError::Denied(format!("{}: path leads outside root", target.rel))
+                }
+                _ => self.fail(target, &err),
+            })?;
+        let expected = self.resolver.root().join(&target.parent);
+        let changed =
+            || WriteError::Denied(format!("{}: directory changed during access", target.rel));
+        let real = platform::canonicalize(&expected).map_err(|_| changed())?;
+        if real != expected {
+            return Err(changed());
+        }
+        let opened = dir
+            .try_clone()
+            .map(|dir| dir.into_std_file())
+            .and_then(same_file::Handle::from_file)
+            .map_err(|_| changed())?;
+        let named = same_file::Handle::from_path(&real).map_err(|_| changed())?;
+        if opened != named {
+            return Err(changed());
+        }
+        Ok(dir)
+    }
+
+    fn commit(
+        &self,
+        target: &Target,
+        fill: impl FnOnce(&mut cap_std::fs::File) -> std::io::Result<()>,
+    ) -> Result<(), WriteError> {
+        let dir = self.open_parent(target)?;
+        self.commit_in(&dir, target, fill)
+    }
+
+    /// Écrit un fichier temporaire dans `dir`, puis le renomme sur la cible.
+    fn commit_in(
+        &self,
+        dir: &cap_std::fs::Dir,
+        target: &Target,
+        fill: impl FnOnce(&mut cap_std::fs::File) -> std::io::Result<()>,
+    ) -> Result<(), WriteError> {
+        // La cible a pu changer depuis le contrôle : on la relit dans le
+        // dossier ouvert, sans suivre de lien.
+        let permissions = match dir.symlink_metadata(&target.name) {
+            Ok(meta) if meta.is_file() => Some(meta.permissions()),
+            Ok(meta) if meta.is_dir() => {
+                return Err(self.fail(target, &"is a directory"));
+            }
+            Ok(_) => {
+                return Err(WriteError::Denied(format!(
+                    "{}: special file refused (not a regular file)",
+                    target.rel
+                )))
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => return Err(self.fail(target, &err)),
+        };
+        let tmp_name = temp_name();
+        let mut options = cap_std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        let mut tmp = dir
+            .open_with(&tmp_name, &options)
+            .map_err(|err| self.fail(target, &err))?;
+        let written = fill(&mut tmp)
+            .and_then(|()| match permissions {
+                Some(perm) => tmp.set_permissions(perm),
+                None => Ok(()),
+            })
+            .and_then(|()| tmp.sync_all());
+        drop(tmp);
+        let done = written.and_then(|()| dir.rename(&tmp_name, dir, &target.name));
+        if let Err(err) = done {
+            let _ = dir.remove_file(&tmp_name);
+            return Err(self.fail(target, &err));
+        }
+        Ok(())
+    }
+}
+
+/// Nom unique d'un fichier temporaire, dans le dossier de la cible.
+fn temp_name() -> String {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    format!(
+        ".la-console-{}-{}.tmp",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Sensibles;
+
+    struct Fixture {
+        dir: tempfile::TempDir,
+        resolver: Resolver,
+        protected: Protected,
+        quota: DiskQuota,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            Self::with_quota(1024)
+        }
+
+        fn with_quota(max: u64) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let resolver = Resolver::new(dir.path()).unwrap();
+            let sensibles = Sensibles::new(&[".env"]).unwrap();
+            let protected = Protected::new(&["/docs/".to_string()], sensibles, &[]).unwrap();
+            Self {
+                dir,
+                resolver,
+                protected,
+                quota: DiskQuota::new(max),
+            }
+        }
+
+        fn writer(&self) -> Writer<'_> {
+            Writer {
+                resolver: &self.resolver,
+                protected: &self.protected,
+                quota: &self.quota,
+            }
+        }
+
+        fn path(&self, rel: &str) -> PathBuf {
+            self.dir.path().join(rel)
+        }
+
+        fn replace(&self, rel: &str, content: &str) -> Result<(), WriteError> {
+            let w = self.writer();
+            w.replace(&w.target(rel)?, content.as_bytes())
+        }
+
+        fn append(&self, rel: &str, content: &str) -> Result<(), WriteError> {
+            let w = self.writer();
+            w.append(&w.target(rel)?, content.as_bytes())
+        }
+
+        fn read(&self, rel: &str) -> String {
+            std::fs::read_to_string(self.path(rel)).unwrap()
+        }
+
+        /// Aucun fichier temporaire laissé dans `rel` (dossier).
+        fn no_temp_left(&self, rel: &str) {
+            for entry in std::fs::read_dir(self.path(rel)).unwrap() {
+                let name = entry.unwrap().file_name();
+                assert!(
+                    !name.to_string_lossy().starts_with(".la-console-"),
+                    "temporaire laissé : {name:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn creates_replaces_and_appends() {
+        let f = Fixture::new();
+        f.replace("a.txt", "one\n").unwrap();
+        assert_eq!(f.read("a.txt"), "one\n");
+        f.replace("a.txt", "two\n").unwrap();
+        assert_eq!(f.read("a.txt"), "two\n");
+        f.append("a.txt", "three\n").unwrap();
+        assert_eq!(f.read("a.txt"), "two\nthree\n");
+        f.append("b.txt", "new\n").unwrap();
+        assert_eq!(f.read("b.txt"), "new\n");
+        std::fs::create_dir(f.path("d")).unwrap();
+        f.replace("d/c.txt", "c").unwrap();
+        assert_eq!(f.read("d/c.txt"), "c");
+        f.no_temp_left(".");
+        f.no_temp_left("d");
+    }
+
+    #[test]
+    fn target_reports_what_exists() {
+        let f = Fixture::new();
+        std::fs::write(f.path("a.txt"), "x").unwrap();
+        std::fs::create_dir(f.path("d")).unwrap();
+        let w = f.writer();
+        assert_eq!(w.target("a.txt").unwrap().existing, Existing::File);
+        assert_eq!(w.target("d").unwrap().existing, Existing::Dir);
+        assert_eq!(w.target("./d/").unwrap().rel, "d");
+        assert_eq!(w.target("n.txt").unwrap().existing, Existing::Nothing);
+    }
+
+    #[test]
+    fn protected_zones_are_refused_before_writing() {
+        let f = Fixture::new();
+        std::fs::create_dir_all(f.path(".git")).unwrap();
+        std::fs::create_dir_all(f.path("docs")).unwrap();
+        std::fs::write(f.path("trusted.toml"), "orig").unwrap();
+        for rel in [
+            ".git/config",
+            ".git/hooks/pre-commit",
+            ".GIT/HEAD",
+            "trusted.toml",
+            "la-console.toml",
+            ".la-console",
+            ".la-console/Dockerfile",
+            ".env",
+            "app/.env",
+            "docs/a.md",
+            "docs",
+        ] {
+            let err = f.writer().target(rel).unwrap_err();
+            assert!(
+                matches!(&err, WriteError::Denied(m) if m.contains("protected")),
+                "{rel} : {err:?}"
+            );
+        }
+        assert_eq!(f.read("trusted.toml"), "orig");
+        assert_eq!(f.quota.used(), 0);
+    }
+
+    #[test]
+    fn escapes_and_odd_names_are_refused() {
+        let f = Fixture::new();
+        for rel in ["../x", ".", "", "a.", "a ", "d./x"] {
+            assert!(
+                matches!(f.writer().target(rel), Err(WriteError::Denied(_))),
+                "{rel}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_are_checked_by_their_real_target() {
+        let f = Fixture::new();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir(f.path(".git")).unwrap();
+        std::fs::write(f.path(".git/config"), "orig").unwrap();
+        std::os::unix::fs::symlink(f.path(".git/config"), f.path("cfg")).unwrap();
+        std::os::unix::fs::symlink(f.path(".git"), f.path("g")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), f.path("out")).unwrap();
+        assert!(f.replace("cfg", "x").is_err());
+        assert!(f.replace("g/hooks", "x").is_err());
+        assert!(f.replace("out/x", "x").is_err());
+        assert_eq!(f.read(".git/config"), "orig");
+        assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+        // Un lien vers un fichier ordinaire du repo : on écrit la cible réelle.
+        std::fs::write(f.path("real.txt"), "old").unwrap();
+        std::os::unix::fs::symlink(f.path("real.txt"), f.path("link.txt")).unwrap();
+        f.replace("link.txt", "new").unwrap();
+        assert_eq!(f.read("real.txt"), "new");
+        assert!(f.path("link.txt").symlink_metadata().unwrap().is_symlink());
+    }
+
+    #[test]
+    fn hardlinked_files_are_refused() {
+        let f = Fixture::new();
+        std::fs::write(f.path("a.txt"), "x").unwrap();
+        std::fs::hard_link(f.path("a.txt"), f.path("b.txt")).unwrap();
+        assert!(matches!(
+            f.replace("b.txt", "y"),
+            Err(WriteError::Denied(_))
+        ));
+        assert_eq!(f.read("a.txt"), "x");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn special_files_are_refused() {
+        let f = Fixture::new();
+        let ok = std::process::Command::new("mkfifo")
+            .arg(f.path("p"))
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        assert!(matches!(f.replace("p", "x"), Err(WriteError::Denied(_))));
+    }
+
+    #[test]
+    fn failures_leave_the_target_intact() {
+        let f = Fixture::new();
+        std::fs::create_dir(f.path("d")).unwrap();
+        assert!(matches!(f.replace("d", "x"), Err(WriteError::Fail(_))));
+        assert!(matches!(
+            f.replace("missing/a.txt", "x"),
+            Err(WriteError::Fail(_))
+        ));
+        f.no_temp_left(".");
+        f.no_temp_left("d");
+    }
+
+    #[test]
+    fn quota_is_shared_and_checked_before_writing() {
+        let f = Fixture::with_quota(5);
+        std::fs::write(f.path("a.txt"), "orig").unwrap();
+        f.replace("b.txt", "abc").unwrap();
+        let err = f.replace("a.txt", "def").unwrap_err();
+        assert!(matches!(err, WriteError::Limit(_)), "{err:?}");
+        assert_eq!(f.read("a.txt"), "orig");
+        f.append("b.txt", "de").unwrap();
+        assert_eq!(f.read("b.txt"), "abcde");
+        assert!(matches!(f.append("b.txt", "f"), Err(WriteError::Limit(_))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn permissions_are_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = Fixture::new();
+        std::fs::write(f.path("run.sh"), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(f.path("run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        f.replace("run.sh", "#!/bin/sh\necho\n").unwrap();
+        f.append("run.sh", "exit 0\n").unwrap();
+        let mode = f.path("run.sh").metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
+    }
+}
