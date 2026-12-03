@@ -1,5 +1,10 @@
 # Backend de confinement OS par spawn — plan d'implémentation (`nono`)
 
+> **Remplacé (2026-12-03)** : ce plan n'est pas suivi. La phase 2 lance les
+> commandes `trusted` dans un conteneur, sur les 3 systèmes
+> (`docs/phases/decisions/phase-2.md`, D2.3 et D2.4). Document gardé pour
+> l'historique.
+
 > Statut : **plan soumis à revue** (décisions 2026-11-24 et 2026-11-27, voir
 > `docs/etat-des-lieux-2026-11-24.md` décisions 3 et 4). Le backend retenu est
 > la crate **`nono`** (nolabs-ai, Apache-2.0 — Landlock Linux ≥ 5.13, Seatbelt

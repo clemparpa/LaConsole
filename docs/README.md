@@ -6,13 +6,15 @@ L'agent envoie des commandes en texte — une ligne JSON par commande sur stdin 
 et la console répond en JSON, une ligne par réponse sur stdout.
 
 Le projet se reconstruit par phases ([phases/README.md](phases/README.md)).
-Ce document décrit l'état à la fin de la **phase 1 (Lire)** : une console en
-**lecture seule**.
+Ce document décrit l'état à la fin de la **phase 2 (Tester)** : une console en
+**lecture seule** qui lance aussi **la commande de test du projet** dans un
+conteneur (`trusted test`).
 
 ## Principes
 
 - **Périmètre absolu** : tout accès fichier est confiné sous un répertoire `root` donné.
-- **Lecture seule** en phase 1 : pas d'écriture, pas de `trusted`, pas de `http`.
+- **Lecture seule** : pas d'écriture, pas de `http`. `trusted test` tourne dans
+  un conteneur où le repo est aussi en lecture seule.
 - **Fail-closed** : au doute, refuser. Aucun `unsafe`.
 - **Aucun secret dans la console** : elle protège les secrets par la liste des
   fichiers sensibles et par un masquage par format, sans jamais en détenir.
@@ -37,6 +39,9 @@ est versionné ; **la console ne démarre pas sans lui**. Il contient :
   les réponses, messages d'erreur compris (`[secret masqué : <nom>]`). Chaque
   format s'active, se désactive (`enabled = false`), se modifie ou s'ajoute.
   C'est un filet, pas une garantie.
+- `[container_limits]` : mémoire (`memory_mib`), processus (`pids`) et CPU
+  (`cpus`) de chaque conteneur de `trusted`. Un fichier écrit avant la phase 2
+  ne l'a pas : `trusted` le réclame.
 
 ## Lancement et protocole
 
@@ -49,8 +54,9 @@ la-console --root <dépôt> [--timeout-secs N] [--max-output-bytes N]
 - Refus : `{"ok": false, "code": 2, "kind": "denied", "stdout": "", "stderr": "denied: ...", "truncated": false}`
 
 En cas d'échec, le champ `kind` (absent en cas de succès) classe l'erreur :
-`denied` (code 2, refus de sécurité), `limit` (code 3, limite dépassée) ou
-`fail` (code 1, erreur d'usage ou d'entrée-sortie). Une requête non UTF-8 ou
+`denied` (code 2, refus de sécurité), `limit` (code 3, limite dépassée),
+`fail` (code 1, erreur d'usage ou d'entrée-sortie) ou `exit` (`trusted` : la
+commande a tourné et a échoué ; `code` est son code de sortie). Une requête non UTF-8 ou
 non JSON reçoit un refus ; elle n'arrête jamais la console.
 
 La console est stateless : chaque commande repart du `root`. Elle tourne sur
@@ -68,9 +74,76 @@ macOS, Linux et Windows natif.
 - `echo <texte>` ;
 - opérateurs : `|`, `&&`, `;`, redirection d'entrée `<`, `2>&1`, globs.
 
-`trusted`, `http`, `sub`, `tee`, `sed -i` et les redirections vers un fichier
-répondent `denied: commande indisponible` (décision D1.5). Leur code reste dans
-le dépôt pour les phases suivantes.
+`trusted test` lance la commande de test du projet (section suivante).
+
+`http`, `sub`, `tee`, `sed -i` et les redirections vers un fichier répondent
+`denied: commande indisponible` (décision D1.5). Leur code reste dans le dépôt
+pour les phases suivantes.
+
+## `trusted test` : la commande de test, dans un conteneur
+
+Décisions : [phases/decisions/phase-2.md](phases/decisions/phase-2.md).
+
+**Prérequis** : Docker Desktop, ou Rancher Desktop en mode « dockerd (moby) »,
+démarré par l'humain (la console ne démarre jamais le moteur). Sans moteur,
+`trusted` répond `denied` avec un message qui dit quoi faire ; le reste de la
+console marche.
+
+**Manifeste** `trusted.toml`, à la racine du dépôt, écrit par l'humain :
+
+```toml
+version = 2
+
+[commands.test]
+description = "Tests du projet"
+program = "cargo"                # cherché dans le PATH de l'image, sans shell
+args = ["test", "--workspace"]
+timeout_secs = 900
+env = { RUST_BACKTRACE = "1" }   # valeurs fixes, jamais de secret
+
+[container]
+image = "rust:1.93"                                  # image de base
+install = { program = "cargo", args = ["fetch"] }   # la-console install
+volumes = ["target"]                                 # dossiers inscriptibles
+```
+
+Une seule commande (`test`) en phase 2. Champs inconnus refusés.
+
+**Commandes de l'humain** (absentes du protocole : l'agent ne peut pas les
+lancer) :
+
+- `la-console approve --root <dépôt> [--yes]` : crée `.la-console/Dockerfile`
+  (`FROM <image>`) s'il manque, affiche le manifeste et le Dockerfile, demande
+  confirmation, construit l'image (avec le réseau) puis enregistre l'empreinte
+  des deux fichiers dans le dossier de configuration de l'utilisateur
+  (`~/.config/la-console`, `~/Library/Application Support/la-console`,
+  `%APPDATA%\la-console`, ou `$LA_CONSOLE_CONFIG_DIR`). Le Dockerfile reçoit
+  ce que l'humain veut (outils, `ENV`). Toute modification de l'un des deux
+  fichiers exige une nouvelle approbation.
+- `la-console install --root <dépôt>` : lance `install` dans le conteneur,
+  **avec** le réseau, pour remplir les volumes (dépendances).
+- `la-console clean --root <dépôt>` : supprime les volumes du dépôt.
+
+**Côté agent** : `trusted test`, seul sur la ligne (pipe, redirection, `;`,
+`&&` et arguments refusés). La console a lu le manifeste et le Dockerfile une
+seule fois, au démarrage, et refuse si ces octets ne sont pas approuvés.
+
+**Le conteneur** (un par commande, supprimé à la fin ou au délai) :
+
+- le dépôt est monté en lecture seule sur `/work` ; seuls les `volumes`
+  déclarés, le `HOME` du conteneur (`/home/la-console`, volume) et `/tmp`
+  sont inscriptibles ; un volume cache le dossier du dépôt du même nom, et ce
+  qui y est écrit ne revient pas dans le dépôt ;
+- les fichiers et dossiers sensibles sont recouverts par un fichier ou un
+  dossier vide ;
+- pas de réseau, aucune capacité, `no-new-privileges`, image en lecture
+  seule, utilisateur non root, socket du moteur jamais monté, limites de
+  `[container_limits]`, aucune variable de l'hôte ;
+- réponse : stdout et stderr séparés ; au-delà de `--max-output-bytes`, le
+  début (20 %) et la fin (80 %) de chaque flux sont gardés, avec le nombre
+  d'octets coupés ; secrets masqués ; délai dépassé → `limit` ;
+- les conteneurs d'une console arrêtée brutalement sont supprimés au
+  démarrage suivant.
 
 ## Règles de lecture
 
@@ -105,8 +178,13 @@ le code 1, après traitement des autres arguments.
 - [phases/](phases/README.md) — plan de reconstruction, états des lieux et
   décisions de chaque phase ;
 - [spec/](../spec/README.md) — spécification de la cible ; certaines parties
-  décrivent des fonctions des phases suivantes.
+  décrivent des fonctions des phases suivantes, ou un plan abandonné
+  (`sandbox-backend.md` : `nono`, remplacé par le conteneur de la phase 2).
 
 ## Développement
 
 Gate « prêt pour PR » : `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
+
+Tests réels du conteneur (moteur démarré) :
+`LA_CONSOLE_DOCKER_TESTS=1 cargo test -p la-console --test phase2_trusted`
+(lancés par la CI sur Linux).
