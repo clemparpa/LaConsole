@@ -1,0 +1,363 @@
+//! Manifeste `trusted.toml`, version 2 (décision D2.2 de la phase 2).
+//!
+//! Écrit par l'humain à la racine du repo. Il dit ce que `trusted <nom>`
+//! lance : un programme et ses arguments, sans shell et sans argument venant
+//! de l'agent. En phase 2, seule la commande `test` existe ; le format garde
+//! une table par commande pour en accueillir d'autres ensuite.
+//!
+//! Tout champ inconnu est refusé.
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+
+/// Nom du manifeste, à la racine du repo.
+pub const MANIFEST_FILE: &str = "trusted.toml";
+
+/// Dockerfile du repo, créé par `la-console approve` s'il n'existe pas (D2.5).
+pub const DOCKERFILE: &str = ".la-console/Dockerfile";
+
+/// Taille maximale du manifeste et du Dockerfile.
+pub const MAX_FILE_BYTES: u64 = 256 * 1024;
+
+/// Version du format.
+pub const VERSION: u32 = 2;
+
+/// Commandes offertes en phase 2 (D2.2).
+pub const PHASE2_COMMANDS: &[&str] = &["test"];
+
+/// Durée maximale d'une commande : un jour.
+pub const MAX_TIMEOUT_SECS: u64 = 24 * 3600;
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[error("{MANIFEST_FILE} : {0}")]
+pub struct ManifestError(pub String);
+
+fn invalid(message: impl Into<String>) -> ManifestError {
+    ManifestError(message.into())
+}
+
+/// Un programme et ses arguments, lancé sans shell. `program` est cherché
+/// dans le `PATH` de l'image.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Program {
+    pub program: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+/// Une commande que l'agent peut lancer par `trusted <nom>`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrustedCommand {
+    pub description: String,
+    pub program: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    pub timeout_secs: u64,
+    /// Variables fixes passées au conteneur (D2.11). Jamais de secret : le
+    /// manifeste est dans le repo.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+}
+
+/// Le conteneur commun à toutes les commandes.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Container {
+    /// Image de base, écrite dans le `FROM` du Dockerfile créé par
+    /// `la-console approve` (D2.5).
+    pub image: String,
+    /// Installation des dépendances, lancée par `la-console install` (D2.6).
+    #[serde(default)]
+    pub install: Option<Program>,
+    /// Dossiers du repo remplacés par des volumes persistants inscriptibles
+    /// (D2.7), chemins relatifs à la racine.
+    #[serde(default)]
+    pub volumes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawManifest {
+    version: u32,
+    commands: BTreeMap<String, TrustedCommand>,
+    container: Container,
+}
+
+/// Manifeste chargé et validé.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Manifest {
+    pub commands: BTreeMap<String, TrustedCommand>,
+    pub container: Container,
+}
+
+impl Manifest {
+    pub fn parse(text: &str) -> Result<Self, ManifestError> {
+        let raw: RawManifest = toml::from_str(text).map_err(|err| invalid(err.to_string()))?;
+        if raw.version != VERSION {
+            return Err(invalid(format!(
+                "version {} non prise en charge (attendu : version = {VERSION})",
+                raw.version
+            )));
+        }
+        if raw.commands.is_empty() {
+            return Err(invalid("aucune commande déclarée dans [commands]"));
+        }
+        for (name, cmd) in &raw.commands {
+            if !PHASE2_COMMANDS.contains(&name.as_str()) {
+                return Err(invalid(format!(
+                    "commande « {name} » : seule `test` est disponible pour l'instant"
+                )));
+            }
+            check_command(name, cmd)?;
+        }
+        check_container(&raw.container)?;
+        Ok(Self {
+            commands: raw.commands,
+            container: raw.container,
+        })
+    }
+
+    pub fn command(&self, name: &str) -> Option<&TrustedCommand> {
+        self.commands.get(name)
+    }
+}
+
+fn check_text(what: &str, value: &str) -> Result<(), ManifestError> {
+    if value.chars().any(char::is_control) {
+        return Err(invalid(format!("{what} : caractère de contrôle interdit")));
+    }
+    Ok(())
+}
+
+fn check_program(what: &str, program: &str, args: &[String]) -> Result<(), ManifestError> {
+    if program.trim().is_empty() {
+        return Err(invalid(format!("{what} : `program` vide")));
+    }
+    check_text(what, program)?;
+    for arg in args {
+        check_text(what, arg)?;
+    }
+    Ok(())
+}
+
+fn check_command(name: &str, cmd: &TrustedCommand) -> Result<(), ManifestError> {
+    let what = format!("commande « {name} »");
+    check_text(&what, &cmd.description)?;
+    check_program(&what, &cmd.program, &cmd.args)?;
+    if cmd.timeout_secs == 0 || cmd.timeout_secs > MAX_TIMEOUT_SECS {
+        return Err(invalid(format!(
+            "{what} : `timeout_secs` doit être entre 1 et {MAX_TIMEOUT_SECS}"
+        )));
+    }
+    for (key, value) in &cmd.env {
+        if !is_env_name(key) {
+            return Err(invalid(format!(
+                "{what} : nom de variable invalide « {key} »"
+            )));
+        }
+        check_text(&what, value)?;
+    }
+    Ok(())
+}
+
+fn is_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn check_container(container: &Container) -> Result<(), ManifestError> {
+    let image = &container.image;
+    if image.is_empty()
+        || image.starts_with('-')
+        || image.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(invalid(format!("[container] : image invalide « {image} »")));
+    }
+    if let Some(install) = &container.install {
+        check_program("[container] install", &install.program, &install.args)?;
+    }
+    for (idx, volume) in container.volumes.iter().enumerate() {
+        if !is_volume_path(volume) {
+            return Err(invalid(format!(
+                "[container] : volume invalide « {volume} » (chemin relatif au repo, \
+                 caractères autorisés : lettres, chiffres, `._@+-` et `/` entre les parties)"
+            )));
+        }
+        for other in &container.volumes[..idx] {
+            if overlaps(volume, other) {
+                return Err(invalid(format!(
+                    "[container] : volumes « {other} » et « {volume} » imbriqués ou en double"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Chemin relatif simple : des parties non vides séparées par `/`, sans `.`
+/// ni `..`. Les caractères sont restreints parce que le chemin entre dans
+/// l'option `--mount` du moteur (séparée par des virgules).
+fn is_volume_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.split('/').all(|part| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._@+-".contains(c))
+        })
+}
+
+fn overlaps(a: &str, b: &str) -> bool {
+    let within = |inner: &str, outer: &str| {
+        inner == outer
+            || inner
+                .strip_prefix(outer)
+                .is_some_and(|rest| rest.starts_with('/'))
+    };
+    within(a, b) || within(b, a)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EXAMPLE: &str = r#"
+version = 2
+
+[commands.test]
+description = "Tests du projet"
+program = "cargo"
+args = ["test", "--workspace"]
+timeout_secs = 900
+env = { RUST_BACKTRACE = "1" }
+
+[container]
+image = "rust:1.83"
+install = { program = "cargo", args = ["fetch"] }
+volumes = ["target"]
+"#;
+
+    fn with(old: &str, new: &str) -> Result<Manifest, ManifestError> {
+        assert!(EXAMPLE.contains(old), "{old}");
+        Manifest::parse(&EXAMPLE.replacen(old, new, 1))
+    }
+
+    #[test]
+    fn example_of_the_decision_parses() {
+        let m = Manifest::parse(EXAMPLE).unwrap();
+        let test = m.command("test").unwrap();
+        assert_eq!(test.program, "cargo");
+        assert_eq!(test.args, ["test", "--workspace"]);
+        assert_eq!(test.timeout_secs, 900);
+        assert_eq!(test.env["RUST_BACKTRACE"], "1");
+        assert_eq!(m.container.image, "rust:1.83");
+        assert_eq!(m.container.install.as_ref().unwrap().args, ["fetch"]);
+        assert_eq!(m.container.volumes, ["target"]);
+        assert!(m.command("build").is_none());
+    }
+
+    #[test]
+    fn optional_fields_default_to_empty() {
+        let m = Manifest::parse(
+            "version = 2\n[commands.test]\ndescription = \"t\"\nprogram = \"make\"\n\
+             timeout_secs = 1\n[container]\nimage = \"alpine:3.20\"\n",
+        )
+        .unwrap();
+        let test = m.command("test").unwrap();
+        assert!(test.args.is_empty() && test.env.is_empty());
+        assert!(m.container.install.is_none() && m.container.volumes.is_empty());
+    }
+
+    #[test]
+    fn unknown_fields_are_refused() {
+        assert!(with("version = 2", "version = 2\nother = 1").is_err());
+        assert!(with("timeout_secs = 900", "timeout_secs = 900\nshell = true").is_err());
+        assert!(with("volumes = [\"target\"]", "volumes = []\nnetwork = \"host\"").is_err());
+        assert!(with("args = [\"fetch\"] }", "args = [], env = {} }").is_err());
+    }
+
+    #[test]
+    fn version_must_be_2() {
+        let err = with("version = 2", "version = 1").unwrap_err();
+        assert!(err.to_string().contains("version = 2"), "{err}");
+        assert!(with("version = 2\n", "").is_err());
+    }
+
+    #[test]
+    fn only_test_is_available() {
+        let err = with("[commands.test]", "[commands.build]").unwrap_err();
+        assert!(err.to_string().contains("seule `test`"), "{err}");
+        let empty = "version = 2\ncommands = {}\n[container]\nimage = \"a\"\n";
+        assert!(Manifest::parse(empty).is_err());
+    }
+
+    #[test]
+    fn program_and_timeout_are_checked() {
+        assert!(with("program = \"cargo\"", "program = \" \"").is_err());
+        assert!(with("program = \"cargo\"", "program = \"car\\ngo\"").is_err());
+        assert!(with("\"--workspace\"", "\"a\\u0000b\"").is_err());
+        assert!(with("timeout_secs = 900", "timeout_secs = 0").is_err());
+        assert!(with("timeout_secs = 900", "timeout_secs = 86401").is_err());
+        assert!(with("timeout_secs = 900", "timeout_secs = 86400").is_ok());
+        assert!(
+            with("timeout_secs = 900\n", "").is_err(),
+            "timeout obligatoire"
+        );
+        assert!(with("{ program = \"cargo\"", "{ program = \"\"").is_err());
+    }
+
+    #[test]
+    fn env_names_are_checked() {
+        for bad in ["1A", "A-B", "A B", ""] {
+            let env = format!("env = {{ \"{bad}\" = \"1\" }}");
+            assert!(
+                with("env = { RUST_BACKTRACE = \"1\" }", &env).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(with("env = { RUST_BACKTRACE = \"1\" }", "env = { _a1 = \"x\" }").is_ok());
+        assert!(with("\"1\" }", "\"a\\nb\" }").is_err());
+    }
+
+    #[test]
+    fn image_is_checked() {
+        for bad in ["", "-x", "rust 1", "rust\n:1"] {
+            let image = format!("image = {bad:?}");
+            assert!(with("image = \"rust:1.83\"", &image).is_err(), "{bad}");
+        }
+        let ok = "image = \"ghcr.io/org/img@sha256:abc\"";
+        assert!(with("image = \"rust:1.83\"", ok).is_ok());
+    }
+
+    #[test]
+    fn volumes_are_checked() {
+        for good in [
+            "target",
+            "node_modules",
+            "a/.venv",
+            "x/__snapshots__",
+            "a@b+c-d",
+        ] {
+            let v = format!("volumes = [{good:?}]");
+            assert!(with("volumes = [\"target\"]", &v).is_ok(), "{good}");
+        }
+        for bad in [
+            "", "/abs", "a/../b", "..", ".", "a//b", "a/", "a,b", "a=b", "a b", "a\\b", "a:b", "é",
+        ] {
+            let v = format!("volumes = [{bad:?}]");
+            assert!(with("volumes = [\"target\"]", &v).is_err(), "{bad}");
+        }
+        for (a, b) in [("a", "a"), ("a", "a/b"), ("a/b", "a")] {
+            let v = format!("volumes = [{a:?}, {b:?}]");
+            assert!(with("volumes = [\"target\"]", &v).is_err(), "{a} {b}");
+        }
+        let v = "volumes = [\"a\", \"ab\", \"b/a\"]";
+        assert!(with("volumes = [\"target\"]", v).is_ok());
+    }
+}
