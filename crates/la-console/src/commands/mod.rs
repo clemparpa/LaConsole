@@ -23,12 +23,14 @@ use std::time::Duration;
 
 use crate::parse::{expand_globs, Arg, Node, Redirect, SimpleCommand};
 use crate::resolve::Resolver;
-use crate::sink::{CallerSink, DiskQuota, FileSink, PipeSink, Sink, SinkError};
+use crate::sink::{CallerSink, DiskQuota, PipeSink, Sink, SinkError};
+use crate::write::{WriteError, Writer};
 
 pub const DEFAULT_MAX_READ_BYTES: usize = 1024 * 1024;
 pub const DEFAULT_MAX_LS_ENTRIES: usize = 10_000;
 pub const DEFAULT_COMMAND_TIMEOUT_SECS: u64 = 30;
-pub const DEFAULT_MAX_COMMAND_WRITE_BYTES: u64 = 16 * 1024 * 1024;
+/// Quota d'écriture d'une requête, tous fichiers confondus (D4.6).
+pub const DEFAULT_MAX_REQUEST_WRITE_BYTES: u64 = 16 * 1024 * 1024;
 /// Default bound on the number of lines a buffering stream filter (`sort`)
 /// may hold in memory.
 pub const DEFAULT_MAX_STREAM_LINES: usize = 100_000;
@@ -40,7 +42,6 @@ pub const DEFAULT_MAX_JSON_DEPTH: usize = 128;
 pub struct Limits {
     pub max_output_bytes: usize,
     pub max_read_bytes: usize,
-    pub max_write_bytes: usize,
     pub max_glob_matches: usize,
     pub max_ls_entries: usize,
     pub max_grep_files: usize,
@@ -55,7 +56,7 @@ pub struct Limits {
     pub max_http_redirects: usize,
     pub http_timeout_secs: u64,
     pub command_timeout_secs: u64,
-    pub max_command_write_bytes: u64,
+    pub max_request_write_bytes: u64,
 }
 
 impl Default for Limits {
@@ -63,7 +64,6 @@ impl Default for Limits {
         Self {
             max_output_bytes: crate::sink::DEFAULT_MAX_OUTPUT_BYTES,
             max_read_bytes: DEFAULT_MAX_READ_BYTES,
-            max_write_bytes: crate::sink::DEFAULT_MAX_WRITE_BYTES,
             max_glob_matches: crate::parse::DEFAULT_MAX_GLOB_MATCHES,
             max_ls_entries: DEFAULT_MAX_LS_ENTRIES,
             max_grep_files: DEFAULT_MAX_LS_ENTRIES,
@@ -78,7 +78,7 @@ impl Default for Limits {
             max_http_redirects: http::MAX_REDIRECTS,
             http_timeout_secs: http::DEFAULT_HTTP_TIMEOUT_SECS,
             command_timeout_secs: DEFAULT_COMMAND_TIMEOUT_SECS,
-            max_command_write_bytes: DEFAULT_MAX_COMMAND_WRITE_BYTES,
+            max_request_write_bytes: DEFAULT_MAX_REQUEST_WRITE_BYTES,
         }
     }
 }
@@ -93,6 +93,18 @@ pub struct Ctx {
     /// Session `trusted` (conteneur) : `None`, `trusted` est indisponible
     /// et `help` n'a pas de section `trusted`.
     pub trusted: Option<Arc<crate::container::session::Session>>,
+}
+
+impl Ctx {
+    /// Règles d'écriture de la requête, avec son quota.
+    pub(crate) fn writer<'a>(&'a self, quota: &'a DiskQuota) -> Writer<'a> {
+        Writer {
+            resolver: &self.resolver,
+            sensibles: &self.sensibles,
+            protected: &self.protected,
+            quota,
+        }
+    }
 }
 
 /// Structured classification of an execution error, serialized into the
@@ -167,16 +179,23 @@ struct SimpleResult {
     pipe_data: Vec<u8>,
 }
 
+/// Exécute une requête. Toutes ses écritures partagent un quota (D4.6).
 pub fn execute(node: &Node, ctx: &Ctx) -> Result<ExecOutcome, ExecError> {
-    exec_node(node, &[], ctx).map(|r| r.outcome)
+    let quota = Arc::new(DiskQuota::new(ctx.limits.max_request_write_bytes));
+    exec_node(node, &[], ctx, &quota).map(|r| r.outcome)
 }
 
-fn exec_node(node: &Node, input: &[u8], ctx: &Ctx) -> Result<SimpleResult, ExecError> {
+fn exec_node(
+    node: &Node,
+    input: &[u8],
+    ctx: &Ctx,
+    quota: &Arc<DiskQuota>,
+) -> Result<SimpleResult, ExecError> {
     match node {
         Node::Seq(nodes) => {
             let mut last = None;
             for child in nodes {
-                let result = exec_node(child, &[], ctx)?;
+                let result = exec_node(child, &[], ctx, quota)?;
                 let failed = result.outcome.code != 0;
                 last = Some(result);
                 if failed {
@@ -192,7 +211,7 @@ fn exec_node(node: &Node, input: &[u8], ctx: &Ctx) -> Result<SimpleResult, ExecE
             let mut head: Option<ExecOutcome> = None;
             for (idx, cmd) in cmds.iter().enumerate() {
                 let is_last = idx + 1 == cmds.len();
-                let mut result = exec_simple(cmd, &data, ctx, is_last)?;
+                let mut result = exec_simple(cmd, &data, ctx, quota, is_last)?;
                 if is_last {
                     if let Some(head) = head {
                         let outcome = &mut result.outcome;
@@ -214,7 +233,7 @@ fn exec_node(node: &Node, input: &[u8], ctx: &Ctx) -> Result<SimpleResult, ExecE
             }
             unreachable!("parser guarantees at least one command in a Pipe")
         }
-        Node::Simple(cmd) => exec_simple(cmd, input, ctx, true),
+        Node::Simple(cmd) => exec_simple(cmd, input, ctx, quota, true),
     }
 }
 
@@ -222,15 +241,18 @@ fn exec_simple(
     cmd: &SimpleCommand,
     input: &[u8],
     ctx: &Ctx,
+    quota: &Arc<DiskQuota>,
     final_output: bool,
 ) -> Result<SimpleResult, ExecError> {
     if crate::parse::is_trusted(cmd) {
         return trusted::exec(cmd, ctx, final_output);
     }
-    let quota = Arc::new(DiskQuota::new(ctx.limits.max_command_write_bytes));
+    let writer = ctx.writer(quota);
 
-    let mut out_file: Option<FileSink> = None;
-    let mut err_file: Option<FileSink> = None;
+    // Cibles contrôlées avant de lancer la commande ; écrites après, d'un
+    // bloc et atomiquement (D4.9).
+    let mut out_file: Option<(crate::write::Target, bool)> = None;
+    let mut err_file: Option<crate::write::Target> = None;
     let mut err_to_out = false;
     let mut all_to_out = false;
     let mut in_file: Option<&str> = None;
@@ -238,14 +260,14 @@ fn exec_simple(
         match redir {
             Redirect::In { path } => in_file = Some(path),
             Redirect::Out { path, append } => {
-                out_file = Some(new_file_sink(ctx, path, *append, quota.clone())?);
+                out_file = Some((writer.target(path)?, *append));
             }
             Redirect::All { path, append } => {
-                out_file = Some(new_file_sink(ctx, path, *append, quota.clone())?);
+                out_file = Some((writer.target(path)?, *append));
                 all_to_out = true;
             }
             Redirect::Err { path } => {
-                err_file = Some(new_file_sink(ctx, path, false, quota.clone())?);
+                err_file = Some(writer.target(path)?);
             }
             Redirect::ErrToOut => err_to_out = true,
         }
@@ -256,17 +278,22 @@ fn exec_simple(
         None => input.to_vec(),
     };
 
-    let raw = run_with_timeout(cmd, &effective_input, ctx, quota)?;
+    let raw = run_with_timeout(cmd, &effective_input, ctx, quota.clone())?;
 
     let mut truncated = false;
     let mut pipe_data = Vec::new();
     let mut out_string = String::new();
     let mut err_string = String::new();
 
-    if let Some(sink) = out_file.as_mut() {
-        sink.write(&raw.stdout).map_err(sink_to_exec)?;
+    if let Some((target, append)) = &out_file {
+        let mut bytes = raw.stdout.clone();
         if all_to_out || err_to_out {
-            sink.write(&raw.stderr).map_err(sink_to_exec)?;
+            bytes.extend_from_slice(&raw.stderr);
+        }
+        if *append {
+            writer.append(target, &bytes)?;
+        } else {
+            writer.replace(target, &bytes)?;
         }
     } else {
         let bytes = if err_to_out {
@@ -291,8 +318,8 @@ fn exec_simple(
     }
 
     if !all_to_out && !err_to_out {
-        if let Some(sink) = err_file.as_mut() {
-            sink.write(&raw.stderr).map_err(sink_to_exec)?;
+        if let Some(target) = &err_file {
+            writer.replace(target, &raw.stderr)?;
         } else {
             let mut sink = CallerSink::new(ctx.limits.max_output_bytes);
             sink.write(&raw.stderr).map_err(sink_to_exec)?;
@@ -300,13 +327,6 @@ fn exec_simple(
             err_string = text;
             truncated |= was_truncated;
         }
-    }
-
-    if let Some(sink) = out_file.take() {
-        sink.finish().map_err(sink_to_exec)?;
-    }
-    if let Some(sink) = err_file.take() {
-        sink.finish().map_err(sink_to_exec)?;
     }
 
     Ok(SimpleResult {
@@ -467,7 +487,7 @@ pub static COMMANDS: &[CommandSpec] = &[
             "tee <path> (after '|') | <cmd...>",
             "tee <path> (after '|', last element) > <path>",
         ],
-        summary: "copy the pipe/'<' input to a file via FileSink (resolve + sensibles + quota + masking, validated before opening) and pass it through unchanged; stream position only (after '|'), exactly one target path, no options",
+        summary: "copy the pipe/'<' input to a file (atomic replace; protected and sensitive paths denied; request write quota) and pass it through unchanged; stream position only (after '|'), exactly one target path, no options",
         run: tee::run,
     },
     CommandSpec {
@@ -549,7 +569,7 @@ fn dispatch(
 
 /// Runs one whitelisted command on a worker thread with a hard time bound.
 /// On timeout the response is sent immediately; the abandoned worker keeps
-/// running but stays capped by the per-file write bound and the shared quota.
+/// running but stays capped by the quota of its request.
 fn run_with_timeout(
     cmd: &SimpleCommand,
     input: &[u8],
@@ -576,34 +596,19 @@ fn run_with_timeout(
     }
 }
 
-fn new_file_sink(
-    ctx: &Ctx,
-    path: &str,
-    append: bool,
-    quota: Arc<DiskQuota>,
-) -> Result<FileSink, ExecError> {
-    FileSink::create(
-        &ctx.resolver,
-        path,
-        append,
-        &ctx.sensibles,
-        ctx.limits.max_write_bytes,
-        Some(quota),
-    )
-    .map_err(sink_to_exec)
-}
-
 pub(crate) fn sink_to_exec(err: SinkError) -> ExecError {
     match err {
-        SinkError::Denied(denied) => ExecError::Denied(denied.to_string()),
-        SinkError::Sensitive(path) => ExecError::Denied(format!("sensitive file: {path}")),
-        SinkError::WriteBoundExceeded(max) => {
-            ExecError::Limit(format!("write bound exceeded: {max} bytes max"))
-        }
-        SinkError::QuotaExceeded(max) => {
-            ExecError::Limit(format!("disk quota exceeded: {max} bytes max per command"))
-        }
         SinkError::Io(io) => ExecError::Fail(format!("i/o error: {io}")),
+    }
+}
+
+impl From<WriteError> for ExecError {
+    fn from(err: WriteError) -> Self {
+        match err {
+            WriteError::Denied(msg) => ExecError::Denied(msg),
+            WriteError::Limit(msg) => ExecError::Limit(msg),
+            WriteError::Fail(msg) => ExecError::Fail(msg),
+        }
     }
 }
 
@@ -783,24 +788,23 @@ pub(crate) fn read_bounded(ctx: &Ctx, rel: &str) -> Result<Vec<u8>, ExecError> {
     Ok(bytes)
 }
 
+/// Écrit `bytes` dans `rel` par le point d'accès unique en écriture
+/// ([`crate::write`]) : remplacement, ou ajout si `append`.
 pub(crate) fn write_file(
     ctx: &Ctx,
     rel: &str,
     bytes: &[u8],
     append: bool,
-    quota: Arc<DiskQuota>,
+    quota: &DiskQuota,
 ) -> Result<(), ExecError> {
-    let mut sink = FileSink::create(
-        &ctx.resolver,
-        rel,
-        append,
-        &ctx.sensibles,
-        ctx.limits.max_write_bytes,
-        Some(quota),
-    )
-    .map_err(sink_to_exec)?;
-    sink.write(bytes).map_err(sink_to_exec)?;
-    sink.finish().map_err(sink_to_exec)
+    let writer = ctx.writer(quota);
+    let target = writer.target(rel)?;
+    if append {
+        writer.append(&target, bytes)?;
+    } else {
+        writer.replace(&target, bytes)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1081,14 +1085,14 @@ mod bound_tests {
     fn disk_quota_denies_writes_over_per_command_bound() {
         let dir = tempfile::tempdir().unwrap();
         let limits = Limits {
-            max_command_write_bytes: 5,
+            max_request_write_bytes: 5,
             ..Limits::default()
         };
         let ctx = ctx_with(&dir, limits);
         let node = parse_input("echo hello > out.txt", &HashMap::new()).unwrap();
         let err = execute(&node, &ctx).unwrap_err();
         assert!(
-            matches!(err, ExecError::Limit(ref m) if m.contains("disk quota")),
+            matches!(err, ExecError::Limit(ref m) if m.contains("write quota")),
             "got {err:?}"
         );
     }
@@ -1098,7 +1102,7 @@ mod bound_tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("in.txt"), "hi").unwrap();
         let limits = Limits {
-            max_command_write_bytes: 100,
+            max_request_write_bytes: 100,
             ..Limits::default()
         };
         let ctx = ctx_with(&dir, limits);
@@ -1112,24 +1116,24 @@ mod bound_tests {
     }
 
     #[test]
-    fn disk_quota_is_per_command_in_a_seq() {
+    fn disk_quota_is_per_request_in_a_seq() {
         let dir = tempfile::tempdir().unwrap();
         let limits = Limits {
-            max_command_write_bytes: 4,
+            max_request_write_bytes: 4,
             ..Limits::default()
         };
         let ctx = ctx_with(&dir, limits);
         let node = parse_input("echo ab > a.txt && echo cd > b.txt", &HashMap::new()).unwrap();
-        let out = execute(&node, &ctx).unwrap();
-        assert_eq!(out.code, 0);
+        let err = execute(&node, &ctx).unwrap_err();
+        assert!(matches!(err, ExecError::Limit(_)), "{err:?}");
         assert_eq!(
             fs::read_to_string(dir.path().join("a.txt")).unwrap(),
             "ab\n"
         );
-        assert_eq!(
-            fs::read_to_string(dir.path().join("b.txt")).unwrap(),
-            "cd\n"
-        );
+        assert!(!dir.path().join("b.txt").exists());
+        // Le quota vaut pour une requête : la suivante repart de zéro.
+        let node = parse_input("echo cd > b.txt", &HashMap::new()).unwrap();
+        assert_eq!(execute(&node, &ctx).unwrap().code, 0);
     }
 }
 
@@ -1243,33 +1247,30 @@ mod helper_tests {
         let dir = tempfile::tempdir().unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
         let ctx = make_ctx(resolver.clone(), Default::default(), Limits::default());
-        write_file(&ctx, "out.txt", b"hello ", false, test_quota()).unwrap();
-        write_file(&ctx, "out.txt", b"world", true, test_quota()).unwrap();
+        write_file(&ctx, "out.txt", b"hello ", false, &test_quota()).unwrap();
+        write_file(&ctx, "out.txt", b"world", true, &test_quota()).unwrap();
         assert_eq!(
             fs::read_to_string(dir.path().join("out.txt")).unwrap(),
             "hello world"
         );
         assert!(matches!(
-            write_file(&ctx, "../evil.txt", b"x", false, test_quota()),
+            write_file(&ctx, "../evil.txt", b"x", false, &test_quota()),
             Err(ExecError::Denied(_))
         ));
         assert!(!dir.path().parent().unwrap().join("evil.txt").exists());
         let sensibles = crate::config::Sensibles::new(&["*.env"]).unwrap();
         let ctx = make_ctx(resolver.clone(), sensibles, Limits::default());
         assert!(matches!(
-            write_file(&ctx, ".env", b"x", false, test_quota()),
+            write_file(&ctx, ".env", b"x", false, &test_quota()),
             Err(ExecError::Denied(_))
         ));
         assert!(!dir.path().join(".env").exists());
-        let limits = Limits {
-            max_write_bytes: 3,
-            ..Limits::default()
-        };
-        let ctx = make_ctx(resolver.clone(), Default::default(), limits);
+        let ctx = make_ctx(resolver.clone(), Default::default(), Limits::default());
         assert!(matches!(
-            write_file(&ctx, "big.txt", b"too long", false, test_quota()),
+            write_file(&ctx, "big.txt", b"too long", false, &DiskQuota::new(3)),
             Err(ExecError::Limit(_))
         ));
+        assert!(!dir.path().join("big.txt").exists());
     }
 
     #[test]
@@ -1277,7 +1278,7 @@ mod helper_tests {
         let l = Limits::default();
         assert!(l.max_output_bytes > 0);
         assert!(l.max_read_bytes > 0);
-        assert!(l.max_write_bytes > 0);
+        assert!(l.max_request_write_bytes > 0);
         assert!(l.max_glob_matches > 0);
         assert!(l.max_ls_entries > 0);
         assert!(l.max_grep_files > 0);

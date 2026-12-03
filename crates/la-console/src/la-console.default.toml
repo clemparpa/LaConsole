@@ -59,6 +59,10 @@ patterns = [
 # même format que `[sensitive_files]`.
 patterns = []
 
+[write_limits]
+# Octets que l'agent peut écrire en une requête, tous fichiers confondus.
+max_mib_per_request = 16
+
 [secret_masking]
 # Masquage par format : la console remplace dans toutes ses sorties, messages
 # d'erreur compris, les chaînes qui ont la forme d'un jeton connu par

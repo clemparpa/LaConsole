@@ -5,11 +5,13 @@
 //!
 //! - [`ALWAYS_PROTECTED`] : `.git` et la configuration de la console, pour
 //!   tous les dépôts ;
-//! - les fichiers sensibles de `la-console.toml` (déjà illisibles) ;
 //! - les lockfiles déclarés dans `trusted.toml` ;
 //! - les motifs ajoutés par l'humain dans `[protected_files]`.
 //!
-//! Comme les fichiers sensibles, la comparaison ne tient pas compte de la
+//! Les fichiers sensibles de `la-console.toml` (déjà illisibles) sont
+//! protégés eux aussi : [`crate::write`] contrôle les deux listes.
+//!
+//! Comme pour les fichiers sensibles, la comparaison ne tient pas compte de la
 //! casse : sur un système insensible à la casse, `.GIT/config` est
 //! `.git/config`.
 
@@ -25,17 +27,12 @@ pub const ALWAYS_PROTECTED: &[&str] =
 pub struct Protected {
     /// [`ALWAYS_PROTECTED`], motifs de l'humain et lockfiles.
     zones: Sensibles,
-    sensibles: Sensibles,
 }
 
 impl Protected {
     /// `patterns` : motifs de `[protected_files]` ; `lockfiles` : chemins
     /// exacts déclarés dans `trusted.toml`.
-    pub fn new(
-        patterns: &[String],
-        sensibles: Sensibles,
-        lockfiles: &[String],
-    ) -> Result<Self, ConfigError> {
+    pub fn new(patterns: &[String], lockfiles: &[String]) -> Result<Self, ConfigError> {
         let lockfiles: Vec<String> = lockfiles.iter().map(|path| exact(path)).collect();
         let all: Vec<&str> = ALWAYS_PROTECTED
             .iter()
@@ -45,21 +42,20 @@ impl Protected {
             .collect();
         Ok(Self {
             zones: Sensibles::new(&all)?,
-            sensibles,
         })
     }
 
     /// Vrai si `rel` (relatif à la racine, avec des `/`) est protégé,
     /// lui-même ou par l'un de ses dossiers parents.
     pub fn is_protected(&self, rel: &str, is_dir: bool) -> bool {
-        self.zones.is_sensitive(rel, is_dir) || self.sensibles.is_sensitive(rel, is_dir)
+        self.zones.is_sensitive(rel, is_dir)
     }
 }
 
 /// Sans configuration : [`ALWAYS_PROTECTED`] seulement.
 impl Default for Protected {
     fn default() -> Self {
-        Self::new(&[], Sensibles::none(), &[]).expect("motifs constants valides")
+        Self::new(&[], &[]).expect("motifs constants valides")
     }
 }
 
@@ -83,8 +79,7 @@ mod tests {
     fn protected(patterns: &[&str], lockfiles: &[&str]) -> Protected {
         let patterns: Vec<String> = patterns.iter().map(|p| p.to_string()).collect();
         let lockfiles: Vec<String> = lockfiles.iter().map(|p| p.to_string()).collect();
-        let sensibles = Sensibles::new(&[".env", "*.pem"]).unwrap();
-        Protected::new(&patterns, sensibles, &lockfiles).unwrap()
+        Protected::new(&patterns, &lockfiles).unwrap()
     }
 
     #[test]
@@ -122,14 +117,6 @@ mod tests {
         assert!(p.is_protected(".git/config", false));
         assert!(p.is_protected("trusted.toml", false));
         assert!(!p.is_protected("src/main.rs", false));
-    }
-
-    #[test]
-    fn sensitive_files_are_protected() {
-        let p = protected(&[], &[]);
-        assert!(p.is_protected(".env", false));
-        assert!(p.is_protected("app/.env", false));
-        assert!(p.is_protected("certs/a.pem", false));
     }
 
     #[test]

@@ -9,10 +9,10 @@ const USAGE: &str =
     "tee: usage: <cmd> | tee <path> (stream position only, after '|'; exactly one target path, no options in v1)";
 
 /// `tee <path>`: copies the pipe/`<` input to a file **and** passes it through
-/// unchanged to the rest of the pipe. The target goes through `FileSink`
-/// (resolve + sensibles + `max_write_bytes` + shared `DiskQuota` + secret
-/// masking), created and validated **before** any byte is written, exactly
-/// like a `>`/`>>` redirection target. Position rule enforced at parse
+/// unchanged to the rest of the pipe. The target goes through the single
+/// write access point (`crate::write`: confinement, sensitive files,
+/// protected zones, request quota, atomic replace), like a `>`/`>>`
+/// redirection target. Position rule enforced at parse
 /// (`TeeNeedsPipe`): `tee` is only accepted after `|` in a pipe, because the
 /// protocol has no terminal stdin at position 0. Any option (`-a`, …) and any
 /// glob in the target path are a `fail`.
@@ -37,7 +37,7 @@ pub(crate) fn run(
             "tee: glob patterns are not allowed in the target path".to_string(),
         ));
     }
-    write_file(ctx, &target.text, input, false, quota.clone())?;
+    write_file(ctx, &target.text, input, false, quota)?;
     Ok(RawOutput {
         code: 0,
         stdout: input.to_vec(),
@@ -187,12 +187,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("a.txt"), "hello\n").unwrap();
         let limits = Limits {
-            max_command_write_bytes: 10,
+            max_request_write_bytes: 10,
             ..Limits::default()
         };
         let err = run_cmd_limits(&dir, "cat a.txt | tee b.txt > c.txt", limits).unwrap_err();
         assert!(
-            matches!(err, ExecError::Limit(ref m) if m.contains("disk quota")),
+            matches!(err, ExecError::Limit(ref m) if m.contains("write quota")),
             "got {err:?}"
         );
     }
@@ -202,7 +202,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("big.txt"), vec![b'x'; 2048]).unwrap();
         let limits = Limits {
-            max_write_bytes: 1024,
+            max_request_write_bytes: 1024,
             ..Limits::default()
         };
         let err = run_cmd_limits(&dir, "cat big.txt | tee out.txt", limits).unwrap_err();

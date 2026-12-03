@@ -86,7 +86,7 @@ fn process_one(
         String::from_utf8(bytes).map_err(|_| ExecError::Fail(format!("{rel}: not valid UTF-8")))?;
     let replaced = apply(&sub.pattern, &sub.repl, &content, sub.global);
     if in_place {
-        write_file(ctx, rel, replaced.as_bytes(), false, quota.clone())?;
+        write_file(ctx, rel, replaced.as_bytes(), false, quota)?;
         Ok(None)
     } else {
         Ok(Some(replaced.into_bytes()))
@@ -415,7 +415,7 @@ mod tests {
             trusted: None,
         };
         let quota = std::sync::Arc::new(crate::sink::DiskQuota::new(
-            ctx.limits.max_command_write_bytes,
+            ctx.limits.max_request_write_bytes,
         ));
         let cmd = crate::parse::SimpleCommand {
             argv: vec![

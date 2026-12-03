@@ -33,6 +33,8 @@ pub struct Options {
     pub sensibles: crate::config::Sensibles,
     /// Zones protégées en écriture (D4.4).
     pub protected: crate::protected::Protected,
+    /// Quota d'écriture d'une requête (D4.6).
+    pub max_request_write_bytes: u64,
     /// Formats de secrets masqués dans toutes les réponses (D1.9).
     pub secret_formats: crate::mask::SecretFormats,
     /// Session `trusted` v2 (phase 2) ; `None` : `trusted` indisponible.
@@ -46,6 +48,7 @@ impl Default for Options {
             max_output_bytes: None,
             sensibles: crate::config::Sensibles::none(),
             protected: crate::protected::Protected::default(),
+            max_request_write_bytes: crate::commands::DEFAULT_MAX_REQUEST_WRITE_BYTES,
             secret_formats: crate::mask::SecretFormats::none(),
             container: None,
         }
@@ -66,6 +69,7 @@ pub fn run<R: BufRead, W: Write>(
         max_output_bytes: opts
             .max_output_bytes
             .unwrap_or(crate::sink::DEFAULT_MAX_OUTPUT_BYTES),
+        max_request_write_bytes: opts.max_request_write_bytes,
         ..Limits::default()
     };
     let ctx = Ctx {

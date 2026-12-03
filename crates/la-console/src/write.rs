@@ -9,7 +9,8 @@
 //!   que le dossier ouvert est bien celui qui a été contrôlé. Les
 //!   opérations suivantes sont relatives à ce dossier ouvert : un chemin
 //!   modifié entre-temps ne les détourne pas ;
-//! - zones protégées (D4.4) : refus avant toute écriture ;
+//! - zones protégées et fichiers sensibles (D4.4) : refus avant toute
+//!   écriture ;
 //! - écriture atomique (critère de la phase 4) : le contenu est écrit dans
 //!   un fichier temporaire du même dossier, puis renommé sur la cible. Un
 //!   échec laisse la cible intacte ;
@@ -24,6 +25,7 @@ use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::config::Sensibles;
 use crate::platform;
 use crate::protected::Protected;
 use crate::resolve::Resolver;
@@ -63,6 +65,7 @@ pub struct Target {
 /// Les règles d'écriture d'une requête.
 pub struct Writer<'a> {
     pub resolver: &'a Resolver,
+    pub sensibles: &'a Sensibles,
     pub protected: &'a Protected,
     pub quota: &'a DiskQuota,
 }
@@ -90,6 +93,11 @@ impl Writer<'_> {
         let rel_str = platform::path_to_slash(&rel);
         // Une cible absente peut devenir un fichier ou un dossier : les deux
         // formes de motif sont contrôlées.
+        if self.sensibles.is_sensitive(&rel_str, false)
+            || self.sensibles.is_sensitive(&rel_str, true)
+        {
+            return Err(WriteError::Denied(format!("sensitive file: {rel_str}")));
+        }
         if self.protected.is_protected(&rel_str, false)
             || self.protected.is_protected(&rel_str, true)
         {
@@ -121,10 +129,9 @@ impl Writer<'_> {
     pub fn append(&self, target: &Target, content: &[u8]) -> Result<(), WriteError> {
         self.consume(content.len())?;
         let dir = self.open_parent(target)?;
-        let mut existing = match target.existing {
-            Existing::File => Some(self.open_existing(&dir, target)?),
-            _ => None,
-        };
+        // Relu au moment d'écrire : le fichier a pu être créé depuis le
+        // contrôle (par un `tee` de la même ligne, par exemple).
+        let mut existing = self.open_existing(&dir, target)?;
         self.commit_in(&dir, target, |tmp| {
             if let Some(file) = existing.as_mut() {
                 std::io::copy(file, tmp)?;
@@ -134,12 +141,13 @@ impl Writer<'_> {
     }
 
     /// Ouvre en lecture le fichier existant de la cible, sans suivre de
-    /// lien (Unix) ni bloquer, et exige un fichier ordinaire.
+    /// lien (Unix) ni bloquer, et exige un fichier ordinaire. `None` : pas
+    /// de fichier.
     fn open_existing(
         &self,
         dir: &cap_std::fs::Dir,
         target: &Target,
-    ) -> Result<cap_std::fs::File, WriteError> {
+    ) -> Result<Option<cap_std::fs::File>, WriteError> {
         let mut options = cap_std::fs::OpenOptions::new();
         options.read(true);
         #[cfg(unix)]
@@ -147,9 +155,11 @@ impl Writer<'_> {
             use cap_std::fs::OpenOptionsExt;
             options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         }
-        let file = dir
-            .open_with(&target.name, &options)
-            .map_err(|err| self.fail(target, &err))?;
+        let file = match dir.open_with(&target.name, &options) {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(self.fail(target, &err)),
+        };
         let meta = file.metadata().map_err(|err| self.fail(target, &err))?;
         if !meta.is_file() {
             return Err(WriteError::Denied(format!(
@@ -157,7 +167,7 @@ impl Writer<'_> {
                 target.rel
             )));
         }
-        Ok(file)
+        Ok(Some(file))
     }
 
     fn consume(&self, len: usize) -> Result<(), WriteError> {
@@ -282,6 +292,7 @@ mod tests {
     struct Fixture {
         dir: tempfile::TempDir,
         resolver: Resolver,
+        sensibles: Sensibles,
         protected: Protected,
         quota: DiskQuota,
     }
@@ -295,10 +306,11 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let resolver = Resolver::new(dir.path()).unwrap();
             let sensibles = Sensibles::new(&[".env"]).unwrap();
-            let protected = Protected::new(&["/docs/".to_string()], sensibles, &[]).unwrap();
+            let protected = Protected::new(&["/docs/".to_string()], &[]).unwrap();
             Self {
                 dir,
                 resolver,
+                sensibles,
                 protected,
                 quota: DiskQuota::new(max),
             }
@@ -307,6 +319,7 @@ mod tests {
         fn writer(&self) -> Writer<'_> {
             Writer {
                 resolver: &self.resolver,
+                sensibles: &self.sensibles,
                 protected: &self.protected,
                 quota: &self.quota,
             }
@@ -386,14 +399,19 @@ mod tests {
             "la-console.toml",
             ".la-console",
             ".la-console/Dockerfile",
-            ".env",
-            "app/.env",
             "docs/a.md",
             "docs",
         ] {
             let err = f.writer().target(rel).unwrap_err();
             assert!(
                 matches!(&err, WriteError::Denied(m) if m.contains("protected")),
+                "{rel} : {err:?}"
+            );
+        }
+        for rel in [".env", "app/.env", ".ENV"] {
+            let err = f.writer().target(rel).unwrap_err();
+            assert!(
+                matches!(&err, WriteError::Denied(m) if m.contains("sensitive")),
                 "{rel} : {err:?}"
             );
         }

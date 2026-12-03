@@ -33,14 +33,14 @@ mod tests {
     fn make_ctx(
         resolver: Resolver,
         sensibles: crate::config::Sensibles,
-        max_write_bytes: usize,
+        max_request_write_bytes: u64,
     ) -> Ctx {
         Ctx {
             resolver,
             sensibles,
             protected: Default::default(),
             limits: Limits {
-                max_write_bytes,
+                max_request_write_bytes,
                 ..Limits::default()
             },
             trusted: None,
@@ -52,7 +52,7 @@ mod tests {
         let ctx = make_ctx(
             resolver,
             Default::default(),
-            crate::sink::DEFAULT_MAX_WRITE_BYTES,
+            crate::commands::DEFAULT_MAX_REQUEST_WRITE_BYTES,
         );
         let node = parse_input(cmd, &HashMap::new()).unwrap();
         execute(&node, &ctx)
@@ -92,7 +92,7 @@ mod tests {
     }
 
     #[test]
-    fn echo_redirect_truncates_through_file_sink() {
+    fn echo_redirect_replaces_the_file() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("out.txt"), "old-content").unwrap();
         let out = run_cmd(&dir, "echo fresh > out.txt").unwrap();
@@ -129,7 +129,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
         let sensibles = crate::config::Sensibles::new(&["*.env"]).unwrap();
-        let ctx = make_ctx(resolver, sensibles, crate::sink::DEFAULT_MAX_WRITE_BYTES);
+        let ctx = make_ctx(
+            resolver,
+            sensibles,
+            crate::commands::DEFAULT_MAX_REQUEST_WRITE_BYTES,
+        );
         let node = parse_input(r#"echo "KEY=1" > .env"#, &HashMap::new()).unwrap();
         let err = execute(&node, &ctx).unwrap_err();
         assert!(matches!(err, ExecError::Denied(_)));
@@ -137,13 +141,14 @@ mod tests {
     }
 
     #[test]
-    fn echo_redirect_enforces_write_bound() {
+    fn echo_redirect_enforces_write_quota() {
         let dir = tempfile::tempdir().unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
         let ctx = make_ctx(resolver, Default::default(), 3);
         let node = parse_input("echo too-long > out.txt", &HashMap::new()).unwrap();
         let err = execute(&node, &ctx).unwrap_err();
-        assert!(matches!(err, ExecError::Limit(m) if m.contains("write bound")));
+        assert!(matches!(err, ExecError::Limit(m) if m.contains("write quota")));
+        assert!(!dir.path().join("out.txt").exists());
     }
 
     #[test]

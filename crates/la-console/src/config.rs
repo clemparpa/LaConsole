@@ -49,6 +49,43 @@ struct RawConfig {
     container_limits: Option<ContainerLimits>,
     #[serde(default)]
     protected_files: RawProtectedFiles,
+    #[serde(default)]
+    write_limits: WriteLimits,
+}
+
+/// Quota d'écriture d'une requête (décision D4.6 de la phase 4).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WriteLimits {
+    /// Octets écrits par une requête, tous fichiers confondus, en Mio.
+    pub max_mib_per_request: u64,
+}
+
+impl Default for WriteLimits {
+    fn default() -> Self {
+        Self {
+            max_mib_per_request: 16,
+        }
+    }
+}
+
+impl WriteLimits {
+    /// Plafond accepté pour `max_mib_per_request`.
+    pub const MAX_MIB: u64 = 1024;
+
+    pub fn max_bytes_per_request(&self) -> u64 {
+        self.max_mib_per_request * 1024 * 1024
+    }
+
+    fn check(&self) -> Result<(), ConfigError> {
+        if !(1..=Self::MAX_MIB).contains(&self.max_mib_per_request) {
+            return Err(ConfigError::Invalid(format!(
+                "[write_limits] : `max_mib_per_request` doit valoir entre 1 et {}",
+                Self::MAX_MIB
+            )));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -138,6 +175,8 @@ pub struct Config {
     /// Zones protégées en écriture ajoutées par l'humain (D4.4), en plus de
     /// [`crate::protected::ALWAYS_PROTECTED`].
     pub protected_patterns: Vec<String>,
+    /// Quota d'écriture d'une requête (D4.6).
+    pub write_limits: WriteLimits,
 }
 
 impl Config {
@@ -161,11 +200,13 @@ impl Config {
         if let Some(limits) = &raw.container_limits {
             limits.check()?;
         }
+        raw.write_limits.check()?;
         let protected_patterns = raw.protected_files.patterns;
-        crate::protected::Protected::new(&protected_patterns, Sensibles::none(), &[])?;
+        crate::protected::Protected::new(&protected_patterns, &[])?;
         Ok(Self {
             container_limits: raw.container_limits.clone(),
             protected_patterns,
+            write_limits: raw.write_limits,
             sensibles: Sensibles::new(&patterns)?,
             secret_formats: crate::mask::SecretFormats::new(formats)
                 .map_err(ConfigError::Invalid)?,
@@ -287,6 +328,22 @@ mod tests {
         assert!(Config::parse(&bad).is_err());
         let unknown = format!("{base}[protected_files]\nzones = []\n");
         assert!(Config::parse(&unknown).is_err());
+    }
+
+    #[test]
+    fn write_limits_default_and_bounds() {
+        let base = "[sensitive_files]\npatterns = []\n";
+        let quota =
+            |text: &str| Config::parse(text).map(|c| c.write_limits.max_bytes_per_request());
+        assert_eq!(quota(base).unwrap(), 16 * 1024 * 1024);
+        assert_eq!(quota(DEFAULT_CONFIG).unwrap(), 16 * 1024 * 1024);
+        let with = |n: &str| format!("{base}[write_limits]\nmax_mib_per_request = {n}\n");
+        assert_eq!(quota(&with("2")).unwrap(), 2 * 1024 * 1024);
+        assert_eq!(quota(&with("1024")).unwrap(), 1024 * 1024 * 1024);
+        for bad in ["0", "1025", "-1", "1.5"] {
+            assert!(quota(&with(bad)).is_err(), "{bad}");
+        }
+        assert!(quota(&format!("{base}[write_limits]\nother = 1\n")).is_err());
     }
 
     #[test]
