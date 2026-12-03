@@ -62,6 +62,20 @@ impl Session {
         self.send_raw(req.to_string().as_bytes())
     }
 
+    /// Envoie une commande sans attendre sa réponse.
+    pub fn send_only(&mut self, cmd: &str) {
+        let req = serde_json::json!({ "op": "exec", "cmd": cmd });
+        let stdin = self.stdin.as_mut().unwrap();
+        writeln!(stdin, "{req}").unwrap();
+        stdin.flush().unwrap();
+    }
+
+    /// Tue la console net, comme un arrêt brutal.
+    pub fn kill(mut self) {
+        self.child.kill().unwrap();
+        let _ = self.child.wait();
+    }
+
     /// Ferme l'entrée et vérifie que la console se termine proprement.
     pub fn close(mut self) {
         drop(self.stdin.take());

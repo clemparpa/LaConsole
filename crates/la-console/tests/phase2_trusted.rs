@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use common::{assert_denied, stderr, stdout, Session};
 use la_console::container::approval::{repo_key, Sources, Store};
+use la_console::container::manifest::default_dockerfile;
 
 const SIMPLE_MANIFEST: &str = r#"version = 2
 
@@ -70,7 +71,7 @@ impl Repo {
         std::fs::create_dir_all(self.root.join(".la-console")).unwrap();
         std::fs::write(
             self.root.join(".la-console/Dockerfile"),
-            "FROM alpine:3.20\n",
+            default_dockerfile("alpine:3.20"),
         )
         .unwrap();
         let digest = Sources::read(&self.root)
@@ -121,11 +122,19 @@ fn unapproved_or_modified_manifest_is_denied() {
 
     repo.write(".la-console/Dockerfile", "FROM alpine:3.20\n");
     let mut console = repo.console(Some(NO_ENGINE), &[]);
+    assert_denied(&console.exec("trusted test"), "ligne obligatoire absente");
+    console.close();
+
+    repo.write(".la-console/Dockerfile", &default_dockerfile("alpine:3.20"));
+    let mut console = repo.console(Some(NO_ENGINE), &[]);
     assert_denied(&console.exec("trusted test"), "non approuvé");
     console.close();
 
     repo.record_approval();
-    repo.write(".la-console/Dockerfile", "FROM alpine:3.20\nRUN true\n");
+    repo.write(
+        ".la-console/Dockerfile",
+        &format!("{}RUN true\n", default_dockerfile("alpine:3.20")),
+    );
     let mut console = repo.console(Some(NO_ENGINE), &[]);
     assert_denied(
         &console.exec("trusted test"),
@@ -462,6 +471,44 @@ fn long_output_keeps_head_and_tail() {
     assert!(out.contains("octets coupés"), "{out}");
     assert!(out.len() < 10_200);
     console.close();
+}
+
+/// Console tuée net pendant une commande (D3.7) : le `timeout` copié dans
+/// l'image arrête le conteneur seul, délai + 30 s plus tard.
+#[test]
+fn container_stops_by_itself_when_the_console_is_killed() {
+    if !docker_tests_enabled() {
+        return;
+    }
+    let manifest = SIMPLE_MANIFEST.replace(
+        "args = [\"-c\", \"cat status.txt; exit $(cat status.txt)\"]\ntimeout_secs = 60",
+        "args = [\"-c\", \"sleep 600\"]\ntimeout_secs = 2",
+    );
+    assert_ne!(manifest, SIMPLE_MANIFEST);
+    let (repo, _cleanup) = approved_repo(&manifest);
+    // Le conteneur de la commande porte un nom ; celui du `chown` des
+    // volumes, lancé juste avant, n'en a pas.
+    let filter = format!("name=la-console-{}-", repo_key(&repo.root));
+    let running = || docker(&["ps", "-q", "--filter", &filter]);
+    let mut console = repo.console(None, &[]);
+    console.send_only("trusted test");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while running().trim().is_empty() {
+        assert!(Instant::now() < deadline, "conteneur jamais démarré");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    console.kill();
+    let killed = Instant::now();
+    std::thread::sleep(Duration::from_secs(5));
+    assert!(!running().trim().is_empty(), "arrêté trop tôt");
+    let deadline = killed + Duration::from_secs(32 + 20);
+    while !running().trim().is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "conteneur toujours là après le délai"
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    }
 }
 
 #[test]

@@ -16,6 +16,37 @@ pub const MANIFEST_FILE: &str = "trusted.toml";
 /// Dockerfile du repo, créé par `la-console approve` s'il n'existe pas (D2.5).
 pub const DOCKERFILE: &str = ".la-console/Dockerfile";
 
+/// `timeout` copié dans l'image (D3.7) : le conteneur s'arrête seul, même
+/// si la console a disparu.
+pub const TIMEOUT_PROGRAM: &str = "/usr/local/lib/la-console/timeout";
+
+/// Ligne du Dockerfile qui copie `timeout` : le binaire statique de busybox,
+/// sous le nom `timeout` (busybox choisit son outil d'après ce nom).
+pub const TIMEOUT_LINE: &str =
+    "COPY --from=busybox:1.37-musl /bin/busybox /usr/local/lib/la-console/timeout";
+
+/// Marge du `timeout` du conteneur sur le délai de la console, qui reste la
+/// borne principale.
+pub const TIMEOUT_MARGIN_SECS: u64 = 30;
+
+/// Dockerfile créé par `la-console approve` s'il n'existe pas.
+pub fn default_dockerfile(image: &str) -> String {
+    format!("FROM {image}\n{TIMEOUT_LINE}\n")
+}
+
+/// Le Dockerfile doit contenir [`TIMEOUT_LINE`] (D3.7).
+pub fn check_dockerfile(dockerfile: &[u8]) -> Result<(), String> {
+    let text = String::from_utf8_lossy(dockerfile);
+    if text.lines().any(|line| line.trim() == TIMEOUT_LINE) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{DOCKERFILE} : ligne obligatoire absente, ajoutez-la après le FROM final :\n  \
+             {TIMEOUT_LINE}"
+        ))
+    }
+}
+
 /// Taille maximale du manifeste et du Dockerfile.
 pub const MAX_FILE_BYTES: u64 = 256 * 1024;
 
@@ -293,6 +324,22 @@ volumes = ["target"]
         assert!(with("timeout_secs = 900", "timeout_secs = 900\nshell = true").is_err());
         assert!(with("volumes = [\"target\"]", "volumes = []\nnetwork = \"host\"").is_err());
         assert!(with("args = [\"fetch\"] }", "args = [], env = {} }").is_err());
+    }
+
+    #[test]
+    fn dockerfile_must_copy_timeout() {
+        let generated = default_dockerfile("rust:1.93");
+        assert_eq!(
+            generated,
+            "FROM rust:1.93\nCOPY --from=busybox:1.37-musl /bin/busybox \
+             /usr/local/lib/la-console/timeout\n"
+        );
+        assert!(check_dockerfile(generated.as_bytes()).is_ok());
+        let indented = format!("FROM a\r\n  {TIMEOUT_LINE}  \r\nRUN x\n");
+        assert!(check_dockerfile(indented.as_bytes()).is_ok());
+        let err = check_dockerfile(b"FROM a\n").unwrap_err();
+        assert!(err.contains(TIMEOUT_LINE), "{err}");
+        assert!(check_dockerfile(format!("# {TIMEOUT_LINE}\n").as_bytes()).is_err());
     }
 
     #[test]

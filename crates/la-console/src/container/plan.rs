@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
+use super::manifest::{TIMEOUT_MARGIN_SECS, TIMEOUT_PROGRAM};
 use crate::config::{ContainerLimits, Sensibles};
 
 /// Point de montage du repo dans le conteneur, et dossier de travail.
@@ -152,6 +153,9 @@ pub struct RunSpec<'a> {
     pub limits: &'a ContainerLimits,
     pub user: &'a str,
     pub network: Network,
+    /// Délai de la console ; le `timeout` du conteneur arrête la commande
+    /// [`TIMEOUT_MARGIN_SECS`] plus tard (D3.7).
+    pub timeout_secs: u64,
 }
 
 /// Champ d'option `--mount` (format CSV) : entre guillemets s'il contient
@@ -231,8 +235,16 @@ pub fn run_args(spec: &RunSpec) -> Vec<OsString> {
     for (key, value) in spec.env {
         args.push(format!("--env={key}={value}"));
     }
-    args.push(format!("--entrypoint={}", spec.program));
+    // La commande passe par le `timeout` copié dans l'image : le conteneur
+    // s'arrête seul si la console a disparu (D3.7).
+    args.push(format!("--entrypoint={TIMEOUT_PROGRAM}"));
     args.push(spec.image.into());
+    args.extend([
+        "-s".into(),
+        "KILL".into(),
+        (spec.timeout_secs + TIMEOUT_MARGIN_SECS).to_string(),
+        spec.program.into(),
+    ]);
     args.extend(spec.args.iter().cloned());
     args.into_iter().map(OsString::from).collect()
 }
@@ -288,6 +300,7 @@ mod tests {
             limits: &limits(),
             user: "501:20",
             network,
+            timeout_secs: 900,
         };
         run_args(&spec)
             .into_iter()
@@ -335,14 +348,18 @@ mod tests {
     }
 
     #[test]
-    fn program_runs_without_shell_after_the_image() {
+    fn program_runs_through_timeout_without_shell() {
         let args = args_of(Network::None, &Overlays::default());
         let n = args.len();
         assert_eq!(
-            &args[n - 4..],
+            &args[n - 8..],
             [
-                "--entrypoint=cargo",
+                "--entrypoint=/usr/local/lib/la-console/timeout",
                 "la-console-k:abc",
+                "-s",
+                "KILL",
+                "930",
+                "cargo",
                 "test",
                 "--workspace"
             ]

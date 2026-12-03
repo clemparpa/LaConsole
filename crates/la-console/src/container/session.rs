@@ -12,7 +12,7 @@ use std::time::Duration;
 use super::approval::{image_tag, repo_key, ApprovalError, Sources, Store};
 use super::arguments::{bind, syntax};
 use super::engine::{Engine, EngineError};
-use super::manifest::{Manifest, DOCKERFILE, MANIFEST_FILE};
+use super::manifest::{check_dockerfile, Manifest, DOCKERFILE, MANIFEST_FILE};
 use super::plan::{
     container_user, find_sensitive, home_volume, run_args, volume_name, Network, RunSpec, LABEL,
     LABEL_PID, LABEL_REPO,
@@ -288,6 +288,7 @@ impl Session {
             limits,
             user: &user,
             network,
+            timeout_secs: timeout.as_secs(),
         };
         let engine = self.engine.clone();
         let done = self
@@ -514,6 +515,11 @@ fn load_state(root: &Path, key: &str, store: &Store) -> State {
     let Some(digest) = sources.digest() else {
         return State::Unavailable(format!("{DOCKERFILE} absent : {approve}"));
     };
+    if let Some(dockerfile) = &sources.dockerfile {
+        if let Err(err) = check_dockerfile(dockerfile) {
+            return State::Unavailable(format!("{err}\npuis {approve}"));
+        }
+    }
     match store.approved(root) {
         Ok(Some(approved)) if approved == digest => State::Ready {
             manifest,
@@ -563,7 +569,11 @@ mod tests {
             let repo = tempfile::tempdir().unwrap();
             std::fs::write(repo.path().join(MANIFEST_FILE), MANIFEST).unwrap();
             std::fs::create_dir(repo.path().join(".la-console")).unwrap();
-            std::fs::write(repo.path().join(DOCKERFILE), "FROM alpine:3.20\n").unwrap();
+            std::fs::write(
+                repo.path().join(DOCKERFILE),
+                super::super::manifest::default_dockerfile("alpine:3.20"),
+            )
+            .unwrap();
             Self {
                 repo,
                 config: tempfile::tempdir().unwrap(),
@@ -615,7 +625,11 @@ mod tests {
         let f = Fixture::new();
         f.approve();
         assert!(f.session(missing_engine()).manifest().is_some());
-        std::fs::write(f.repo.path().join(DOCKERFILE), "FROM alpine:3.21\n").unwrap();
+        std::fs::write(
+            f.repo.path().join(DOCKERFILE),
+            super::super::manifest::default_dockerfile("alpine:3.21"),
+        )
+        .unwrap();
         let msg = f.denial();
         assert!(msg.contains("modifié depuis l'approbation"), "{msg}");
         f.approve();
@@ -648,6 +662,19 @@ mod tests {
         assert!(f.denial().contains("aucun trusted.toml"));
         std::fs::write(f.repo.path().join(MANIFEST_FILE), "version = 1").unwrap();
         assert!(f.denial().contains("trusted.toml"));
+    }
+
+    #[test]
+    fn approved_dockerfile_without_timeout_is_denied() {
+        let f = Fixture::new();
+        std::fs::write(f.repo.path().join(DOCKERFILE), "FROM alpine:3.20\n").unwrap();
+        f.approve();
+        let msg = f.denial();
+        assert!(
+            msg.contains(super::super::manifest::TIMEOUT_LINE)
+                && msg.contains("la-console approve"),
+            "{msg}"
+        );
     }
 
     #[test]

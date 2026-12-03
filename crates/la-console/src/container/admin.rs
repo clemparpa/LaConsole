@@ -7,7 +7,7 @@ use std::path::Path;
 
 use super::approval::{image_tag, repo_key, Sources, Store};
 use super::engine::Engine;
-use super::manifest::{Manifest, DOCKERFILE, MANIFEST_FILE};
+use super::manifest::{check_dockerfile, default_dockerfile, Manifest, DOCKERFILE, MANIFEST_FILE};
 use super::plan::{LABEL, LABEL_REPO};
 
 #[derive(Debug, thiserror::Error)]
@@ -27,8 +27,9 @@ pub enum Approved {
     Declined,
 }
 
-/// `la-console approve` : crée `.la-console/Dockerfile` (seulement
-/// `FROM <image>`) s'il n'existe pas, affiche le manifeste et le Dockerfile,
+/// `la-console approve` : crée `.la-console/Dockerfile` (`FROM <image>` et
+/// la copie de `timeout`) s'il n'existe pas, refuse un Dockerfile sans cette
+/// copie (D3.7), affiche le manifeste et le Dockerfile,
 /// demande confirmation (sauf `assume_yes`), construit l'image avec ces
 /// octets-là puis enregistre leur empreinte.
 pub fn approve(
@@ -49,7 +50,7 @@ pub fn approve(
         create_dockerfile(root, &manifest.container.image)?;
         writeln!(
             out,
-            "{DOCKERFILE} créé (FROM {}).",
+            "{DOCKERFILE} créé (FROM {}, avec timeout).",
             manifest.container.image
         )
         .map_err(err)?;
@@ -60,6 +61,7 @@ pub fn approve(
         sources
     };
     let dockerfile = sources.dockerfile.clone().expect("Dockerfile lu");
+    check_dockerfile(&dockerfile).map_err(err)?;
     let digest = sources.digest().expect("Dockerfile lu");
     let image = image_tag(&repo_key(root), &digest);
     write!(
@@ -110,7 +112,7 @@ fn create_dockerfile(root: &Path, image: &str) -> Result<(), AdminError> {
         .create_new(true)
         .open(&path)
         .map_err(|e| err(format!("{DOCKERFILE} : {e}")))?;
-    file.write_all(format!("FROM {image}\n").as_bytes())
+    file.write_all(default_dockerfile(image).as_bytes())
         .map_err(|e| err(format!("{DOCKERFILE} : {e}")))
 }
 
@@ -177,7 +179,7 @@ mod tests {
         assert!(asked);
         assert_eq!(
             std::fs::read_to_string(repo.path().join(DOCKERFILE)).unwrap(),
-            "FROM alpine:3.20\n"
+            default_dockerfile("alpine:3.20")
         );
         let shown = String::from_utf8(out).unwrap();
         assert!(shown.contains("program = \"true\"") && shown.contains("FROM alpine:3.20"));
@@ -185,12 +187,13 @@ mod tests {
     }
 
     #[test]
-    fn approve_keeps_an_existing_dockerfile() {
+    fn approve_keeps_an_existing_dockerfile_with_timeout() {
         let repo = tempfile::tempdir().unwrap();
         let config = tempfile::tempdir().unwrap();
         std::fs::write(repo.path().join(MANIFEST_FILE), MANIFEST).unwrap();
         std::fs::create_dir(repo.path().join(".la-console")).unwrap();
-        std::fs::write(repo.path().join(DOCKERFILE), "FROM alpine:3.20\nRUN true\n").unwrap();
+        let custom = format!("{}RUN true\n", default_dockerfile("alpine:3.20"));
+        std::fs::write(repo.path().join(DOCKERFILE), &custom).unwrap();
         let mut out = Vec::new();
         approve(
             repo.path(),
@@ -204,8 +207,32 @@ mod tests {
         assert!(String::from_utf8(out).unwrap().contains("RUN true"));
         assert_eq!(
             std::fs::read_to_string(repo.path().join(DOCKERFILE)).unwrap(),
-            "FROM alpine:3.20\nRUN true\n"
+            custom
         );
+    }
+
+    #[test]
+    fn approve_refuses_a_dockerfile_without_timeout() {
+        let repo = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        std::fs::write(repo.path().join(MANIFEST_FILE), MANIFEST).unwrap();
+        std::fs::create_dir(repo.path().join(".la-console")).unwrap();
+        std::fs::write(repo.path().join(DOCKERFILE), "FROM alpine:3.20\n").unwrap();
+        let mut out = Vec::new();
+        let err = approve(
+            repo.path(),
+            &missing_engine(),
+            &Store::at(config.path()),
+            false,
+            &mut out,
+            &mut || panic!("refus avant la question"),
+        )
+        .unwrap_err();
+        assert!(
+            err.0.contains(super::super::manifest::TIMEOUT_LINE),
+            "{err}"
+        );
+        assert!(out.is_empty());
     }
 
     #[test]
