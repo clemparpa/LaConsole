@@ -4,7 +4,7 @@ Référence : [état des lieux 03](../etat-des-lieux/03-avant-phase-3.md),
 [spec des phases](../README.md#phase-3--toutes-les-commandes-du-projet).
 
 Statut : **toutes les décisions sont tranchées et implémentées
-(2026-12-03)**. Reste la démo de sortie (voir la fin du document).
+(2026-12-03)** ; démo de sortie faite (voir la fin du document).
 
 | # | Sujet | Statut |
 |---|---|---|
@@ -229,10 +229,19 @@ coupé). Documentation : `docs/README.md`.
   rend `trusted` indisponible jusqu'à sa mise à jour et une nouvelle
   approbation ; c'est le cas de ce dépôt sur la machine de l'utilisateur.
 
-### Démo de sortie (à faire)
+### Démo de sortie
 
-- ce dépôt : `trusted build`, `trusted lint`, `trusted test` (commandes
-  déclarées dans `trusted.toml`), après `approve` et `install` par l'humain ;
-- `examples/pnpm-demo` : construire et tester, puis changement de
-  `pnpm-lock.yaml` → refus → `install` → les tests passent (couvert par le
-  test `pnpm_demo_end_to_end`, à montrer en démo).
+- **Ce dépôt (2026-12-03, macOS, Docker Desktop)**, après `approve` et
+  `install` par l'humain (avant `install` : `denied`, « dépendances jamais
+  installées : demandez à l'humain de lancer `la-console install` ») :
+  `trusted build`, `trusted lint`, `trusted fmt`, `trusted test`,
+  `trusted test-suite --suite phase1_demo` et
+  `trusted fmt && trusted lint && trusted build && trusted test` : ok ;
+  `trusted test 2>&1 | grep -c 'test result: ok'` : 18 ; valeur hors liste :
+  `denied`. Premier essai : `lint` et `fmt` en `kind: exit`, clippy et
+  rustfmt absents de `rust:1.93` ; ajoutés au Dockerfile par l'humain
+  (`rustup component add clippy rustfmt`) puis réapprouvé.
+- **`examples/pnpm-demo`** : construire et tester, changement de
+  `pnpm-lock.yaml` → refus → `install` → les tests passent ; couvert par le
+  test `pnpm_demo_end_to_end` (vert sur Docker Desktop, et dans le job CI
+  `container`).

@@ -1,4 +1,6 @@
 FROM rust:1.93
+# `trusted lint` et `trusted fmt` : composants absents de l'image officielle.
+RUN rustup component add clippy rustfmt
 # Registre et caches de cargo dans le HOME du conteneur (volume inscriptible) :
 # le système de fichiers de l'image est en lecture seule.
 ENV CARGO_HOME=/home/la-console/.cargo
