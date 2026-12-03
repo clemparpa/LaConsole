@@ -4,4 +4,5 @@
 
 pub mod approval;
 pub mod capture;
+pub mod engine;
 pub mod manifest;
