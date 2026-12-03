@@ -6,16 +6,19 @@ L'agent envoie des commandes en texte — une ligne JSON par commande sur stdin 
 et la console répond en JSON, une ligne par réponse sur stdout.
 
 Le projet se reconstruit par phases ([phases/README.md](phases/README.md)).
-Ce document décrit l'état de la **phase 3 (Toutes les commandes du projet)** :
-une console en **lecture seule** qui lance aussi **les commandes du projet
-déclarées par l'humain** (`trusted build`, `trusted test --file …`) dans un
-conteneur.
+Ce document décrit l'état de la **phase 4 (Modifier)** : une console qui lit
+et **modifie** les fichiers du dépôt (redirections, `sed -i`, `tee`, `mkdir`,
+`mv`, `rm`), sans jamais toucher aux zones protégées, et qui lance **les
+commandes du projet déclarées par l'humain** (`trusted build`,
+`trusted test --file …`) dans un conteneur.
 
 ## Principes
 
 - **Périmètre absolu** : tout accès fichier est confiné sous un répertoire `root` donné.
-- **Lecture seule** : pas d'écriture, pas de `http`. `trusted` lance ses
-  commandes dans un conteneur où le repo est aussi en lecture seule.
+- **Écriture contrôlée** : toute écriture passe par un point d'accès unique,
+  atomique, bornée par requête, refusée sur les zones protégées. Pas de
+  `http`. `trusted` lance ses commandes dans un conteneur où le repo est en
+  lecture seule, sauf pour les commandes marquées `writes = true`.
 - **Fail-closed** : au doute, refuser. Aucun `unsafe`.
 - **Aucun secret dans la console** : elle protège les secrets par la liste des
   fichiers sensibles et par un masquage par format, sans jamais en détenir.
@@ -40,6 +43,14 @@ est versionné ; **la console ne démarre pas sans lui**. Il contient :
   les réponses, messages d'erreur compris (`[secret masqué : <nom>]`). Chaque
   format s'active, se désactive (`enabled = false`), se modifie ou s'ajoute.
   C'est un filet, pas une garantie.
+- `[protected_files]` : motifs (même format) que l'agent ne peut jamais
+  créer, modifier, déplacer ni supprimer, **en plus** des zones toujours
+  protégées : `.git` (à toute profondeur), `la-console.toml`, `trusted.toml`,
+  `.la-console/`, les fichiers sensibles et les `lockfiles` du manifeste
+  approuvé. Facultatif.
+- `[write_limits]` : `max_mib_per_request`, octets que l'agent peut écrire
+  en une requête, tous fichiers confondus (16 par défaut, de 1 à 1024).
+  Facultatif.
 - `[container_limits]` : mémoire (`memory_mib`), processus (`pids`) et CPU
   (`cpus`) de chaque conteneur de `trusted`. Un fichier écrit avant la phase 2
   ne l'a pas : `trusted` le réclame.
@@ -65,7 +76,7 @@ macOS, Linux et Windows natif.
 
 ## Commandes disponibles
 
-`help [commande]` liste les commandes et leurs syntaxes. En phase 1 :
+`help [commande]` liste les commandes et leurs syntaxes :
 
 - lecture : `cat`, `ls [--all]`, `head`, `tail`, `wc`, `json`, `grep` (flags
   usuels, `-r`, `--all`/`-a`, `--include`/`--exclude`/`--exclude-dir`,
@@ -73,14 +84,17 @@ macOS, Linux et Windows natif.
 - filtres de flux : `sort`, `uniq`, `cut`, `tr`, `sed s///` (affiche le
   résultat, ne modifie rien) ;
 - `echo <texte>` ;
+- écriture (phase 4) : redirections `>`, `>>`, `2>`, `&>`, `sed -i s///`,
+  `… | tee <fichier>`, `mkdir [-p]`, `mv <src> <dst>` ou
+  `mv <src…> <dossier>`, `rm [-f]` (fichiers, liens, dossiers vides ; pas de
+  `-r`) ;
 - opérateurs : `|`, `&&`, `;`, redirection d'entrée `<`, `2>&1`, globs.
 
 `trusted <nom> [--arg valeur…]` lance une commande du projet (section
 suivante) ; `help trusted` les liste.
 
-`http`, `sub`, `tee`, `sed -i` et les redirections vers un fichier répondent
-`denied: commande indisponible` (décision D1.5). Leur code reste dans le dépôt
-pour les phases suivantes.
+`http` répond `denied: commande indisponible` (décision D1.5) ; il revient en
+phase 5. `sub` a été supprimé (D4.5) : `sed -i` le remplace.
 
 ## `trusted` : les commandes du projet, dans un conteneur
 
@@ -117,6 +131,13 @@ image = "rust:1.93"
 install = { program = "cargo", args = ["fetch", "--locked"] }   # la-console install
 volumes = ["target"]             # dossiers inscriptibles
 lockfiles = ["Cargo.lock"]       # changés : `trusted` refusé jusqu'à install
+
+[commands.fmt-fix]
+description = "Formate le code"
+program = "cargo"
+args = ["fmt", "--all"]
+timeout_secs = 300
+writes = true                    # repo inscriptible pour cette commande (D4.7)
 ```
 
 Champs inconnus refusés. **Arguments** (D3.2, D3.11), déclarés par l'humain,
@@ -180,6 +201,16 @@ trusted lint && trusted test
   déclarés, le `HOME` du conteneur (`/home/la-console`, volume) et `/tmp`
   sont inscriptibles ; un volume cache le dossier du dépôt du même nom, et ce
   qui y est écrit ne revient pas dans le dépôt ;
+- avec `writes = true` (D4.7), le dépôt est monté en écriture, et les zones
+  protégées existantes sont remontées en lecture seule, avec leur contenu.
+  La commande est refusée si un fichier partage son contenu (lien dur) avec
+  une zone protégée ou sensible. Le montage ne peut empêcher ni la
+  **création** d'une zone absente (un nouveau `.env.local`), ni son
+  **déplacement** par le renommage d'un dossier parent. La console relève
+  les zones avant et après la commande, et répond par un refus qui les nomme
+  si l'une a été créée, déplacée ou remplacée. Elle ne peut pas l'annuler :
+  l'humain doit vérifier. Les écritures de la commande ne comptent pas dans
+  le quota de la requête. `writes = true` est refusé hors Unix ;
 - les fichiers et dossiers sensibles sont recouverts par un fichier ou un
   dossier vide ;
 - pas de réseau (le loopback interne marche : un test peut démarrer son
@@ -208,6 +239,34 @@ trusted lint && trusted test
   `"--opt={x}"` est refusé, et `["--opt", "{x}"]` laisserait `--opt` seul ;
 - comme pour les autres commandes, `a; b` s'arrête au premier échec et ne
   rend que la sortie de la dernière commande lancée.
+
+## Règles d'écriture
+
+Toute écriture passe par un **point d'accès unique** (module `write`), comme
+la lecture :
+
+- confinement : le chemin est résolu sous le `root` ; le dossier parent est
+  ouvert par la racine `cap-std`, puis on vérifie que c'est bien le dossier
+  contrôlé ; la suite se fait relativement à ce dossier ouvert ;
+- zones protégées et fichiers sensibles refusés avant toute écriture, avec
+  la casse ignorée (`.GIT/config` est `.git/config`) ; un chemin absent est
+  comparé aux motifs de fichier et de dossier ;
+- écriture **atomique** : fichier temporaire dans le même dossier, puis
+  renommage ; un échec laisse le fichier intact, ses permissions sont
+  gardées ; `>>` copie l'existant puis ajoute ;
+- quota par requête (`[write_limits]`), tous fichiers confondus ;
+- refus des fichiers à liens multiples, des fichiers spéciaux, des noms
+  finissant par `.` ou une espace (Windows les retirerait) ;
+- une redirection est contrôlée avant de lancer la commande ; le contenu est
+  écrit d'un bloc à la fin (`sort < a > a` garde le contenu lu) ;
+- `mkdir`, `mv`, `rm` contrôlent tous leurs opérandes avant de modifier quoi
+  que ce soit ; `mv` d'un dossier vérifie tout son contenu, sous l'ancien et
+  le nouveau nom ; `rm` et `mv` désignent un lien lui-même, pas sa cible ;
+  `rm -r` est refusé (D4.3).
+
+Les outils Read et Edit d'un harness passeront par des opérations de la
+console dans une phase ultérieure (D4.2) ; d'ici là, la garantie ne porte
+que sur les commandes de la console.
 
 ## Règles de lecture
 

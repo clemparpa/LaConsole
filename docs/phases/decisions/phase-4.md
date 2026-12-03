@@ -3,7 +3,8 @@
 Référence : [état des lieux 04](../etat-des-lieux/04-avant-phase-4.md),
 [spec des phases](../README.md#phase-4--modifier).
 
-Statut : décisions tranchées le 2026-12-03, implémentation à venir.
+Statut : décisions tranchées le 2026-12-03, implémentées (voir la fin du
+document) ; démo de sortie automatisée, en attente de la CI.
 
 | # | Sujet | Statut |
 |---|---|---|
@@ -120,3 +121,56 @@ Statut : décisions tranchées le 2026-12-03, implémentation à venir.
   - écriture atomique : fichier temporaire, puis renommage ;
   - ouverture confinée, comme pour la lecture ;
   - contrôle des zones protégées avant toute écriture.
+
+## Implémentation (2026-12-03)
+
+Commits sur `refondation`, chacun testé (fmt, clippy, tests du workspace ;
+tests réels du conteneur sur Docker Desktop pour D4.7 et D4.8) :
+
+| Décision | Commit | Contenu |
+|---|---|---|
+| D4.5, D4.4 | `6a01eb9` | `sub` supprimé ; D4.4 précisée |
+| D4.4 | `f5a4d8a` | module `protected`, `[protected_files]` |
+| D4.9 | `c67a57a` | module `write` : point d'accès unique, atomique, confiné |
+| D4.6, D4.9 | `7847215` | redirections, `sed -i`, `tee` par `write` ; quota par requête, `[write_limits]` ; `FileSink` retiré |
+| D4.1 | `7916583` | écriture disponible pour l'agent, `help` « writing files » |
+| D4.3 | `f6ad760` | `mkdir`, `mv`, `rm` ; `Resolver::resolve_entry` |
+| D4.7 | `0e25d59` | `writes = true` : montage et détection |
+| D4.8 | `b16e0fb` | démo de sortie (sans moteur, et avec moteur) |
+
+### Constats de l'implémentation
+
+- **Fichiers sensibles** : contrôlés par l'écrivain lui-même, en plus des
+  zones de `Protected`, pour qu'aucune construction du contexte ne puisse
+  les oublier.
+- **Quota** : un seul quota par requête ; la borne par fichier (1 Mio) a
+  disparu. `>>` ne compte que les octets ajoutés.
+- **Liens** : `>`, `>>`, `sed -i` et `tee` écrivent la cible d'un lien
+  (comme un shell) ; `rm` et `mv` agissent sur le lien lui-même. Un fichier
+  à liens multiples est refusé en écriture, accepté par `rm` et `mv` (son
+  contenu ne change pas).
+- **Redirections** : la cible est contrôlée avant de lancer la commande,
+  écrite après. `2>>` et `&>>` restent non pris en charge (parseur).
+- **`trusted … > fichier`** reste refusé (D3.3 : seule `2>&1`).
+- **`writes = true`** : une zone protégée qui est un lien n'est pas
+  remontée (le moteur suivrait sa cible sur l'hôte) ; elle est surveillée.
+  Six parcours du repo par lancement (zones protégées et sensibles avant
+  et après, liens durs, recouvrement des sensibles) : à regrouper si un
+  gros repo le rend lent.
+- **Windows** : l'écriture sera vérifiée par les tests de la CI (sans
+  moteur), pas encore lancée ; `writes = true` refusé hors Unix.
+- **Ce dépôt** : son `trusted.toml` n'a pas de commande `writes = true`.
+  En ajouter une (par exemple `fmt-fix`) changerait le manifeste approuvé,
+  donc demanderait une nouvelle approbation par l'humain.
+
+### Démo de sortie
+
+- **Sans moteur** (`phase4_ecriture.rs`, macOS en local, Linux et Windows
+  dans la CI) : `grep` trouve le bug, `cat` le lit, `sed -i` le corrige,
+  `grep -F` vérifie.
+- **Avec moteur** (`phase2_trusted.rs`, Docker Desktop sur macOS, CI
+  Linux) : `trusted test` rouge (`kind: exit`), lecture, `sed -i`,
+  `trusted test` vert.
+- **Zones protégées** : par toutes les commandes d'écriture (`>`, `>>`,
+  `2>`, `&>`, `tee`, `sed -i`, `rm`, `mv`, `mkdir`), y compris en
+  majuscules et dans une suite `&&` : refus, fichiers intacts.
