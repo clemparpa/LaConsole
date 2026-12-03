@@ -398,11 +398,11 @@ l'utilisateur :
    seules correspondances sont sensibles donne la mention des fichiers
    sensibles ignorés, pas ce message.
 
-### Reste avant la clôture
+### Vérifications avant la clôture (2026-12-03)
 
-- CI de PR sur Linux, macOS et Windows : jamais lancée sur cette branche
-  (rien n'est poussé). Les tests Windows (noms piégés, `:`) n'ont tourné
-  nulle part.
-- Nightly : correctifs faits, à confirmer par un vrai run, notamment le score
-  de mutation (81 % au dernier run complet, seuil 80 %).
-- État des lieux 02, après ces vérifications.
+- CI de PR (#48) verte sur Linux, macOS et Windows ; un test sensible aux fins
+  de ligne corrigé par `.gitattributes` (`6bb07a4`).
+- Nightly sur `refondation` verte : fuzz sans erreur, mutation 88,6 %. La
+  nightly planifiée tourne sur `main` et restera rouge jusqu'à la fusion
+  (décision du 2026-12-03).
+- État des lieux 02 : `docs/phases/etat-des-lieux/02-avant-phase-2.md`.
