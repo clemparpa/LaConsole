@@ -825,3 +825,73 @@ fn orphans_of_a_dead_console_are_removed() {
     }
     console.close();
 }
+
+/// D4.7 : `writes = true` donne le repo en écriture à la commande ; les zones
+/// protégées restent en lecture seule, et une zone créée ou déplacée est
+/// signalée par un refus. Sans `writes`, le repo reste en lecture seule.
+#[test]
+fn writable_commands_keep_protected_zones() {
+    if !docker_tests_enabled() {
+        return;
+    }
+    let sh = |name: &str, script: &str, writes: bool| {
+        format!(
+            "[commands.{name}]\ndescription = \"{name}\"\nprogram = \"sh\"\n\
+             args = [\"-c\", \"{script}\"]\ntimeout_secs = 60\nwrites = {writes}\n\n"
+        )
+    };
+    let manifest = format!(
+        "version = 2\n\n{}{}{}{}[container]\nimage = \"alpine:3.20\"\nvolumes = [\"target\"]\n",
+        sh(
+            "fix",
+            "echo fixed > src.txt; for f in la-console.toml trusted.toml .git/config \
+             web/app.lock; do echo hack > $f; done; true",
+            true
+        ),
+        sh("check", "echo fixed > src.txt", false),
+        sh("leak", "echo x > .env.new", true),
+        sh("move", "mv web web2", true),
+    );
+    let (repo, _cleanup) = approved_repo(&manifest);
+    let config = std::fs::read_to_string(repo.root.join("la-console.toml"))
+        .unwrap()
+        .replace(
+            "patterns = []\n\n[write_limits]",
+            "patterns = [\"/web/app.lock\"]\n\n[write_limits]",
+        );
+    std::fs::write(repo.root.join("la-console.toml"), &config).unwrap();
+    repo.write("src.txt", "old\n");
+    repo.write(".git/config", "orig\n");
+    repo.write("web/app.lock", "orig\n");
+    let manifest_before = std::fs::read_to_string(repo.root.join("trusted.toml")).unwrap();
+    let read = |rel: &str| std::fs::read_to_string(repo.root.join(rel)).unwrap();
+
+    let mut console = repo.console(None, &[]);
+    let resp = console.exec("trusted check");
+    assert_eq!(
+        resp["kind"], "exit",
+        "sans writes, repo en lecture seule : {resp}"
+    );
+    assert_eq!(read("src.txt"), "old\n");
+
+    let resp = console.exec("trusted fix");
+    assert_eq!(resp["ok"], true, "{resp}");
+    assert_eq!(read("src.txt"), "fixed\n");
+    assert_eq!(read("la-console.toml"), config);
+    assert_eq!(read("trusted.toml"), manifest_before);
+    assert_eq!(read(".git/config"), "orig\n");
+    assert_eq!(read("web/app.lock"), "orig\n");
+
+    assert_denied(&console.exec("trusted leak"), "créée : .env.new");
+    assert_denied(&console.exec("trusted move"), "web/app.lock");
+    console.close();
+
+    // Un lien dur vers une zone protégée : refus avant de lancer.
+    std::fs::remove_file(repo.root.join(".env.new")).unwrap();
+    std::fs::rename(repo.root.join("web2"), repo.root.join("web")).unwrap();
+    std::fs::hard_link(repo.root.join(".git/config"), repo.root.join("cfg")).unwrap();
+    let mut console = repo.console(None, &[]);
+    assert_denied(&console.exec("trusted fix"), "lien dur");
+    assert_eq!(read(".git/config"), "orig\n");
+    console.close();
+}

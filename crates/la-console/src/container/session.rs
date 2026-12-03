@@ -15,11 +15,13 @@ use super::engine::{Engine, EngineError};
 use super::lockfiles::{changed, digests};
 use super::manifest::{check_dockerfile, Manifest, DOCKERFILE, MANIFEST_FILE};
 use super::plan::{
-    container_user, find_sensitive, home_volume, run_args, volume_name, Network, RunSpec, LABEL,
-    LABEL_PID, LABEL_REPO,
+    container_user, find_sensitive, home_volume, run_args, volume_name, Network, Overlays, RunSpec,
+    LABEL, LABEL_PID, LABEL_REPO,
 };
+use super::writable::Zones;
 use crate::commands::ExecError;
 use crate::config::{Config, ContainerLimits, Sensibles};
+use crate::protected::Protected;
 use crate::resolve::Resolver;
 use crate::sink::sensitive_match;
 
@@ -51,6 +53,8 @@ pub struct Session {
     key: String,
     state: State,
     sensibles: Sensibles,
+    /// Motifs `[protected_files]` de `la-console.toml` (D4.4).
+    protected_patterns: Vec<String>,
     limits: Option<ContainerLimits>,
     engine: Engine,
     store: Option<Store>,
@@ -83,6 +87,7 @@ impl Session {
             key,
             state,
             sensibles: config.sensibles.clone(),
+            protected_patterns: config.protected_patterns.clone(),
             limits: config.container_limits.clone(),
             engine,
             store,
@@ -166,16 +171,50 @@ impl Session {
             ))
         })?;
         self.check_lockfiles(&manifest.container.lockfiles)?;
-        self.launch(
-            image,
-            &cmd.program,
-            &args,
-            &cmd.env,
-            Network::None,
-            Duration::from_secs(cmd.timeout_secs),
-            max_output,
-            &format!("trusted {name}"),
-        )
+        let what = format!("trusted {name}");
+        let launch = |writable: Option<&Zones>| {
+            self.launch(
+                image,
+                &cmd.program,
+                &args,
+                &cmd.env,
+                Network::None,
+                Duration::from_secs(cmd.timeout_secs),
+                max_output,
+                &what,
+                writable,
+            )
+        };
+        if !cmd.writes {
+            return launch(None);
+        }
+        // D4.7 : repo inscriptible, zones relevées avant et après.
+        let protected = self.protected(manifest)?;
+        let volumes = &manifest.container.volumes;
+        let scan = || {
+            Zones::scan(&self.root, &protected, &self.sensibles, volumes)
+                .map_err(|err| ExecError::Denied(format!("{what} : {err}")))
+        };
+        check_hardlinks(&self.root, &protected, &self.sensibles, volumes, &what)?;
+        let before = scan()?;
+        let outcome = launch(Some(&before));
+        let changes = before.changes(&scan()?);
+        if !changes.is_empty() {
+            return Err(ExecError::Denied(format!(
+                "{what} a tourné avec le repo inscriptible et a touché des zones \
+                 protégées ou sensibles (la console ne peut pas l'annuler, prévenez \
+                 l'humain) : {}",
+                changes.join(" ; ")
+            )));
+        }
+        outcome
+    }
+
+    /// Zones protégées du repo : `[protected_files]` et lockfiles du
+    /// manifeste approuvé (D4.4).
+    fn protected(&self, manifest: &Manifest) -> Result<Protected, ExecError> {
+        Protected::new(&self.protected_patterns, &manifest.container.lockfiles)
+            .map_err(|err| ExecError::Denied(err.to_string()))
     }
 
     /// Valeur d'un argument `path` (D3.2, D3.11) : relative, dans le repo,
@@ -275,6 +314,7 @@ impl Session {
             INSTALL_TIMEOUT,
             self.max_output,
             "install",
+            None,
         )?;
         if outcome.code == 0 {
             self.store()
@@ -295,6 +335,7 @@ impl Session {
         timeout: Duration,
         max_output: usize,
         what: &str,
+        writable: Option<&Zones>,
     ) -> Result<Outcome, ExecError> {
         let (manifest, _) = self.ready()?;
         let limits = self.limits.as_ref().ok_or_else(|| {
@@ -324,6 +365,7 @@ impl Session {
             ExecError::Denied(format!("recouvrement des fichiers sensibles : {err}"))
         })?;
         let (empty_file, empty_dir) = self.empty_mounts()?;
+        let no_zones = Overlays::default();
         let pid = std::process::id();
         let name = format!(
             "la-console-{}-{pid}-{}",
@@ -341,6 +383,8 @@ impl Session {
             env,
             volumes,
             overlays: &overlays,
+            writable: writable.is_some(),
+            protected: writable.map(|zones| &zones.protected).unwrap_or(&no_zones),
             empty_file: &empty_file,
             empty_dir: &empty_dir,
             limits,
@@ -603,6 +647,38 @@ fn process_alive(pid: u32) -> bool {
             .status()
             .map(|status| status.success())
             .unwrap_or(true)
+    }
+}
+
+/// Refuse un repo inscriptible où un fichier ordinaire partage son contenu
+/// avec une zone protégée ou sensible (lien dur) ; hors Unix, `writes = true`
+/// est refusé (D4.7, non vérifié sous Windows).
+fn check_hardlinks(
+    root: &Path,
+    protected: &Protected,
+    sensibles: &Sensibles,
+    volumes: &[String],
+    what: &str,
+) -> Result<(), ExecError> {
+    #[cfg(unix)]
+    {
+        let shared = super::writable::shared_hardlinks(root, protected, sensibles, volumes)
+            .map_err(|err| ExecError::Denied(format!("{what} : {err}")))?;
+        if shared.is_empty() {
+            return Ok(());
+        }
+        Err(ExecError::Denied(format!(
+            "{what} : `writes = true` refusé, ces fichiers partagent leur contenu (lien \
+             dur) avec une zone protégée ou sensible : {}",
+            shared.join(", ")
+        )))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (root, protected, sensibles, volumes);
+        Err(ExecError::Denied(format!(
+            "{what} : `writes = true` n'est pas encore pris en charge sur ce système"
+        )))
     }
 }
 

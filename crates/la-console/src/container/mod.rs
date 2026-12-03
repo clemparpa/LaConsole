@@ -11,3 +11,4 @@ pub mod lockfiles;
 pub mod manifest;
 pub mod plan;
 pub mod session;
+pub mod writable;

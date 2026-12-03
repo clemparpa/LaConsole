@@ -94,6 +94,10 @@ pub struct TrustedCommand {
     /// `"{nom}"`.
     #[serde(default)]
     pub arguments: BTreeMap<String, super::arguments::Argument>,
+    /// Repo inscriptible pour cette commande (D4.7) : zones protégées en
+    /// lecture seule, changements de zones détectés après coup.
+    #[serde(default)]
+    pub writes: bool,
 }
 
 /// Le conteneur commun à toutes les commandes.

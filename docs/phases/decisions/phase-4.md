@@ -87,6 +87,25 @@ Statut : décisions tranchées le 2026-12-03, implémentation à venir.
   n'existent pas encore au lancement, les liens durs vers une zone
   protégée, et les lockfiles réécrits par la commande (refus de `trusted`
   jusqu'au prochain `install`).
+- **Précision (2026-12-03)** : le montage ne peut pas empêcher une commande
+  `writes = true` de **créer** une zone absente (un nouveau `.env.local`)
+  ni de **déplacer** une zone en renommant un dossier parent. Options
+  présentées : copie du repo puis application par la console ; montage et
+  détection ; report. **Choix : montage et détection.**
+  - Zones protégées existantes remontées en lecture seule avec leur
+    contenu ; fichiers sensibles toujours recouverts par le vide.
+  - Avant la commande : refus si un fichier du repo partage son contenu
+    (lien dur) avec une zone protégée ou sensible. Les nouveaux liens durs
+    sont impossibles (le système refuse un lien d'un montage à l'autre).
+  - Avant et après : zones protégées et sensibles relevées ; une zone
+    créée, déplacée ou remplacée donne un refus qui le dit. La console ne
+    peut pas annuler : **exception au critère de sortie**, limitée aux
+    commandes que l'humain a marquées `writes = true`.
+  - Les écritures de la commande ne comptent pas dans le quota de la
+    requête (elles sont bornées par le délai et les limites du conteneur).
+  - Hors Unix, `writes = true` est refusé (non vérifié sous Windows).
+  - Un lockfile est une zone protégée : la commande ne peut pas le
+    réécrire.
 
 ## D4.8 — Démo Windows
 

@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 
 use super::manifest::{TIMEOUT_MARGIN_SECS, TIMEOUT_PROGRAM};
 use crate::config::{ContainerLimits, Sensibles};
+use crate::protected::Protected;
 
 /// Point de montage du repo dans le conteneur, et dossier de travail.
 pub const WORKDIR: &str = "/work";
@@ -67,14 +68,31 @@ pub fn find_sensitive(
     sensibles: &Sensibles,
     volumes: &[String],
 ) -> Result<Overlays, String> {
+    find(root, volumes, "fichiers sensibles", |rel, is_dir| {
+        sensibles.is_sensitive(rel, is_dir)
+    })
+}
+
+/// Comme [`find_sensitive`], pour les zones protégées en écriture (D4.4) :
+/// remontées en lecture seule quand le repo est inscriptible (D4.7).
+pub fn find_protected(
+    root: &Path,
+    protected: &Protected,
+    volumes: &[String],
+) -> Result<Overlays, String> {
+    find(root, volumes, "zones protégées", |rel, is_dir| {
+        protected.is_protected(rel, is_dir)
+    })
+}
+
+fn find(
+    root: &Path,
+    volumes: &[String],
+    what: &str,
+    matches: impl Fn(&str, bool) -> bool,
+) -> Result<Overlays, String> {
     let mut overlays = Overlays::default();
-    let skip: Vec<PathBuf> = volumes.iter().map(|v| root.join(v)).collect();
-    let mut walker = ignore::WalkBuilder::new(root);
-    walker
-        .standard_filters(false)
-        .follow_links(false)
-        .filter_entry(move |entry| !skip.iter().any(|dir| entry.path() == dir));
-    for entry in walker.build() {
+    for entry in walk(root, volumes) {
         let entry = entry.map_err(|err| format!("parcours du repo : {err}"))?;
         if entry.depth() == 0 {
             continue;
@@ -87,7 +105,7 @@ pub fn find_sensitive(
             continue;
         }
         let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
-        if !sensibles.is_sensitive(&rel, is_dir) {
+        if !matches(&rel, is_dir) {
             continue;
         }
         if is_dir {
@@ -97,15 +115,25 @@ pub fn find_sensitive(
         }
         if overlays.files.len() + overlays.dirs.len() > MAX_OVERLAYS {
             return Err(format!(
-                "plus de {MAX_OVERLAYS} fichiers sensibles à recouvrir : regroupez-les \
-                 dans un dossier sensible"
+                "plus de {MAX_OVERLAYS} {what} à recouvrir : regroupez-les dans un dossier"
             ));
         }
     }
     Ok(overlays)
 }
 
-fn relative(root: &Path, path: &Path) -> Result<String, String> {
+/// Parcours complet du repo, liens non suivis, volumes sautés.
+pub(crate) fn walk(root: &Path, volumes: &[String]) -> ignore::Walk {
+    let skip: Vec<PathBuf> = volumes.iter().map(|v| root.join(v)).collect();
+    let mut walker = ignore::WalkBuilder::new(root);
+    walker
+        .standard_filters(false)
+        .follow_links(false)
+        .filter_entry(move |entry| !skip.iter().any(|dir| entry.path() == dir));
+    walker.build()
+}
+
+pub(crate) fn relative(root: &Path, path: &Path) -> Result<String, String> {
     let rel = path
         .strip_prefix(root)
         .map_err(|_| format!("chemin hors du repo : {}", path.display()))?;
@@ -146,6 +174,11 @@ pub struct RunSpec<'a> {
     pub env: &'a BTreeMap<String, String>,
     pub volumes: &'a [String],
     pub overlays: &'a Overlays,
+    /// Repo inscriptible (`writes = true`, D4.7) : les zones protégées
+    /// existantes, `protected`, sont remontées en lecture seule avec leur
+    /// contenu. Sinon tout le repo est en lecture seule.
+    pub writable: bool,
+    pub protected: &'a Overlays,
     /// Fichier vide et dossier vide de l'hôte, montés sur les chemins
     /// sensibles.
     pub empty_file: &'a Path,
@@ -170,8 +203,12 @@ fn field(key: &str, value: &str) -> String {
 }
 
 fn bind(src: &Path, dst: &str) -> String {
+    format!("{},readonly", bind_rw(src, dst))
+}
+
+fn bind_rw(src: &Path, dst: &str) -> String {
     format!(
-        "type=bind,{},{},readonly",
+        "type=bind,{},{}",
         field("src", &src.to_string_lossy()),
         field("dst", dst)
     )
@@ -207,7 +244,11 @@ pub fn run_args(spec: &RunSpec) -> Vec<OsString> {
         format!("--pids-limit={}", spec.limits.pids),
         format!("--cpus={}", spec.limits.cpus),
         "--mount".into(),
-        bind(spec.root, WORKDIR),
+        if spec.writable {
+            bind_rw(spec.root, WORKDIR)
+        } else {
+            bind(spec.root, WORKDIR)
+        },
     ]);
     for volume in spec.volumes {
         args.push("--mount".into());
@@ -222,6 +263,18 @@ pub fn run_args(spec: &RunSpec) -> Vec<OsString> {
         "type=volume,src={},dst={HOME}",
         home_volume(spec.key)
     ));
+    if spec.writable {
+        // Les zones protégées gardent leur contenu, en lecture seule ; un
+        // chemin aussi sensible reste recouvert par le vide, plus bas.
+        let sensitive =
+            |rel: &String| spec.overlays.files.contains(rel) || spec.overlays.dirs.contains(rel);
+        for rel in spec.protected.files.iter().chain(&spec.protected.dirs) {
+            if !sensitive(rel) {
+                args.push("--mount".into());
+                args.push(bind(&spec.root.join(rel), &in_workdir(rel)));
+            }
+        }
+    }
     for file in &spec.overlays.files {
         args.push("--mount".into());
         args.push(bind(spec.empty_file, &in_workdir(file)));
@@ -283,6 +336,16 @@ mod tests {
     }
 
     fn args_of(network: Network, overlays: &Overlays) -> Vec<String> {
+        args_with(network, overlays, None)
+    }
+
+    /// `protected` : `Some` pour un repo inscriptible.
+    fn args_with(
+        network: Network,
+        overlays: &Overlays,
+        protected: Option<&Overlays>,
+    ) -> Vec<String> {
+        let none = Overlays::default();
         let env = BTreeMap::from([("RUST_BACKTRACE".to_string(), "1".to_string())]);
         let spec = RunSpec {
             key: "k",
@@ -295,6 +358,8 @@ mod tests {
             env: &env,
             volumes: &["target".to_string()],
             overlays,
+            writable: protected.is_some(),
+            protected: protected.unwrap_or(&none),
             empty_file: Path::new("/cfg/empty-file"),
             empty_dir: Path::new("/cfg/empty-dir"),
             limits: &limits(),
@@ -379,6 +444,48 @@ mod tests {
             &args,
             "type=volume,src=la-console-k-home,dst=/home/la-console"
         ));
+    }
+
+    // `writes = true` est refusé hors Unix (D4.7) ; chemins de l'hôte en `/`.
+    #[cfg(unix)]
+    #[test]
+    fn writable_repo_keeps_protected_zones_read_only() {
+        let sensitive = Overlays {
+            files: vec![".env".into()],
+            dirs: vec![],
+        };
+        let protected = Overlays {
+            files: vec!["la-console.toml".into(), ".env".into()],
+            dirs: vec![".git".into()],
+        };
+        let args = args_with(Network::None, &sensitive, Some(&protected));
+        assert!(
+            has(&args, "type=bind,\"src=/repo,x\",dst=/work"),
+            "{args:?}"
+        );
+        assert!(!has(&args, "type=bind,\"src=/repo,x\",dst=/work,readonly"));
+        assert!(has(
+            &args,
+            "type=bind,\"src=/repo,x/la-console.toml\",dst=/work/la-console.toml,readonly"
+        ));
+        assert!(has(
+            &args,
+            "type=bind,\"src=/repo,x/.git\",dst=/work/.git,readonly"
+        ));
+        // Le fichier sensible reste recouvert par le vide, une seule fois.
+        let env_mounts: Vec<&String> = args
+            .iter()
+            .filter(|a| a.ends_with("dst=/work/.env,readonly"))
+            .collect();
+        assert_eq!(
+            env_mounts,
+            ["type=bind,src=/cfg/empty-file,dst=/work/.env,readonly"]
+        );
+        // Le reste du durcissement ne change pas.
+        assert!(has(&args, "--read-only") && has(&args, "--network=none"));
+        // Sans `writes`, les zones protégées ne sont pas montées à part.
+        let args = args_of(Network::None, &sensitive);
+        assert!(!args.iter().any(|a| a.contains("la-console.toml")));
     }
 
     #[test]

@@ -1,0 +1,248 @@
+//! Repo inscriptible pour une commande `writes = true` (décision D4.7).
+//!
+//! Le repo est monté en écriture ; les zones protégées existantes sont
+//! remontées en lecture seule avec leur contenu, les fichiers sensibles
+//! restent recouverts par le vide. Ce montage ne peut pas empêcher deux
+//! choses, que la console **détecte après coup** sans pouvoir les annuler :
+//!
+//! - la création d'une zone protégée ou sensible qui n'existait pas
+//!   (un nouveau `.env.local`, un lockfile absent) ;
+//! - le déplacement d'une zone par le renommage d'un dossier parent
+//!   (`web/` qui contient `web/pnpm-lock.yaml`).
+//!
+//! [`Zones::changes`] compare l'état relevé avant la commande à celui
+//! d'après. Avant de lancer, [`shared_hardlinks`] refuse un repo où un
+//! fichier ordinaire partage son contenu (lien dur) avec une zone : écrire
+//! dans l'un modifierait l'autre.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use super::plan::{find_protected, find_sensitive, Overlays};
+use crate::config::Sensibles;
+use crate::platform::FileId;
+use crate::protected::Protected;
+
+/// Zones protégées et sensibles relevées dans le repo, avec l'identité de
+/// chacune.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Zones {
+    /// Zones protégées existantes, remontées en lecture seule.
+    pub protected: Overlays,
+    ids: BTreeMap<String, Option<FileId>>,
+}
+
+impl Zones {
+    /// Relève les zones du repo `root` (volumes sautés).
+    pub fn scan(
+        root: &Path,
+        protected: &Protected,
+        sensibles: &Sensibles,
+        volumes: &[String],
+    ) -> Result<Self, String> {
+        let mut zones = find_protected(root, protected, volumes)?;
+        let sensitive = find_sensitive(root, sensibles, volumes)?;
+        let ids = zones
+            .files
+            .iter()
+            .chain(&zones.dirs)
+            .chain(&sensitive.files)
+            .chain(&sensitive.dirs)
+            .map(|rel| (rel.clone(), id_of(&root.join(rel))))
+            .collect();
+        // Un lien n'est pas remonté : le moteur suivrait sa cible sur
+        // l'hôte, peut-être hors du repo. Il reste relevé dans `ids`.
+        let is_link = |rel: &String| {
+            std::fs::symlink_metadata(root.join(rel)).map_or(true, |meta| meta.is_symlink())
+        };
+        zones.files.retain(|rel| !is_link(rel));
+        zones.dirs.retain(|rel| !is_link(rel));
+        Ok(Self {
+            protected: zones,
+            ids,
+        })
+    }
+
+    /// Ce qui a changé entre `self` (avant) et `after` : zones créées,
+    /// déplacées ou supprimées, remplacées. Vide si rien n'a bougé.
+    pub fn changes(&self, after: &Zones) -> Vec<String> {
+        let mut out = Vec::new();
+        for (rel, id) in &self.ids {
+            match after.ids.get(rel) {
+                None => out.push(format!("déplacée ou supprimée : {rel}")),
+                Some(now) if now != id => out.push(format!("remplacée : {rel}")),
+                Some(_) => {}
+            }
+        }
+        for rel in after.ids.keys() {
+            if !self.ids.contains_key(rel) {
+                out.push(format!("créée : {rel}"));
+            }
+        }
+        out
+    }
+}
+
+fn id_of(path: &Path) -> Option<FileId> {
+    std::fs::symlink_metadata(path)
+        .ok()
+        .and_then(|meta| crate::platform::file_id(&meta))
+}
+
+/// Fichiers du repo hors zones qui partagent leur contenu (lien dur) avec
+/// un fichier d'une zone protégée ou sensible. Parcourt tout le repo,
+/// volumes sautés.
+#[cfg(unix)]
+pub fn shared_hardlinks(
+    root: &Path,
+    protected: &Protected,
+    sensibles: &Sensibles,
+    volumes: &[String],
+) -> Result<Vec<String>, String> {
+    use std::collections::{BTreeSet, HashSet};
+    use std::os::unix::fs::MetadataExt;
+    let mut in_zones: HashSet<(u64, u64)> = HashSet::new();
+    let mut outside: Vec<((u64, u64), String)> = Vec::new();
+    for entry in super::plan::walk(root, volumes) {
+        let entry = entry.map_err(|err| format!("parcours du repo : {err}"))?;
+        if !entry.file_type().is_some_and(|t| t.is_file()) {
+            continue;
+        }
+        let meta = entry
+            .metadata()
+            .map_err(|err| format!("parcours du repo : {err}"))?;
+        if meta.nlink() < 2 {
+            continue;
+        }
+        let rel = super::plan::relative(root, entry.path())?;
+        let id = (meta.dev(), meta.ino());
+        if protected.is_protected(&rel, false) || sensibles.is_sensitive(&rel, false) {
+            in_zones.insert(id);
+        } else {
+            outside.push((id, rel));
+        }
+    }
+    let shared: BTreeSet<String> = outside
+        .into_iter()
+        .filter(|(id, _)| in_zones.contains(id))
+        .map(|(_, rel)| rel)
+        .collect();
+    Ok(shared.into_iter().collect())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn rules() -> (Protected, Sensibles) {
+        (
+            Protected::new(&[], &["web/app.lock".to_string()]).unwrap(),
+            Sensibles::new(&[".env*"]).unwrap(),
+        )
+    }
+
+    fn scan(root: &Path) -> Zones {
+        let (protected, sensibles) = rules();
+        Zones::scan(root, &protected, &sensibles, &["target".to_string()]).unwrap()
+    }
+
+    fn repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::create_dir_all(root.join("web")).unwrap();
+        fs::create_dir_all(root.join("target")).unwrap();
+        fs::write(root.join(".git/config"), "x").unwrap();
+        fs::write(root.join("trusted.toml"), "x").unwrap();
+        fs::write(root.join("web/app.lock"), "x").unwrap();
+        fs::write(root.join("web/.env"), "x").unwrap();
+        fs::write(root.join("src.rs"), "x").unwrap();
+        // Dans un volume : invisible pour le conteneur, ignoré.
+        fs::write(root.join("target/.env"), "x").unwrap();
+        dir
+    }
+
+    #[test]
+    fn scan_lists_existing_protected_zones() {
+        let dir = repo();
+        let zones = scan(dir.path());
+        assert_eq!(zones.protected.dirs, [".git"]);
+        let mut files = zones.protected.files.clone();
+        files.sort();
+        assert_eq!(files, ["trusted.toml", "web/app.lock"]);
+    }
+
+    #[test]
+    fn links_are_watched_but_never_mounted() {
+        let dir = repo();
+        let root = dir.path();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("secret"), "x").unwrap();
+        fs::remove_file(root.join("trusted.toml")).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("secret"), root.join("trusted.toml"))
+            .unwrap();
+        let before = scan(root);
+        assert!(!before.protected.files.contains(&"trusted.toml".to_string()));
+        fs::remove_file(root.join("trusted.toml")).unwrap();
+        fs::write(root.join("trusted.toml"), "y").unwrap();
+        assert_eq!(before.changes(&scan(root)), ["remplacée : trusted.toml"]);
+    }
+
+    #[test]
+    fn nothing_changed_means_no_change() {
+        let dir = repo();
+        let before = scan(dir.path());
+        fs::write(dir.path().join("src.rs"), "y").unwrap();
+        fs::write(dir.path().join("new.rs"), "y").unwrap();
+        assert!(before.changes(&scan(dir.path())).is_empty());
+    }
+
+    #[test]
+    fn created_moved_and_replaced_zones_are_reported() {
+        let dir = repo();
+        let root = dir.path();
+        let before = scan(root);
+        fs::rename(root.join("web"), root.join("web2")).unwrap();
+        fs::create_dir(root.join("web")).unwrap();
+        fs::write(root.join("web/app.lock"), "y").unwrap();
+        fs::write(root.join(".env.local"), "y").unwrap();
+        fs::remove_file(root.join("trusted.toml")).unwrap();
+        let changes = before.changes(&scan(root));
+        assert!(
+            changes.contains(&"remplacée : web/app.lock".to_string()),
+            "{changes:?}"
+        );
+        assert!(
+            changes.contains(&"déplacée ou supprimée : web/.env".to_string()),
+            "{changes:?}"
+        );
+        assert!(
+            changes.contains(&"créée : .env.local".to_string()),
+            "{changes:?}"
+        );
+        assert!(
+            changes.contains(&"déplacée ou supprimée : trusted.toml".to_string()),
+            "{changes:?}"
+        );
+        assert!(
+            changes.contains(&"créée : web2/.env".to_string()),
+            "{changes:?}"
+        );
+    }
+
+    #[test]
+    fn hardlinks_into_zones_are_found() {
+        let dir = repo();
+        let root = dir.path();
+        let (protected, sensibles) = rules();
+        let find =
+            || shared_hardlinks(root, &protected, &sensibles, &["target".to_string()]).unwrap();
+        assert!(find().is_empty());
+        fs::hard_link(root.join("src.rs"), root.join("copy.rs")).unwrap();
+        assert!(find().is_empty(), "lien entre deux fichiers ordinaires");
+        fs::hard_link(root.join(".git/config"), root.join("cfg")).unwrap();
+        fs::hard_link(root.join("web/.env"), root.join("env-copy")).unwrap();
+        assert_eq!(find(), ["cfg", "env-copy"]);
+    }
+}
