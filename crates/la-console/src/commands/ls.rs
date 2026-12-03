@@ -22,14 +22,15 @@ pub(crate) fn run(
             positional.push(arg);
         }
     }
-    let mut paths = collect_names(ctx, positional.iter().copied())?.list;
+    let names = collect_names(ctx, positional.iter().copied())?;
+    let mut stderr = names.notice("ls");
+    let mut code = u16::from(names.has_unmatched());
+    let mut paths = names.list;
     if positional.is_empty() {
         paths.push(".".to_string());
     }
 
     let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-    let mut code = 0u16;
     for path in &paths {
         match list_one(ctx, path, all, &mut stdout) {
             Ok(()) => {}

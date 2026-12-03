@@ -551,7 +551,13 @@ pub(crate) fn run(
     let filters = build_walk_filters(ctx, &opts)?;
 
     let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
+    // Globs sans correspondance ; les fichiers sensibles ignorés (globs et
+    // parcours) sont comptés ensemble à la fin.
+    let mut stderr: Vec<u8> = targets
+        .unmatched
+        .iter()
+        .flat_map(|p| format!("grep: {p}: aucun fichier ne correspond\n").into_bytes())
+        .collect();
     let mut found_any = false;
     let mut global = 0usize;
     let limit = ctx.limits.max_grep_matches;
@@ -577,13 +583,14 @@ pub(crate) fn run(
         }
         found_any |= st.found;
     }
-    for rel in &targets.list {
+    for (rel, &globbed) in targets.list.iter().zip(&targets.globbed) {
         match search_target(
             ctx,
             &filters,
             &mut searcher,
             &matcher,
             rel,
+            globbed,
             opts.all,
             mode,
             opts.only_matching,
@@ -653,6 +660,7 @@ fn search_target(
     searcher: &mut grep::searcher::Searcher,
     matcher: &grep::regex::RegexMatcher,
     rel: &str,
+    globbed: bool,
     all: bool,
     mode: OutMode,
     only_matching: bool,
@@ -663,6 +671,14 @@ fn search_target(
 ) -> Result<FileStats, ExecError> {
     let target = match open_read(ctx, rel)? {
         Opened::File(opened) => {
+            // Un fichier trouvé par un glob vient d'un parcours : trop gros,
+            // il est ignoré avec une mention ; nommé, il donne `limit`.
+            if globbed && opened.len > ctx.limits.max_grep_file_bytes as u64 {
+                return Ok(FileStats {
+                    skipped_too_large: 1,
+                    ..FileStats::default()
+                });
+            }
             check_grep_bound(ctx, rel, opened.len)?;
             return search_file(
                 searcher,

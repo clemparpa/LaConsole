@@ -30,7 +30,7 @@ pub(crate) fn read_sources(
     let paths = collect_paths(ctx, path_args.iter().copied())?;
     let mut data = Vec::new();
     let mut stderr = paths.notice(name);
-    let mut code = 0u16;
+    let mut code = u16::from(paths.has_unmatched());
     if paths.reads_input() {
         data.extend_from_slice(input);
     }

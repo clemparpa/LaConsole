@@ -68,6 +68,9 @@ pub(crate) fn run(
     } else {
         let paths = collect_paths(ctx, path_args)?;
         stderr.extend_from_slice(&paths.notice("json"));
+        if paths.has_unmatched() {
+            code = 1;
+        }
         for rel in &paths.list {
             match read_bounded(ctx, rel) {
                 Ok(bytes) => match extract_from_bytes(&bytes, &steps, ctx) {

@@ -105,3 +105,60 @@ fn ls_affiche_toujours_le_nom_des_fichiers_sensibles() {
     assert_denied(&s.exec("ls .aws"), "sensitive file");
     s.close();
 }
+
+#[test]
+fn grep_glob_est_un_parcours_pour_les_gros_fichiers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut huge = "y\n".repeat(5 * MIB + 1);
+    huge.push_str("needle huge\n");
+    std::fs::write(dir.path().join("big.json"), huge).unwrap();
+    std::fs::write(dir.path().join("a.json"), "needle a\n").unwrap();
+    let mut s = Session::start(dir.path());
+    let resp = s.exec("grep needle *.json");
+    assert_eq!(resp["ok"], true, "{resp}");
+    assert!(stdout(&resp).contains("a.json"), "{resp}");
+    assert!(
+        stderr(&resp).contains("1 fichier trop gros ignoré"),
+        "{resp}"
+    );
+    s.close();
+}
+
+#[test]
+fn glob_sans_correspondance_donne_une_erreur() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.json"), "needle a\n").unwrap();
+    let mut s = Session::start(dir.path());
+    for cmd in [
+        "cat *.xyz",
+        "head *.xyz",
+        "ls *.xyz",
+        "json . *.xyz",
+        "sed s/a/b/ *.xyz",
+    ] {
+        let resp = s.exec(cmd);
+        assert_eq!(resp["code"], 1, "{cmd}: {resp}");
+        assert!(
+            stderr(&resp).contains("*.xyz: aucun fichier ne correspond"),
+            "{cmd}: {resp}"
+        );
+        assert_eq!(stdout(&resp), "", "{cmd}: {resp}");
+    }
+    // Les autres arguments sont quand même traités.
+    let resp = s.exec("grep needle *.json *.yaml");
+    assert!(stdout(&resp).contains("a.json"), "{resp}");
+    assert!(
+        stderr(&resp).contains("*.yaml: aucun fichier ne correspond"),
+        "{resp}"
+    );
+    // Un glob dont tous les fichiers sont sensibles n'est pas « sans
+    // correspondance » : la mention des fichiers ignorés suffit.
+    std::fs::write(dir.path().join(".env"), "S=1\n").unwrap();
+    let resp = s.exec("cat .env*");
+    assert!(!stderr(&resp).contains("aucun fichier"), "{resp}");
+    assert!(
+        stderr(&resp).contains("1 fichier sensible ignoré"),
+        "{resp}"
+    );
+    s.close();
+}

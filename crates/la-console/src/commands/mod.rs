@@ -607,6 +607,10 @@ pub(crate) struct Paths {
     pub operands: usize,
     /// Fichiers sensibles retirés de l'expansion d'un glob (D1.4).
     pub skipped_sensitive: usize,
+    /// `globbed[i]` : `list[i]` vient d'un glob, donc d'un parcours.
+    pub globbed: Vec<bool>,
+    /// Globs qui n'ont trouvé aucun fichier.
+    pub unmatched: Vec<String>,
 }
 
 impl Paths {
@@ -615,9 +619,25 @@ impl Paths {
         self.operands == 0
     }
 
-    /// Mention sur stderr des fichiers sensibles ignorés, s'il y en a.
+    /// Vrai si un glob n'a trouvé aucun fichier : la commande finit en
+    /// erreur (code 1), après avoir traité les autres arguments.
+    pub fn has_unmatched(&self) -> bool {
+        !self.unmatched.is_empty()
+    }
+
+    /// Lignes pour stderr : globs sans correspondance, puis fichiers
+    /// sensibles ignorés.
     pub fn notice(&self, name: &str) -> Vec<u8> {
-        skipped_notice(name, self.skipped_sensitive, Skipped::Sensitive).into_bytes()
+        let mut out = String::new();
+        for pattern in &self.unmatched {
+            out.push_str(&format!("{name}: {pattern}: aucun fichier ne correspond\n"));
+        }
+        out.push_str(&skipped_notice(
+            name,
+            self.skipped_sensitive,
+            Skipped::Sensitive,
+        ));
+        out.into_bytes()
     }
 }
 
@@ -667,11 +687,14 @@ fn collect<'a>(
         list: Vec::new(),
         operands: 0,
         skipped_sensitive: 0,
+        globbed: Vec::new(),
+        unmatched: Vec::new(),
     };
     for arg in args {
         paths.operands += 1;
         if !arg.glob {
             paths.list.push(arg.text.clone());
+            paths.globbed.push(false);
             continue;
         }
         let matches = expand_globs(ctx.resolver.root(), &arg.text, ctx.limits.max_glob_matches)
@@ -682,12 +705,16 @@ fn collect<'a>(
                 crate::parse::ParseError::GlobDenied(_) => ExecError::Denied(err.to_string()),
                 _ => ExecError::Fail(err.to_string()),
             })?;
+        if matches.is_empty() {
+            paths.unmatched.push(arg.text.clone());
+        }
         for rel in matches {
             let is_dir = ctx.resolver.root().join(&rel).is_dir();
             if skip_sensitive && ctx.sensibles.is_sensitive(&rel, is_dir) {
                 paths.skipped_sensitive += 1;
             } else {
                 paths.list.push(rel);
+                paths.globbed.push(true);
             }
         }
     }
