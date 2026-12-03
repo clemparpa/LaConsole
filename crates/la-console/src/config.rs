@@ -45,6 +45,51 @@ struct RawConfig {
     sensitive_files: RawSensitiveFiles,
     #[serde(default)]
     secret_masking: RawSecretMasking,
+    #[serde(default)]
+    container_limits: Option<ContainerLimits>,
+}
+
+/// Limites de chaque conteneur lancé par `trusted` (décision D2.10 de la
+/// phase 2). Écrites par `la-console init`, modifiables.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContainerLimits {
+    /// Mémoire, swap compris, en Mio.
+    pub memory_mib: u64,
+    /// Nombre maximal de processus et de fils d'exécution.
+    pub pids: u64,
+    /// Nombre de CPU (décimal accepté).
+    #[serde(deserialize_with = "number")]
+    pub cpus: f64,
+}
+
+fn number<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Number {
+        Int(i64),
+        Float(f64),
+    }
+    Ok(match Number::deserialize(deserializer)? {
+        Number::Int(n) => n as f64,
+        Number::Float(x) => x,
+    })
+}
+
+impl ContainerLimits {
+    fn check(&self) -> Result<(), ConfigError> {
+        let bad = |what: &str| Err(ConfigError::Invalid(format!("[container_limits] : {what}")));
+        if self.memory_mib < 64 {
+            return bad("`memory_mib` doit valoir au moins 64");
+        }
+        if self.pids < 16 {
+            return bad("`pids` doit valoir au moins 16");
+        }
+        if !(self.cpus.is_finite() && self.cpus >= 0.01) {
+            return bad("`cpus` doit valoir au moins 0.01");
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -78,6 +123,9 @@ pub struct Config {
     pub sensibles: Sensibles,
     /// Formats de secrets masqués dans les sorties (D1.9).
     pub secret_formats: crate::mask::SecretFormats,
+    /// Limites des conteneurs de `trusted` (D2.10) ; absentes d'un fichier
+    /// écrit avant la phase 2.
+    pub container_limits: Option<ContainerLimits>,
 }
 
 impl Config {
@@ -98,7 +146,11 @@ impl Config {
             .iter()
             .filter(|(_, format)| format.enabled)
             .map(|(name, format)| (name.as_str(), format.pattern.as_str()));
+        if let Some(limits) = &raw.container_limits {
+            limits.check()?;
+        }
         Ok(Self {
+            container_limits: raw.container_limits.clone(),
             sensibles: Sensibles::new(&patterns)?,
             secret_formats: crate::mask::SecretFormats::new(formats)
                 .map_err(ConfigError::Invalid)?,
@@ -397,6 +449,47 @@ mod tests {
         assert!(Config::parse(&bad).is_err());
         let unknown = format!("{base}[secret_masking.formats.x]\npattern = 'a'\nother = 1\n");
         assert!(Config::parse(&unknown).is_err());
+    }
+
+    #[test]
+    fn default_container_limits_are_written() {
+        let limits = Config::parse(DEFAULT_CONFIG).unwrap().container_limits;
+        assert_eq!(
+            limits,
+            Some(ContainerLimits {
+                memory_mib: 4096,
+                pids: 1024,
+                cpus: 2.0
+            })
+        );
+    }
+
+    #[test]
+    fn container_limits_are_optional_and_validated() {
+        let base = "[sensitive_files]\npatterns = []\n";
+        assert_eq!(Config::parse(base).unwrap().container_limits, None);
+        let with = |body: &str| Config::parse(&format!("{base}[container_limits]\n{body}\n"));
+        let ok = with("memory_mib = 512\npids = 64\ncpus = 1").unwrap();
+        assert_eq!(ok.container_limits.unwrap().cpus, 1.0);
+        assert_eq!(
+            with("memory_mib = 512\npids = 64\ncpus = 0.5")
+                .unwrap()
+                .container_limits
+                .unwrap()
+                .cpus,
+            0.5
+        );
+        for bad in [
+            "memory_mib = 63\npids = 64\ncpus = 1",
+            "memory_mib = 512\npids = 15\ncpus = 1",
+            "memory_mib = 512\npids = 64\ncpus = 0",
+            "memory_mib = 512\npids = 64\ncpus = nan",
+            "memory_mib = 512\npids = 64",
+            "memory_mib = 512\npids = 64\ncpus = 1\nother = 1",
+            "memory_mib = -1\npids = 64\ncpus = 1",
+        ] {
+            assert!(with(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

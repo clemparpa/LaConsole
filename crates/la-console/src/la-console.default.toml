@@ -88,3 +88,11 @@ pattern = '\bAIza[0-9A-Za-z_-]{35}'
 
 [secret_masking.formats.npm-token]
 pattern = '\bnpm_[A-Za-z0-9]{36}\b'
+
+[container_limits]
+# Limites de chaque conteneur lancé par `trusted` (commandes du projet, dans
+# un conteneur sans réseau). `timeout_secs` se règle par commande, dans
+# `trusted.toml`.
+memory_mib = 4096  # mémoire, swap compris, en Mio
+pids = 1024        # processus et fils d'exécution
+cpus = 2           # nombre de CPU (décimal accepté, ex. 1.5)
