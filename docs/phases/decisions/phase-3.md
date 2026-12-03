@@ -3,8 +3,8 @@
 Référence : [état des lieux 03](../etat-des-lieux/03-avant-phase-3.md),
 [spec des phases](../README.md#phase-3--toutes-les-commandes-du-projet).
 
-Statut : **toutes les décisions sont tranchées (2026-12-03)**.
-L'implémentation de la phase 3 peut commencer.
+Statut : **toutes les décisions sont tranchées et implémentées
+(2026-12-03)**. Reste la démo de sortie (voir la fin du document).
 
 | # | Sujet | Statut |
 |---|---|---|
@@ -189,3 +189,50 @@ Décision (2026-12-03) : les trois recommandations ci-dessous.
   pas de substitution au milieu d'une chaîne (`"--file={file}"` refusé).
 - **`path`** : il doit exister (fichier ou dossier), dans
   le repo, hors des volumes.
+
+## Implémentation (2026-12-03)
+
+Commits sur `refondation`, chacun testé (fmt, clippy, tests du workspace,
+tests réels du conteneur sur Docker Desktop) :
+
+| Décision | Commit | Contenu |
+|---|---|---|
+| D3.8 | `50257ec` | `trusted.rs` v1 retiré, avec les primitives de shell hôte de `platform` |
+| D3.1 | `06f4bc7` | noms libres, section `trusted` de `help` |
+| D3.2, D3.11 | `f53b6d7` | arguments `path`, `choice`, `int`, `flag` (module `container/arguments.rs`) |
+| D3.7 | `ccc4b5e` | `timeout` busybox copié dans l'image, refus sans la ligne |
+| D3.7 | `0026146` | `approve` supprime les anciennes images, `clean --images` |
+| D3.4 bis | `2e4e824` | `lockfiles`, refus de `trusted` jusqu'à `install` |
+| D3.3 | `63e2ff8` | `trusted` en tête de pipe, `2>&1`, `&&`, `;` |
+| D3.9 | `199558a` | `examples/pnpm-demo` et son test de bout en bout (job CI `container`) |
+
+D3.5 (loopback) : vérifié par un test (serveur sur `localhost` joint, extérieur
+coupé). Documentation : `docs/README.md`.
+
+### Constats de l'implémentation
+
+- **Option facultative `--opt valeur`** : ne s'écrit pas avec D3.11
+  (`"--opt={x}"` refusé, `["--opt", "{x}"]` laisse `--opt` seul si `x` est
+  absent). Contournement : une commande à part avec un argument obligatoire
+  (`test-suite` de ce dépôt). À rouvrir si le besoin revient (par exemple une
+  place qui regroupe plusieurs éléments).
+- **pnpm et le repo en lecture seule** : sans `--store-dir` dans le `HOME`
+  du conteneur, pnpm sonde la racine du projet pour y mettre son store et
+  échoue. D'autres installeurs peuvent écrire à la racine : à documenter au
+  cas par cas.
+- **`;` se comporte comme `&&`** (défaut de la phase 1, inchangé) : arrêt au
+  premier échec, seule la sortie de la dernière commande lancée revient.
+- **Glob dans un argument** : refusé même entre quotes (le parseur marque tout
+  mot qui contient `*?[{`) ; un nom de fichier qui contient ces caractères ne
+  peut pas être passé en `path`.
+- **Approbations d'avant la phase 3** : un Dockerfile sans la ligne `timeout`
+  rend `trusted` indisponible jusqu'à sa mise à jour et une nouvelle
+  approbation ; c'est le cas de ce dépôt sur la machine de l'utilisateur.
+
+### Démo de sortie (à faire)
+
+- ce dépôt : `trusted build`, `trusted lint`, `trusted test` (commandes
+  déclarées dans `trusted.toml`), après `approve` et `install` par l'humain ;
+- `examples/pnpm-demo` : construire et tester, puis changement de
+  `pnpm-lock.yaml` → refus → `install` → les tests passent (couvert par le
+  test `pnpm_demo_end_to_end`, à montrer en démo).

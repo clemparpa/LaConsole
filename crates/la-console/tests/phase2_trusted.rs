@@ -377,6 +377,25 @@ image = "alpine:3.20"
     console.close();
 }
 
+/// D3.5 : sans réseau, le loopback interne au conteneur marche (un test
+/// peut démarrer son serveur sur `localhost`) ; l'extérieur reste coupé.
+#[test]
+fn loopback_works_inside_the_container() {
+    if !docker_tests_enabled() {
+        return;
+    }
+    let manifest = SIMPLE_MANIFEST.replace(
+        "cat status.txt; exit $(cat status.txt)",
+        "echo pong | nc -l -p 8080 & sleep 1; nc -w 2 127.0.0.1 8080 </dev/null; \
+         nc -w 2 1.1.1.1 80 </dev/null || echo dehors-coupé",
+    );
+    let (repo, _cleanup) = approved_repo(&manifest);
+    let mut console = repo.console(None, &[]);
+    let resp = console.exec("trusted test");
+    assert_eq!(stdout(&resp), "pong\ndehors-coupé\n", "{resp}");
+    console.close();
+}
+
 /// Arguments typés (D3.2) : chaque valeur arrive à sa place, un argument
 /// facultatif absent disparaît, un `flag` ajoute ses arguments fixes.
 #[test]

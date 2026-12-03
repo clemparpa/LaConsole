@@ -6,15 +6,16 @@ L'agent envoie des commandes en texte — une ligne JSON par commande sur stdin 
 et la console répond en JSON, une ligne par réponse sur stdout.
 
 Le projet se reconstruit par phases ([phases/README.md](phases/README.md)).
-Ce document décrit l'état à la fin de la **phase 2 (Tester)** : une console en
-**lecture seule** qui lance aussi **la commande de test du projet** dans un
-conteneur (`trusted test`).
+Ce document décrit l'état de la **phase 3 (Toutes les commandes du projet)** :
+une console en **lecture seule** qui lance aussi **les commandes du projet
+déclarées par l'humain** (`trusted build`, `trusted test --file …`) dans un
+conteneur.
 
 ## Principes
 
 - **Périmètre absolu** : tout accès fichier est confiné sous un répertoire `root` donné.
-- **Lecture seule** : pas d'écriture, pas de `http`. `trusted test` tourne dans
-  un conteneur où le repo est aussi en lecture seule.
+- **Lecture seule** : pas d'écriture, pas de `http`. `trusted` lance ses
+  commandes dans un conteneur où le repo est aussi en lecture seule.
 - **Fail-closed** : au doute, refuser. Aucun `unsafe`.
 - **Aucun secret dans la console** : elle protège les secrets par la liste des
   fichiers sensibles et par un masquage par format, sans jamais en détenir.
@@ -74,15 +75,17 @@ macOS, Linux et Windows natif.
 - `echo <texte>` ;
 - opérateurs : `|`, `&&`, `;`, redirection d'entrée `<`, `2>&1`, globs.
 
-`trusted test` lance la commande de test du projet (section suivante).
+`trusted <nom> [--arg valeur…]` lance une commande du projet (section
+suivante) ; `help trusted` les liste.
 
 `http`, `sub`, `tee`, `sed -i` et les redirections vers un fichier répondent
 `denied: commande indisponible` (décision D1.5). Leur code reste dans le dépôt
 pour les phases suivantes.
 
-## `trusted test` : la commande de test, dans un conteneur
+## `trusted` : les commandes du projet, dans un conteneur
 
-Décisions : [phases/decisions/phase-2.md](phases/decisions/phase-2.md).
+Décisions : [phase 2](phases/decisions/phase-2.md),
+[phase 3](phases/decisions/phase-3.md).
 
 **Prérequis** : Docker Desktop, ou Rancher Desktop en mode « dockerd (moby) »,
 démarré par l'humain (la console ne démarre jamais le moteur). Sans moteur,
@@ -94,39 +97,82 @@ console marche.
 ```toml
 version = 2
 
-[commands.test]
+[commands.test]                  # nom libre : [a-z][a-z0-9-]*
 description = "Tests du projet"
 program = "cargo"                # cherché dans le PATH de l'image, sans shell
-args = ["test", "--workspace"]
+args = ["test", "--workspace", "{release}", "{filter}"]
 timeout_secs = 900
 env = { RUST_BACKTRACE = "1" }   # valeurs fixes, jamais de secret
+arguments.release = { type = "flag", description = "Profil release", args = ["--release"] }
+arguments.filter = { type = "choice", description = "Groupe de tests", values = ["unit", "e2e"] }
 
-[container]
-image = "rust:1.93"                                  # image de base
-install = { program = "cargo", args = ["fetch"] }   # la-console install
-volumes = ["target"]                                 # dossiers inscriptibles
+[commands.lint]
+description = "Clippy"
+program = "cargo"
+args = ["clippy", "--workspace"]
+timeout_secs = 600
+
+[container]                      # commun à toutes les commandes
+image = "rust:1.93"
+install = { program = "cargo", args = ["fetch", "--locked"] }   # la-console install
+volumes = ["target"]             # dossiers inscriptibles
+lockfiles = ["Cargo.lock"]       # changés : `trusted` refusé jusqu'à install
 ```
 
-Une seule commande (`test`) en phase 2. Champs inconnus refusés.
+Champs inconnus refusés. **Arguments** (D3.2, D3.11), déclarés par l'humain,
+chacun avec une `description` et `required = true` s'il est obligatoire :
+
+- `path` : chemin relatif au repo, qui existe, hors des fichiers sensibles et
+  des volumes, ne commençant pas par `-` ; passé résolu (`./src//a.rs` →
+  `src/a.rs`) ;
+- `choice` : une valeur de `values` ;
+- `int` : entier entre `min` et `max` ;
+- `flag` : présent ou absent ; présent, il ajoute `args`.
+
+Un argument prend la place d'un élément entier `"{nom}"` de `args`, retiré
+s'il est absent ; `"--x={nom}"` est refusé. Pas de texte libre.
 
 **Commandes de l'humain** (absentes du protocole : l'agent ne peut pas les
 lancer) :
 
 - `la-console approve --root <dépôt> [--yes]` : crée `.la-console/Dockerfile`
-  (`FROM <image>`) s'il manque, affiche le manifeste et le Dockerfile, demande
-  confirmation, construit l'image (avec le réseau) puis enregistre l'empreinte
-  des deux fichiers dans le dossier de configuration de l'utilisateur
+  s'il manque, affiche le manifeste et le Dockerfile, demande confirmation,
+  construit l'image (avec le réseau), enregistre l'empreinte des deux
+  fichiers dans le dossier de configuration de l'utilisateur
   (`~/.config/la-console`, `~/Library/Application Support/la-console`,
-  `%APPDATA%\la-console`, ou `$LA_CONSOLE_CONFIG_DIR`). Le Dockerfile reçoit
-  ce que l'humain veut (outils, `ENV`). Toute modification de l'un des deux
+  `%APPDATA%\la-console`, ou `$LA_CONSOLE_CONFIG_DIR`) puis supprime les
+  anciennes images du dépôt. Le Dockerfile reçoit ce que l'humain veut
+  (outils, `ENV`), mais doit garder la ligne qui copie `timeout` (voir plus
+  bas) ; `approve` refuse sans elle. Toute modification de l'un des deux
   fichiers exige une nouvelle approbation.
 - `la-console install --root <dépôt>` : lance `install` dans le conteneur,
-  **avec** le réseau, pour remplir les volumes (dépendances).
-- `la-console clean --root <dépôt>` : supprime les volumes du dépôt.
+  **avec** le réseau, pour remplir les volumes (dépendances) ; si elle
+  réussit, enregistre l'empreinte des `lockfiles`.
+- `la-console clean --root <dépôt> [--images]` : supprime les volumes du
+  dépôt, et ses images avec `--images`.
 
-**Côté agent** : `trusted test`, seul sur la ligne (pipe, redirection, `;`,
-`&&` et arguments refusés). La console a lu le manifeste et le Dockerfile une
-seule fois, au démarrage, et refuse si ces octets ne sont pas approuvés.
+**Côté agent** (D3.3) :
+
+```
+trusted test --release --filter unit
+trusted test 2>&1 | grep -i warning
+trusted lint && trusted test
+```
+
+- `trusted` seule, en tête de pipe, ou dans une suite `&&` / `;` ; chaque
+  commande a son propre délai ;
+- en tête de pipe, sa sortie entre dans le pipe jusqu'à 16 Mio (début et fin
+  gardés) ; si elle échoue, le pipe continue, et la réponse prend son code et
+  `kind: "exit"` ; son stderr reste dans la réponse, sauf avec `2>&1`
+  (stderr ajouté après stdout) ;
+- refusés : redirection vers un fichier, `<`, `trusted` après un `|`, motifs
+  (`*`) dans les arguments ;
+- `trusted` refusé tant qu'aucune installation n'est enregistrée ou si un
+  lockfile a changé : « pnpm-lock.yaml modifié depuis la dernière
+  installation : demandez à l'humain de lancer `la-console install` » ;
+- la console a lu le manifeste et le Dockerfile une seule fois, au
+  démarrage, et refuse si ces octets ne sont pas approuvés ; elle traite une
+  requête à la fois, y compris pendant une longue commande.
 
 **Le conteneur** (un par commande, supprimé à la fin ou au délai) :
 
@@ -136,14 +182,32 @@ seule fois, au démarrage, et refuse si ces octets ne sont pas approuvés.
   qui y est écrit ne revient pas dans le dépôt ;
 - les fichiers et dossiers sensibles sont recouverts par un fichier ou un
   dossier vide ;
-- pas de réseau, aucune capacité, `no-new-privileges`, image en lecture
-  seule, utilisateur non root, socket du moteur jamais monté, limites de
-  `[container_limits]`, aucune variable de l'hôte ;
+- pas de réseau (le loopback interne marche : un test peut démarrer son
+  serveur sur `localhost` ; l'hôte n'est pas joignable), aucune capacité,
+  `no-new-privileges`, image en lecture seule, utilisateur non root, socket
+  du moteur jamais monté, limites de `[container_limits]`, aucune variable de
+  l'hôte ;
+- la commande est lancée par `timeout` (busybox statique copié dans l'image
+  par la ligne `COPY --from=busybox:1.37-musl /bin/busybox
+  /usr/local/lib/la-console/timeout`) : si la console est tuée net, le
+  conteneur s'arrête seul 30 s après le délai ;
 - réponse : stdout et stderr séparés ; au-delà de `--max-output-bytes`, le
   début (20 %) et la fin (80 %) de chaque flux sont gardés, avec le nombre
   d'octets coupés ; secrets masqués ; délai dépassé → `limit` ;
 - les conteneurs d'une console arrêtée brutalement sont supprimés au
   démarrage suivant.
+
+**À savoir** :
+
+- les installeurs qui écrivent à la racine du projet échouent (lecture
+  seule) : pnpm a besoin de `--store-dir=/home/la-console/.pnpm-store`
+  (exemple complet : [examples/pnpm-demo](../examples/pnpm-demo/README.md)) ;
+- la préparation des volumes exige `chown` dans l'image ; la console crée
+  elle-même le point de montage vide d'un volume absent du dépôt ;
+- une option facultative de la forme `--opt valeur` ne s'écrit pas encore :
+  `"--opt={x}"` est refusé, et `["--opt", "{x}"]` laisserait `--opt` seul ;
+- comme pour les autres commandes, `a; b` s'arrête au premier échec et ne
+  rend que la sortie de la dernière commande lancée.
 
 ## Règles de lecture
 
@@ -185,6 +249,7 @@ le code 1, après traitement des autres arguments.
 
 Gate « prêt pour PR » : `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
 
-Tests réels du conteneur (moteur démarré) :
+Tests réels du conteneur (moteur démarré, réseau pour les images et la
+démo pnpm) :
 `LA_CONSOLE_DOCKER_TESTS=1 cargo test -p la-console --test phase2_trusted`
 (lancés par la CI sur Linux).
