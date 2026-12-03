@@ -52,9 +52,23 @@ pub(crate) fn render_all(ctx: &Ctx) -> String {
             out.push_str(&format!("    {syntax}\n"));
         }
     }
+    out.push_str(WRITING);
     out.push_str(&trusted_section(ctx));
     out
 }
+
+/// Section « écriture » de `help` (phase 4).
+const WRITING: &str = "\
+writing files:
+  <cmd> > <path>     replace the file with the output
+  <cmd> >> <path>    append the output
+  <cmd> 2> <path>    replace the file with the errors
+  <cmd> &> <path>    replace the file with output and errors
+  each write is atomic: the file is replaced only once the content is complete.
+  protected paths are never written: .git, la-console.toml, trusted.toml,
+  .la-console/, sensitive files, declared lockfiles and [protected_files].
+  a request writes at most the quota of [write_limits] (all files together).
+";
 
 /// Section `trusted` (D3.1) : les commandes du manifeste, ou la raison de
 /// leur absence ; vide sans session.
@@ -173,7 +187,7 @@ mod tests {
     #[test]
     fn help_on_unavailable_command_is_a_fail() {
         let dir = tempfile::tempdir().unwrap();
-        let err = run_cmd(&dir, "help tee").unwrap_err();
+        let err = run_cmd(&dir, "help http").unwrap_err();
         assert!(matches!(err, ExecError::Fail(m) if m.contains("commande indisponible")));
     }
 
@@ -212,6 +226,6 @@ mod tests {
         assert!(run_cmd(&dir, "help trusted").is_err());
         assert!(!String::from_utf8(run_cmd(&dir, "help").unwrap().stdout)
             .unwrap()
-            .contains("trusted"));
+            .contains("trusted - "));
     }
 }

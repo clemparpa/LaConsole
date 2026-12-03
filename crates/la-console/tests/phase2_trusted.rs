@@ -187,8 +187,8 @@ fn trusted_line_shapes() {
     }
     for (cmd, why) in [
         ("cat a | trusted test", "first command of a pipe"),
-        ("trusted test > out.txt", "redirection vers un fichier"),
-        ("trusted test 2> err.txt", "redirection vers un fichier"),
+        ("trusted test > out.txt", "2>&1"),
+        ("trusted test 2> err.txt", "2>&1"),
         ("trusted test < status.txt", "2>&1"),
         ("trusted test --verbose", "aucun argument"),
         ("trusted build", "« build »"),

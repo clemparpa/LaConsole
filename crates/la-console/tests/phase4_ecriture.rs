@@ -1,0 +1,159 @@
+//! Phase 4 : l'agent écrit dans le repo, par le binaire et le protocole
+//! JSON. Chaque écriture est atomique, bornée par le quota de la requête,
+//! et n'aboutit jamais sur une zone protégée, quelle que soit la commande.
+
+// Les tests créent et relisent leurs fichiers directement.
+#![allow(clippy::disallowed_methods)]
+
+mod common;
+
+use std::fs;
+use std::path::Path;
+
+use common::{assert_denied, ensure_config, stdout, Session};
+
+fn read(root: &Path, rel: &str) -> String {
+    fs::read_to_string(root.join(rel)).unwrap()
+}
+
+fn assert_ok(resp: &serde_json::Value) {
+    assert_eq!(resp["ok"], true, "réponse : {resp}");
+}
+
+#[test]
+fn redirections_sed_and_tee_write_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("a.txt"), "foo bar foo\n").unwrap();
+    fs::create_dir(root.join("src")).unwrap();
+    let mut s = Session::start(root);
+    assert_ok(&s.exec("echo one > out.txt"));
+    assert_ok(&s.exec("echo two >> out.txt"));
+    assert_eq!(read(root, "out.txt"), "one\ntwo\n");
+    // `cat` échoue sur le fichier absent (code 1) ; l'erreur est écrite.
+    assert_eq!(s.exec("cat a.txt missing.txt 2> err.txt")["code"], 1);
+    assert!(read(root, "err.txt").contains("missing.txt"));
+    assert_eq!(s.exec("cat a.txt missing.txt &> all.txt")["code"], 1);
+    let all = read(root, "all.txt");
+    assert!(all.starts_with("foo bar foo\n") && all.contains("missing.txt"));
+    assert_ok(&s.exec("sed -i s/foo/baz/g a.txt"));
+    assert_eq!(read(root, "a.txt"), "baz bar baz\n");
+    let resp = s.exec("cat a.txt | tee src/copy.txt | wc -l");
+    assert_eq!(stdout(&resp).trim(), "1");
+    assert_eq!(read(root, "src/copy.txt"), "baz bar baz\n");
+    // Lire et réécrire le même fichier : le contenu lu est gardé.
+    assert_ok(&s.exec("sort < a.txt > a.txt"));
+    assert_eq!(read(root, "a.txt"), "baz bar baz\n");
+    s.close();
+    let names: Vec<String> = fs::read_dir(root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        names.iter().all(|name| !name.starts_with(".la-console-")),
+        "temporaire laissé : {names:?}"
+    );
+}
+
+/// Critère de sortie : aucune écriture sur une zone protégée n'aboutit, par
+/// aucune commande.
+#[test]
+fn protected_zones_are_never_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ensure_config(root);
+    let config = read(root, "la-console.toml").replace(
+        "patterns = []\n\n[write_limits]",
+        "patterns = [\"/docs/\"]\n\n[write_limits]",
+    );
+    assert!(config.contains("\"/docs/\""));
+    fs::write(root.join("la-console.toml"), &config).unwrap();
+    fs::create_dir_all(root.join(".git/hooks")).unwrap();
+    fs::create_dir_all(root.join(".la-console")).unwrap();
+    fs::create_dir_all(root.join("docs")).unwrap();
+    let protected = [
+        ".git/config",
+        ".git/hooks/pre-commit",
+        "la-console.toml",
+        "trusted.toml",
+        ".la-console/Dockerfile",
+        ".env",
+        "docs/guide.md",
+    ];
+    for rel in protected {
+        if rel != "la-console.toml" {
+            fs::write(root.join(rel), "ORIGINAL\n").unwrap();
+        }
+    }
+    fs::write(root.join("a.txt"), "ORIGINAL\n").unwrap();
+    let mut s = Session::start(root);
+    for rel in protected {
+        for cmd in [
+            format!("echo x > {rel}"),
+            format!("echo x >> {rel}"),
+            format!("cat missing 2> {rel}"),
+            format!("cat a.txt &> {rel}"),
+            format!("cat a.txt | tee {rel}"),
+            format!("sed -i s/ORIGINAL/x/ {rel}"),
+            format!("echo ok && echo x > {rel}"),
+            format!("echo x > ./{}", rel.to_uppercase()),
+        ] {
+            let resp = s.exec(&cmd);
+            assert_eq!(resp["kind"], "denied", "{cmd} : {resp}");
+        }
+    }
+    // Un nouveau fichier dans une zone protégée non plus.
+    assert_denied(&s.exec("echo x > .git/new"), "protected path");
+    assert_denied(&s.exec("echo x > docs/new.md"), "protected path");
+    assert_denied(&s.exec("echo x > app/.env.local"), "sensitive file");
+    s.close();
+    for rel in protected {
+        if rel == "la-console.toml" {
+            assert_eq!(read(root, rel), config);
+        } else {
+            assert_eq!(read(root, rel), "ORIGINAL\n", "{rel} modifié");
+        }
+    }
+    assert!(!root.join(".git/new").exists());
+    assert!(!root.join("docs/new.md").exists());
+}
+
+#[test]
+fn quota_comes_from_the_config_and_spans_the_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ensure_config(root);
+    let config = read(root, "la-console.toml")
+        .replace("max_mib_per_request = 16", "max_mib_per_request = 1");
+    fs::write(root.join("la-console.toml"), config).unwrap();
+    fs::write(root.join("big.txt"), vec![b'x'; 700 * 1024]).unwrap();
+    fs::write(root.join("b.txt"), "ORIGINAL\n").unwrap();
+    let mut s = Session::start(root);
+    let resp = s.exec("cat big.txt > a.txt && cat big.txt > b.txt");
+    assert_eq!(resp["kind"], "limit", "{resp}");
+    assert!(common::stderr(&resp).contains("write quota"), "{resp}");
+    // La première écriture a eu lieu ; la seconde n'a rien touché.
+    assert_eq!(fs::metadata(root.join("a.txt")).unwrap().len(), 700 * 1024);
+    assert_eq!(read(root, "b.txt"), "ORIGINAL\n");
+    // La requête suivante a son propre quota.
+    assert_ok(&s.exec("cat big.txt > b.txt"));
+    s.close();
+}
+
+#[test]
+fn escapes_are_denied() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    fs::create_dir(&root).unwrap();
+    let mut s = Session::start(&root);
+    for cmd in [
+        "echo x > ../out.txt",
+        "echo x > /tmp/la-console-out.txt",
+        "echo x | tee ../out.txt",
+    ] {
+        let resp = s.exec(cmd);
+        assert_eq!(resp["kind"], "denied", "{cmd} : {resp}");
+    }
+    s.close();
+    assert!(!dir.path().join("out.txt").exists());
+}

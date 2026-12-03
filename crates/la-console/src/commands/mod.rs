@@ -412,9 +412,10 @@ pub static COMMANDS: &[CommandSpec] = &[
         name: "sed",
         syntaxes: &[
             "sed s/<pat>/<repl>/[g] <path...>",
+            "sed -i s/<pat>/<repl>/[g] <path...>",
             "sed s/<pat>/<repl>/[g] (no path: pipe stream only, after '|')",
         ],
-        summary: "restricted sed (s///[g] only, ERE): prints transformed content to stdout; without a path, transforms the pipe/`<` input when after '|'",
+        summary: "restricted sed (s///[g] only, ERE): prints transformed content to stdout, or rewrites the files with -i; without a path, transforms the pipe/`<` input when after '|'",
         run: sed::run,
     },
     CommandSpec {
@@ -498,14 +499,14 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
 ];
 
-/// Commandes offertes à l'agent en phase 1 : console en lecture seule
-/// (décision D1.5, `docs/phases/decisions/phase-1.md`). Liste d'autorisation :
-/// toute commande absente est refusée. `http` et `tee` restent dans
-/// [`COMMANDS`] pour les phases suivantes, mais l'agent ne peut pas les
-/// atteindre, et aucune option ne les réactive. `trusted` est traitée par la
-/// console avant ces commandes (`container`).
+/// Commandes offertes à l'agent. Liste d'autorisation : toute commande
+/// absente est refusée. `http` reste dans [`COMMANDS`] pour la phase 5, mais
+/// l'agent ne peut pas l'atteindre, et aucune option ne la réactive.
+/// `trusted` est traitée par la console avant ces commandes (`container`).
+/// Depuis la phase 4, l'écriture est disponible : elle passe toujours par
+/// [`crate::write`].
 pub const AVAILABLE_COMMANDS: &[&str] = &[
-    "cat", "cut", "echo", "grep", "head", "help", "json", "ls", "sed", "sort", "tail", "tr",
+    "cat", "cut", "echo", "grep", "head", "help", "json", "ls", "sed", "sort", "tail", "tee", "tr",
     "uniq", "wc",
 ];
 
@@ -513,12 +514,10 @@ pub fn is_available(name: &str) -> bool {
     AVAILABLE_COMMANDS.contains(&name)
 }
 
-/// Vérifie, avant toute exécution, qu'une ligne n'utilise que ce qui est
-/// disponible en phase 1 : commandes de [`AVAILABLE_COMMANDS`], sans
-/// redirection vers un fichier ni `sed -i`. Appelée par la console sur l'arbre
-/// complet, avant que la moindre commande de la ligne ne s'exécute.
+/// Vérifie, avant toute exécution, qu'une ligne n'utilise que des commandes
+/// de [`AVAILABLE_COMMANDS`]. Appelée par la console sur l'arbre complet,
+/// avant que la moindre commande de la ligne ne s'exécute.
 pub fn check_available(node: &Node) -> Result<(), ExecError> {
-    let unavailable = |what: &str| ExecError::Denied(format!("commande indisponible: {what}"));
     let cmds: Vec<&SimpleCommand> = match node {
         Node::Simple(cmd) => vec![cmd],
         Node::Pipe(cmds) => cmds.iter().collect(),
@@ -532,23 +531,7 @@ pub fn check_available(node: &Node) -> Result<(), ExecError> {
     for cmd in cmds {
         let name = cmd.argv[0].text.as_str();
         if COMMANDS.iter().any(|spec| spec.name == name) && !is_available(name) {
-            return Err(unavailable(name));
-        }
-        for redir in &cmd.redirects {
-            if matches!(
-                redir,
-                Redirect::Out { .. } | Redirect::All { .. } | Redirect::Err { .. }
-            ) {
-                return Err(unavailable("redirection vers un fichier"));
-            }
-        }
-        if name == "sed"
-            && cmd.argv[1..]
-                .iter()
-                .take_while(|arg| arg.text.starts_with('-'))
-                .any(|arg| arg.text == "-i")
-        {
-            return Err(unavailable("sed -i"));
+            return Err(ExecError::Denied(format!("commande indisponible: {name}")));
         }
     }
     Ok(())

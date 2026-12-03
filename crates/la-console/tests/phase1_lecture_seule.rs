@@ -1,6 +1,7 @@
-//! Phase 1, décision D1.5 : la console est en lecture seule. L'écriture de
-//! fichiers et `http` sont indisponibles, sans option pour les réactiver.
-//! `trusted` revient en phase 2, dans un conteneur : `phase2_trusted.rs`.
+//! Phase 1, décision D1.5 : `http` est indisponible, sans option pour le
+//! réactiver. L'écriture, indisponible en phase 1, revient en phase 4
+//! (`phase4_ecriture.rs`) ; `trusted` revient en phase 2, dans un conteneur
+//! (`phase2_trusted.rs`).
 
 // Les tests créent et relisent leurs fichiers directement.
 #![allow(clippy::disallowed_methods)]
@@ -14,38 +15,13 @@ fn commandes_retirees_indisponibles() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.txt"), "x\n").unwrap();
     let mut s = Session::start(dir.path());
-    for cmd in ["http GET http://localhost:1/", "cat a.txt | tee b.txt"] {
-        let resp = s.exec(cmd);
-        assert_denied(&resp, "commande indisponible");
-    }
+    assert_denied(
+        &s.exec("http GET http://localhost:1/"),
+        "commande indisponible",
+    );
     // Supprimée en phase 4 (D4.5) : `sed -i` la remplace.
     assert_denied(&s.exec("sub x y a.txt"), "unknown command: sub");
     s.close();
-    assert!(!dir.path().join("b.txt").exists());
-}
-
-#[test]
-fn ecriture_de_fichier_indisponible() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("a.txt"), "x\n").unwrap();
-    let mut s = Session::start(dir.path());
-    for cmd in [
-        "echo y > b.txt",
-        "echo y >> a.txt",
-        "cat a.txt 2> b.txt",
-        "cat a.txt &> b.txt",
-        "sed -i s/x/y/ a.txt",
-        "cat a.txt && echo y > b.txt",
-    ] {
-        let resp = s.exec(cmd);
-        assert_denied(&resp, "commande indisponible");
-    }
-    s.close();
-    assert_eq!(
-        std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
-        "x\n"
-    );
-    assert!(!dir.path().join("b.txt").exists());
 }
 
 #[test]
@@ -67,14 +43,9 @@ fn aide_ne_liste_que_les_commandes_disponibles() {
     let resp = s.exec("help");
     let text = stdout(&resp);
     assert!(text.contains("  cat - "), "{text}");
-    for absent in [
-        "  trusted - ",
-        "  http - ",
-        "  sub - ",
-        "  tee - ",
-        "> <path>",
-        "sed -i",
-    ] {
+    assert!(text.contains("  tee - "), "{text}");
+    assert!(text.contains("sed -i "), "{text}");
+    for absent in ["  trusted - ", "  http - ", "  sub - "] {
         assert!(!text.contains(absent), "« {absent} » listé : {text}");
     }
     assert!(!text.contains("trusted commands"), "{text}");
