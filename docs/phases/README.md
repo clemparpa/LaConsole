@@ -165,7 +165,8 @@ tests échouent.
 **Critères de sortie**
 
 - Démo (dogfooding) : sur ce dépôt, `trusted test` lance `cargo test` dans le
-  conteneur, en succès puis en échec, sur Windows et macOS. Aucun traitement
+  conteneur, en succès puis en échec, sur macOS (démo Windows reportée,
+  décision D2.14) ; tests réels du conteneur en CI sur Linux. Aucun traitement
   propre à une chaîne d'outils : ce qui marche pour `cargo` doit marcher
   pour `npm`, `pytest`, etc.
 - Démo : un script de test piégé (`build.rs`, test Rust, ou `package.json`)
