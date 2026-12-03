@@ -21,6 +21,13 @@ pub fn file_id(meta: &fs::Metadata) -> Option<FileId> {
     })
 }
 
+/// Identité et nombre de liens de `path`, sans suivre un lien symbolique.
+pub fn link_info(path: &Path) -> Option<(FileId, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::symlink_metadata(path).ok()?;
+    Some((file_id(&meta)?, meta.nlink()))
+}
+
 pub fn file_id_of_path(path: &Path) -> Option<FileId> {
     fs::metadata(path).ok().and_then(|meta| file_id(&meta))
 }

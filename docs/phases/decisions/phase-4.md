@@ -104,7 +104,9 @@ document) ; démo de sortie automatisée, en attente de la CI.
     commandes que l'humain a marquées `writes = true`.
   - Les écritures de la commande ne comptent pas dans le quota de la
     requête (elles sont bornées par le délai et les limites du conteneur).
-  - Hors Unix, `writes = true` est refusé (non vérifié sous Windows).
+  - Windows : même code, identités et liens lus par
+    `GetFileInformationByHandle` ; d'abord refusé, puis branché à la
+    demande de l'humain (2026-12-03), non vérifié avec un moteur.
   - Un lockfile est une zone protégée : la commande ne peut pas le
     réécrire.
 
@@ -158,7 +160,8 @@ tests réels du conteneur sur Docker Desktop pour D4.7 et D4.8) :
   et après, liens durs, recouvrement des sensibles) : à regrouper si un
   gros repo le rend lent.
 - **Windows** : l'écriture sera vérifiée par les tests de la CI (sans
-  moteur), pas encore lancée ; `writes = true` refusé hors Unix.
+  moteur), pas encore lancée ; `writes = true` branché (liens durs et
+  identités par `platform::link_info`), à tester avec un moteur.
 - **Ce dépôt** : son `trusted.toml` n'a pas de commande `writes = true`.
   En ajouter une (par exemple `fmt-fix`) changerait le manifeste approuvé,
   donc demanderait une nouvelle approbation par l'humain.

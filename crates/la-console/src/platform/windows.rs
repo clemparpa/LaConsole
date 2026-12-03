@@ -36,6 +36,12 @@ fn file_info(path: &Path) -> Option<(FileId, u64)> {
     ))
 }
 
+/// Identité et nombre de liens de `path` (`GetFileInformationByHandle`).
+/// Un lien symbolique est suivi : c'est sa cible qui est décrite.
+pub fn link_info(path: &Path) -> Option<(FileId, u64)> {
+    file_info(path)
+}
+
 pub fn file_id_of_path(path: &Path) -> Option<FileId> {
     file_info(path).map(|(id, _)| id)
 }

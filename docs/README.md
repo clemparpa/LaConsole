@@ -210,7 +210,8 @@ trusted lint && trusted test
   les zones avant et après la commande, et répond par un refus qui les nomme
   si l'une a été créée, déplacée ou remplacée. Elle ne peut pas l'annuler :
   l'humain doit vérifier. Les écritures de la commande ne comptent pas dans
-  le quota de la requête. `writes = true` est refusé hors Unix ;
+  le quota de la requête. Sous Windows, ce chemin n'est pas encore vérifié
+  avec un moteur ;
 - les fichiers et dossiers sensibles sont recouverts par un fichier ou un
   dossier vide ;
 - pas de réseau (le loopback interne marche : un test peut démarrer son

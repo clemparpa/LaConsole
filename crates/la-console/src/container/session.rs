@@ -651,8 +651,7 @@ fn process_alive(pid: u32) -> bool {
 }
 
 /// Refuse un repo inscriptible où un fichier ordinaire partage son contenu
-/// avec une zone protégée ou sensible (lien dur) ; hors Unix, `writes = true`
-/// est refusé (D4.7, non vérifié sous Windows).
+/// avec une zone protégée ou sensible (lien dur, D4.7).
 fn check_hardlinks(
     root: &Path,
     protected: &Protected,
@@ -660,26 +659,16 @@ fn check_hardlinks(
     volumes: &[String],
     what: &str,
 ) -> Result<(), ExecError> {
-    #[cfg(unix)]
-    {
-        let shared = super::writable::shared_hardlinks(root, protected, sensibles, volumes)
-            .map_err(|err| ExecError::Denied(format!("{what} : {err}")))?;
-        if shared.is_empty() {
-            return Ok(());
-        }
-        Err(ExecError::Denied(format!(
-            "{what} : `writes = true` refusé, ces fichiers partagent leur contenu (lien \
-             dur) avec une zone protégée ou sensible : {}",
-            shared.join(", ")
-        )))
+    let shared = super::writable::shared_hardlinks(root, protected, sensibles, volumes)
+        .map_err(|err| ExecError::Denied(format!("{what} : {err}")))?;
+    if shared.is_empty() {
+        return Ok(());
     }
-    #[cfg(not(unix))]
-    {
-        let _ = (root, protected, sensibles, volumes);
-        Err(ExecError::Denied(format!(
-            "{what} : `writes = true` n'est pas encore pris en charge sur ce système"
-        )))
-    }
+    Err(ExecError::Denied(format!(
+        "{what} : `writes = true` refusé, ces fichiers partagent leur contenu (lien \
+         dur) avec une zone protégée ou sensible : {}",
+        shared.join(", ")
+    )))
 }
 
 #[cfg(test)]

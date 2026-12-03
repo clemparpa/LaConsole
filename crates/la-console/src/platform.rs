@@ -22,7 +22,7 @@ use macos as imp;
 #[cfg(windows)]
 use windows as imp;
 
-pub use imp::{canonicalize, file_id, file_id_of_path, foreign_device, hardlink_escape};
+pub use imp::{canonicalize, file_id, file_id_of_path, foreign_device, hardlink_escape, link_info};
 
 /// Stable cross-OS file identity: macOS/Linux `dev`/`ino`, Windows volume serial
 /// number + file index (via `same-file`).

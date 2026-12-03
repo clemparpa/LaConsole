@@ -84,15 +84,13 @@ impl Zones {
 }
 
 fn id_of(path: &Path) -> Option<FileId> {
-    std::fs::symlink_metadata(path)
-        .ok()
-        .and_then(|meta| crate::platform::file_id(&meta))
+    crate::platform::link_info(path).map(|(id, _)| id)
 }
 
 /// Fichiers du repo hors zones qui partagent leur contenu (lien dur) avec
 /// un fichier d'une zone protégée ou sensible. Parcourt tout le repo,
-/// volumes sautés.
-#[cfg(unix)]
+/// volumes sautés. Un fichier dont l'identité est illisible compte comme
+/// partagé (refus au doute).
 pub fn shared_hardlinks(
     root: &Path,
     protected: &Protected,
@@ -100,37 +98,39 @@ pub fn shared_hardlinks(
     volumes: &[String],
 ) -> Result<Vec<String>, String> {
     use std::collections::{BTreeSet, HashSet};
-    use std::os::unix::fs::MetadataExt;
     let mut in_zones: HashSet<(u64, u64)> = HashSet::new();
     let mut outside: Vec<((u64, u64), String)> = Vec::new();
+    let mut unknown: BTreeSet<String> = BTreeSet::new();
     for entry in super::plan::walk(root, volumes) {
         let entry = entry.map_err(|err| format!("parcours du repo : {err}"))?;
         if !entry.file_type().is_some_and(|t| t.is_file()) {
             continue;
         }
-        let meta = entry
-            .metadata()
-            .map_err(|err| format!("parcours du repo : {err}"))?;
-        if meta.nlink() < 2 {
+        let rel = super::plan::relative(root, entry.path())?;
+        let Some((id, links)) = crate::platform::link_info(entry.path()) else {
+            unknown.insert(rel);
+            continue;
+        };
+        if links < 2 {
             continue;
         }
-        let rel = super::plan::relative(root, entry.path())?;
-        let id = (meta.dev(), meta.ino());
+        let id = (id.dev, id.ino);
         if protected.is_protected(&rel, false) || sensibles.is_sensitive(&rel, false) {
             in_zones.insert(id);
         } else {
             outside.push((id, rel));
         }
     }
-    let shared: BTreeSet<String> = outside
+    let mut shared: BTreeSet<String> = outside
         .into_iter()
         .filter(|(id, _)| in_zones.contains(id))
         .map(|(_, rel)| rel)
         .collect();
+    shared.extend(unknown);
     Ok(shared.into_iter().collect())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
@@ -173,6 +173,7 @@ mod tests {
         assert_eq!(files, ["trusted.toml", "web/app.lock"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn links_are_watched_but_never_mounted() {
         let dir = repo();

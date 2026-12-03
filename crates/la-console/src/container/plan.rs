@@ -271,7 +271,11 @@ pub fn run_args(spec: &RunSpec) -> Vec<OsString> {
         for rel in spec.protected.files.iter().chain(&spec.protected.dirs) {
             if !sensitive(rel) {
                 args.push("--mount".into());
-                args.push(bind(&spec.root.join(rel), &in_workdir(rel)));
+                // Séparateurs natifs côté hôte (Windows).
+                let src = rel
+                    .split('/')
+                    .fold(spec.root.to_path_buf(), |p, c| p.join(c));
+                args.push(bind(&src, &in_workdir(rel)));
             }
         }
     }
@@ -446,7 +450,7 @@ mod tests {
         ));
     }
 
-    // `writes = true` est refusé hors Unix (D4.7) ; chemins de l'hôte en `/`.
+    // Chemins de l'hôte attendus avec `/` : vérifié sur Unix seulement.
     #[cfg(unix)]
     #[test]
     fn writable_repo_keeps_protected_zones_read_only() {
