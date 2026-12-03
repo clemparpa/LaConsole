@@ -1,0 +1,441 @@
+//! Arguments de `docker run` pour une commande du manifeste (décisions D2.7,
+//! D2.8, D2.9, D2.10 et D2.11 de la phase 2).
+//!
+//! - Repo monté en lecture seule sur [`WORKDIR`] ; seuls les volumes
+//!   déclarés, le `HOME` du conteneur (volume) et `/tmp` (tmpfs) sont
+//!   inscriptibles.
+//! - Fichiers sensibles recouverts par un fichier ou un dossier vide, en
+//!   lecture seule.
+//! - Réseau coupé (sauf pour `la-console install`), capacités retirées,
+//!   `no-new-privileges`, image en lecture seule, utilisateur non root,
+//!   limites de `la-console.toml`, aucune variable de l'hôte.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+
+use crate::config::{ContainerLimits, Sensibles};
+
+/// Point de montage du repo dans le conteneur, et dossier de travail.
+pub const WORKDIR: &str = "/work";
+
+/// `HOME` du conteneur, sur un volume du repo (caches des outils).
+pub const HOME: &str = "/home/la-console";
+
+/// Étiquette commune à tout ce que la console crée dans le moteur.
+pub const LABEL: &str = "la-console";
+/// Étiquette qui porte l'identifiant du repo.
+pub const LABEL_REPO: &str = "la-console.repo";
+/// Étiquette qui porte le PID de la console qui a lancé le conteneur.
+pub const LABEL_PID: &str = "la-console.pid";
+
+/// Nombre maximal de fichiers et dossiers sensibles recouverts.
+pub const MAX_OVERLAYS: usize = 512;
+
+/// Volume du moteur qui porte le dossier `rel` du repo `key`.
+pub fn volume_name(key: &str, rel: &str) -> String {
+    let readable: String = rel
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let hash = Sha256::digest(rel.as_bytes());
+    let short: String = hash[..4].iter().map(|b| format!("{b:02x}")).collect();
+    format!("la-console-{key}-v-{readable}-{short}")
+}
+
+/// Volume du `HOME` du conteneur pour le repo `key`.
+pub fn home_volume(key: &str) -> String {
+    format!("la-console-{key}-home")
+}
+
+/// Fichiers et dossiers sensibles du repo, chemins relatifs avec `/`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Overlays {
+    pub files: Vec<String>,
+    pub dirs: Vec<String>,
+}
+
+/// Parcourt tout le repo (fichiers ignorés et cachés compris, liens non
+/// suivis) et relève les chemins sensibles. Un dossier sensible est relevé
+/// sans son contenu. Les dossiers remplacés par un volume sont sautés :
+/// leur contenu sur l'hôte n'est pas visible dans le conteneur.
+pub fn find_sensitive(
+    root: &Path,
+    sensibles: &Sensibles,
+    volumes: &[String],
+) -> Result<Overlays, String> {
+    let mut overlays = Overlays::default();
+    let skip: Vec<PathBuf> = volumes.iter().map(|v| root.join(v)).collect();
+    let mut walker = ignore::WalkBuilder::new(root);
+    walker
+        .standard_filters(false)
+        .follow_links(false)
+        .filter_entry(move |entry| !skip.iter().any(|dir| entry.path() == dir));
+    for entry in walker.build() {
+        let entry = entry.map_err(|err| format!("parcours du repo : {err}"))?;
+        if entry.depth() == 0 {
+            continue;
+        }
+        let rel = relative(root, entry.path())?;
+        if overlays.dirs.iter().any(|dir| {
+            rel.strip_prefix(dir.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+        }) {
+            continue;
+        }
+        let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
+        if !sensibles.is_sensitive(&rel, is_dir) {
+            continue;
+        }
+        if is_dir {
+            overlays.dirs.push(rel);
+        } else {
+            overlays.files.push(rel);
+        }
+        if overlays.files.len() + overlays.dirs.len() > MAX_OVERLAYS {
+            return Err(format!(
+                "plus de {MAX_OVERLAYS} fichiers sensibles à recouvrir : regroupez-les \
+                 dans un dossier sensible"
+            ));
+        }
+    }
+    Ok(overlays)
+}
+
+fn relative(root: &Path, path: &Path) -> Result<String, String> {
+    let rel = path
+        .strip_prefix(root)
+        .map_err(|_| format!("chemin hors du repo : {}", path.display()))?;
+    let mut parts = Vec::new();
+    for part in rel.components() {
+        match part {
+            std::path::Component::Normal(name) => parts.push(
+                name.to_str()
+                    .ok_or_else(|| format!("nom non UTF-8 : {}", path.display()))?
+                    .to_string(),
+            ),
+            _ => return Err(format!("chemin inattendu : {}", path.display())),
+        }
+    }
+    Ok(parts.join("/"))
+}
+
+/// Réseau du conteneur.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Network {
+    /// Aucun réseau : les commandes de l'agent.
+    None,
+    /// Réseau par défaut du moteur : `la-console install`, lancée par
+    /// l'humain (D2.6).
+    Default,
+}
+
+/// Tout ce qu'il faut pour écrire la ligne `docker run`.
+#[derive(Debug, Clone)]
+pub struct RunSpec<'a> {
+    pub key: &'a str,
+    pub name: &'a str,
+    pub pid: u32,
+    pub image: &'a str,
+    pub root: &'a Path,
+    pub program: &'a str,
+    pub args: &'a [String],
+    pub env: &'a BTreeMap<String, String>,
+    pub volumes: &'a [String],
+    pub overlays: &'a Overlays,
+    /// Fichier vide et dossier vide de l'hôte, montés sur les chemins
+    /// sensibles.
+    pub empty_file: &'a Path,
+    pub empty_dir: &'a Path,
+    pub limits: &'a ContainerLimits,
+    pub user: &'a str,
+    pub network: Network,
+}
+
+/// Champ d'option `--mount` (format CSV) : entre guillemets s'il contient
+/// une virgule ou un guillemet.
+fn field(key: &str, value: &str) -> String {
+    let raw = format!("{key}={value}");
+    if raw.contains([',', '"']) {
+        format!("\"{}\"", raw.replace('"', "\"\""))
+    } else {
+        raw
+    }
+}
+
+fn bind(src: &Path, dst: &str) -> String {
+    format!(
+        "type=bind,{},{},readonly",
+        field("src", &src.to_string_lossy()),
+        field("dst", dst)
+    )
+}
+
+fn in_workdir(rel: &str) -> String {
+    format!("{WORKDIR}/{rel}")
+}
+
+pub fn run_args(spec: &RunSpec) -> Vec<OsString> {
+    let mut args: Vec<String> = vec![
+        "run".into(),
+        "--rm".into(),
+        "--init".into(),
+        "--pull=never".into(),
+        "--log-driver=none".into(),
+        format!("--name={}", spec.name),
+        format!("--label={LABEL}"),
+        format!("--label={LABEL_REPO}={}", spec.key),
+        format!("--label={LABEL_PID}={}", spec.pid),
+    ];
+    if spec.network == Network::None {
+        args.push("--network=none".into());
+    }
+    args.extend([
+        "--cap-drop=ALL".into(),
+        "--security-opt=no-new-privileges".into(),
+        "--read-only".into(),
+        "--tmpfs=/tmp:rw,exec,nosuid,nodev".into(),
+        format!("--user={}", spec.user),
+        format!("--memory={}m", spec.limits.memory_mib),
+        format!("--memory-swap={}m", spec.limits.memory_mib),
+        format!("--pids-limit={}", spec.limits.pids),
+        format!("--cpus={}", spec.limits.cpus),
+        "--mount".into(),
+        bind(spec.root, WORKDIR),
+    ]);
+    for volume in spec.volumes {
+        args.push("--mount".into());
+        args.push(format!(
+            "type=volume,src={},{}",
+            volume_name(spec.key, volume),
+            field("dst", &in_workdir(volume))
+        ));
+    }
+    args.push("--mount".into());
+    args.push(format!(
+        "type=volume,src={},dst={HOME}",
+        home_volume(spec.key)
+    ));
+    for file in &spec.overlays.files {
+        args.push("--mount".into());
+        args.push(bind(spec.empty_file, &in_workdir(file)));
+    }
+    for dir in &spec.overlays.dirs {
+        args.push("--mount".into());
+        args.push(bind(spec.empty_dir, &in_workdir(dir)));
+    }
+    args.push(format!("--workdir={WORKDIR}"));
+    args.push(format!("--env=HOME={HOME}"));
+    for (key, value) in spec.env {
+        args.push(format!("--env={key}={value}"));
+    }
+    args.push(format!("--entrypoint={}", spec.program));
+    args.push(spec.image.into());
+    args.extend(spec.args.iter().cloned());
+    args.into_iter().map(OsString::from).collect()
+}
+
+/// Utilisateur du conteneur, jamais root : le propriétaire du repo sur
+/// Linux et macOS (pour lire ses fichiers), `65534` (nobody) s'il est root,
+/// `1000` sur Windows.
+pub fn container_user(root: &Path) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(meta) = std::fs::metadata(root) {
+            if meta.uid() != 0 {
+                return format!("{}:{}", meta.uid(), meta.gid());
+            }
+        }
+        "65534:65534".to_string()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = root;
+        "1000:1000".to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn limits() -> ContainerLimits {
+        ContainerLimits {
+            memory_mib: 4096,
+            pids: 1024,
+            cpus: 1.5,
+        }
+    }
+
+    fn args_of(network: Network, overlays: &Overlays) -> Vec<String> {
+        let env = BTreeMap::from([("RUST_BACKTRACE".to_string(), "1".to_string())]);
+        let spec = RunSpec {
+            key: "k",
+            name: "la-console-k-1-1",
+            pid: 42,
+            image: "la-console-k:abc",
+            root: Path::new("/repo,x"),
+            program: "cargo",
+            args: &["test".to_string(), "--workspace".to_string()],
+            env: &env,
+            volumes: &["target".to_string()],
+            overlays,
+            empty_file: Path::new("/cfg/empty-file"),
+            empty_dir: Path::new("/cfg/empty-dir"),
+            limits: &limits(),
+            user: "501:20",
+            network,
+        };
+        run_args(&spec)
+            .into_iter()
+            .map(|a| a.into_string().unwrap())
+            .collect()
+    }
+
+    fn has(args: &[String], wanted: &str) -> bool {
+        args.iter().any(|a| a == wanted)
+    }
+
+    #[test]
+    fn hardening_flags_are_always_present() {
+        let args = args_of(Network::None, &Overlays::default());
+        for flag in [
+            "--rm",
+            "--init",
+            "--pull=never",
+            "--network=none",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "--read-only",
+            "--user=501:20",
+            "--memory=4096m",
+            "--memory-swap=4096m",
+            "--pids-limit=1024",
+            "--cpus=1.5",
+            "--label=la-console.repo=k",
+            "--label=la-console.pid=42",
+            "--workdir=/work",
+            "--env=HOME=/home/la-console",
+            "--env=RUST_BACKTRACE=1",
+        ] {
+            assert!(has(&args, flag), "{flag} absent de {args:?}");
+        }
+        assert!(!args.iter().any(|a| a.contains("docker.sock")));
+        assert!(!args.iter().any(|a| a.contains("--privileged")));
+    }
+
+    #[test]
+    fn install_keeps_the_default_network_only() {
+        let args = args_of(Network::Default, &Overlays::default());
+        assert!(!args.iter().any(|a| a.starts_with("--network")));
+        assert!(has(&args, "--cap-drop=ALL"));
+    }
+
+    #[test]
+    fn program_runs_without_shell_after_the_image() {
+        let args = args_of(Network::None, &Overlays::default());
+        let n = args.len();
+        assert_eq!(
+            &args[n - 4..],
+            [
+                "--entrypoint=cargo",
+                "la-console-k:abc",
+                "test",
+                "--workspace"
+            ]
+        );
+    }
+
+    #[test]
+    fn repo_is_read_only_and_volumes_are_mounted() {
+        let args = args_of(Network::None, &Overlays::default());
+        assert!(has(&args, "type=bind,\"src=/repo,x\",dst=/work,readonly"));
+        let target = format!(
+            "type=volume,src={},dst=/work/target",
+            volume_name("k", "target")
+        );
+        assert!(has(&args, &target), "{args:?}");
+        assert!(has(
+            &args,
+            "type=volume,src=la-console-k-home,dst=/home/la-console"
+        ));
+    }
+
+    #[test]
+    fn sensitive_paths_are_covered_read_only() {
+        let overlays = Overlays {
+            files: vec![".env".into(), "a/b \"c\",d.pem".into()],
+            dirs: vec![".aws".into()],
+        };
+        let args = args_of(Network::None, &overlays);
+        assert!(has(
+            &args,
+            "type=bind,src=/cfg/empty-file,dst=/work/.env,readonly"
+        ));
+        assert!(has(
+            &args,
+            "type=bind,src=/cfg/empty-file,\"dst=/work/a/b \"\"c\"\",d.pem\",readonly"
+        ));
+        assert!(has(
+            &args,
+            "type=bind,src=/cfg/empty-dir,dst=/work/.aws,readonly"
+        ));
+    }
+
+    #[test]
+    fn volume_names_are_distinct_and_valid() {
+        let a = volume_name("k", "a/b");
+        let b = volume_name("k", "a_b");
+        assert_ne!(a, b);
+        assert!(a.starts_with("la-console-k-v-a_b-"));
+        assert!(a
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)));
+        assert_ne!(volume_name("k", "x"), volume_name("j", "x"));
+    }
+
+    #[test]
+    fn find_sensitive_walks_ignored_files_and_skips_volumes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join(".gitignore"), ".env\nbuild/\n").unwrap();
+        std::fs::write(root.join(".env"), "x").unwrap();
+        std::fs::write(root.join(".env.example"), "x").unwrap();
+        std::fs::create_dir_all(root.join("app/.aws")).unwrap();
+        std::fs::write(root.join("app/.aws/credentials"), "x").unwrap();
+        std::fs::create_dir_all(root.join("build")).unwrap();
+        std::fs::write(root.join("build/id_rsa"), "x").unwrap();
+        std::fs::create_dir_all(root.join("target")).unwrap();
+        std::fs::write(root.join("target/secrets.json"), "x").unwrap();
+        std::fs::write(root.join("main.rs"), "x").unwrap();
+        let sensibles = crate::config::Config::parse(crate::config::DEFAULT_CONFIG)
+            .unwrap()
+            .sensibles;
+        let mut found = find_sensitive(root, &sensibles, &["target".to_string()]).unwrap();
+        found.files.sort();
+        assert_eq!(found.files, [".env", "build/id_rsa"]);
+        assert_eq!(found.dirs, ["app/.aws"]);
+    }
+
+    #[test]
+    fn too_many_sensitive_files_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..=MAX_OVERLAYS {
+            std::fs::write(dir.path().join(format!("{i}.pem")), "x").unwrap();
+        }
+        let sensibles = Sensibles::new(&["*.pem"]).unwrap();
+        assert!(find_sensitive(dir.path(), &sensibles, &[]).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn container_user_is_never_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = container_user(dir.path());
+        assert!(!user.starts_with("0:"), "{user}");
+        assert_eq!(container_user(Path::new("/")), "65534:65534");
+    }
+}
