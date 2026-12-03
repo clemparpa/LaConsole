@@ -87,10 +87,14 @@ fn e2e_cat_missing_file_returns_code_1() {
 fn e2e_unknown_command_is_denied() {
     let dir = tempfile::tempdir().unwrap();
     let mut session = Session::spawn(dir.path());
-    let resp = session.send("rm -rf /");
+    let resp = session.send("shred -u a");
     assert_eq!(resp["ok"], false);
     assert_eq!(resp["code"], 2);
     assert!(resp["stderr"].as_str().unwrap().contains("unknown command"));
+    // `rm -r` reste refusé (D4.3).
+    let resp = session.send("rm -rf /");
+    assert_eq!(resp["code"], 2);
+    assert!(resp["stderr"].as_str().unwrap().contains("rm -r"));
 }
 
 #[test]

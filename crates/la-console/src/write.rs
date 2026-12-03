@@ -50,6 +50,8 @@ pub enum Existing {
     Nothing,
     File,
     Dir,
+    /// Lien symbolique, désigné lui-même ([`Writer::entry`] seulement).
+    Link,
 }
 
 /// Cible d'écriture contrôlée : chemin réel, relatif à la racine.
@@ -62,6 +64,13 @@ pub struct Target {
     pub existing: Existing,
 }
 
+impl Target {
+    /// Dernier composant du chemin.
+    pub fn name(&self) -> &std::ffi::OsStr {
+        &self.name
+    }
+}
+
 /// Les règles d'écriture d'une requête.
 pub struct Writer<'a> {
     pub resolver: &'a Resolver,
@@ -71,10 +80,30 @@ pub struct Writer<'a> {
 }
 
 impl Writer<'_> {
-    /// Contrôle `input` comme cible d'écriture, sans rien écrire.
+    /// Contrôle `input` comme cible d'écriture, sans rien écrire. Un lien
+    /// est suivi : on écrit sa cible, comme un shell.
     pub fn target(&self, input: &str) -> Result<Target, WriteError> {
         let denied = |why: &dyn std::fmt::Display| WriteError::Denied(format!("{input}: {why}"));
         let path = self.resolver.resolve(input).map_err(|err| denied(&err))?;
+        self.check(input, path)
+    }
+
+    /// Contrôle `input` comme entrée de dossier à supprimer ou déplacer :
+    /// un lien est désigné lui-même, pas sa cible, comme un shell.
+    pub fn entry(&self, input: &str) -> Result<Target, WriteError> {
+        let denied = |why: &dyn std::fmt::Display| WriteError::Denied(format!("{input}: {why}"));
+        let path = self
+            .resolver
+            .resolve_entry(input)
+            .map_err(|err| denied(&err))?
+            .ok_or_else(|| denied(&"the root itself cannot be written"))?;
+        self.check(input, path)
+    }
+
+    /// Règles communes à [`Self::target`] et [`Self::entry`] ; `path` est
+    /// absolu, sous la racine.
+    fn check(&self, input: &str, path: PathBuf) -> Result<Target, WriteError> {
+        let denied = |why: &dyn std::fmt::Display| WriteError::Denied(format!("{input}: {why}"));
         let rel = path
             .strip_prefix(self.resolver.root())
             .map_err(|_| denied(&"path outside root"))?
@@ -91,21 +120,11 @@ impl Writer<'_> {
             }
         }
         let rel_str = platform::path_to_slash(&rel);
-        // Une cible absente peut devenir un fichier ou un dossier : les deux
-        // formes de motif sont contrôlées.
-        if self.sensibles.is_sensitive(&rel_str, false)
-            || self.sensibles.is_sensitive(&rel_str, true)
-        {
-            return Err(WriteError::Denied(format!("sensitive file: {rel_str}")));
-        }
-        if self.protected.is_protected(&rel_str, false)
-            || self.protected.is_protected(&rel_str, true)
-        {
-            return Err(WriteError::Denied(format!("protected path: {rel_str}")));
-        }
+        self.check_zone(&rel_str)?;
         let existing = match std::fs::symlink_metadata(&path) {
             Ok(meta) if meta.is_file() => Existing::File,
             Ok(meta) if meta.is_dir() => Existing::Dir,
+            Ok(meta) if meta.is_symlink() => Existing::Link,
             Ok(_) => return Err(denied(&"special file refused (not a regular file)")),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Existing::Nothing,
             Err(err) => return Err(WriteError::Fail(format!("{input}: {err}"))),
@@ -116,6 +135,100 @@ impl Writer<'_> {
             name: name.to_os_string(),
             existing,
         })
+    }
+
+    /// Refuse un chemin sensible ou protégé. Un chemin absent peut devenir
+    /// un fichier ou un dossier : les deux formes de motif sont contrôlées.
+    fn check_zone(&self, rel: &str) -> Result<(), WriteError> {
+        if self.sensibles.is_sensitive(rel, false) || self.sensibles.is_sensitive(rel, true) {
+            return Err(WriteError::Denied(format!("sensitive file: {rel}")));
+        }
+        if self.protected.is_protected(rel, false) || self.protected.is_protected(rel, true) {
+            return Err(WriteError::Denied(format!("protected path: {rel}")));
+        }
+        Ok(())
+    }
+
+    /// Cible `name` dans le dossier `dir` (déjà contrôlé) : `mv a d/`.
+    pub fn child(&self, dir: &Target, name: &std::ffi::OsStr) -> Result<Target, WriteError> {
+        let rel = Path::new(&dir.rel).join(name);
+        self.entry(&platform::path_to_slash(&rel))
+    }
+
+    /// Contrôle tout ce que contient le dossier `src`, sous son nom actuel
+    /// et sous le nom `dst` qu'il prendra : rien de sensible ni de protégé
+    /// ne doit être déplacé. Au plus `max` entrées parcourues.
+    pub fn check_tree(&self, src: &Target, dst: &Target, max: usize) -> Result<(), WriteError> {
+        let root = self.resolver.root();
+        let mut stack = vec![PathBuf::new()];
+        let mut seen = 0usize;
+        while let Some(sub) = stack.pop() {
+            let dir = root.join(&src.rel).join(&sub);
+            let entries = std::fs::read_dir(&dir).map_err(|err| self.fail(src, &err))?;
+            for entry in entries {
+                let entry = entry.map_err(|err| self.fail(src, &err))?;
+                seen += 1;
+                if seen > max {
+                    return Err(WriteError::Limit(format!(
+                        "{}: too many entries to move ({max} max)",
+                        src.rel
+                    )));
+                }
+                let child = sub.join(entry.file_name());
+                for base in [&src.rel, &dst.rel] {
+                    let rel = platform::path_to_slash(&Path::new(base).join(&child));
+                    self.check_zone(&rel)?;
+                }
+                let kind = entry.file_type().map_err(|err| self.fail(src, &err))?;
+                if kind.is_dir() {
+                    stack.push(child);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Crée le dossier `target`.
+    pub fn create_dir(&self, target: &Target) -> Result<(), WriteError> {
+        let dir = self.open_parent(target)?;
+        dir.create_dir(&target.name)
+            .map_err(|err| match err.kind() {
+                std::io::ErrorKind::AlreadyExists => self.fail(target, &"already exists"),
+                _ => self.fail(target, &err),
+            })
+    }
+
+    /// Supprime l'entrée `target` : fichier, lien, ou dossier vide.
+    pub fn remove(&self, target: &Target) -> Result<(), WriteError> {
+        let dir = self.open_parent(target)?;
+        let meta = dir
+            .symlink_metadata(&target.name)
+            .map_err(|err| self.fail(target, &err))?;
+        if meta.is_dir() {
+            dir.remove_dir(&target.name).map_err(|err| {
+                if dir
+                    .read_dir(&target.name)
+                    .map(|mut entries| entries.next().is_some())
+                    .unwrap_or(false)
+                {
+                    self.fail(target, &"directory not empty (rm -r is not available)")
+                } else {
+                    self.fail(target, &err)
+                }
+            })
+        } else {
+            dir.remove_file(&target.name)
+                .map_err(|err| self.fail(target, &err))
+        }
+    }
+
+    /// Renomme l'entrée `src` en `dst`, atomiquement ; un fichier `dst`
+    /// existant est remplacé.
+    pub fn rename(&self, src: &Target, dst: &Target) -> Result<(), WriteError> {
+        let from = self.open_parent(src)?;
+        let to = self.open_parent(dst)?;
+        from.rename(&src.name, &to, &dst.name)
+            .map_err(|err| self.fail(src, &err))
     }
 
     /// Remplace (ou crée) le fichier `target` par `content`, atomiquement.

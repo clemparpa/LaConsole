@@ -1,6 +1,7 @@
 pub mod cat;
 pub mod cut;
 pub mod echo;
+pub mod files;
 pub mod grep;
 pub mod head;
 pub mod help;
@@ -492,6 +493,24 @@ pub static COMMANDS: &[CommandSpec] = &[
         run: tee::run,
     },
     CommandSpec {
+        name: "mkdir",
+        syntaxes: &["mkdir [-p] <path...>"],
+        summary: "create directories (-p: with their parents, no error if they exist)",
+        run: files::mkdir,
+    },
+    CommandSpec {
+        name: "mv",
+        syntaxes: &["mv <src> <dst>", "mv <src...> <directory>"],
+        summary: "rename or move files and directories (atomic rename; an existing file is replaced; a link is moved itself)",
+        run: files::mv,
+    },
+    CommandSpec {
+        name: "rm",
+        syntaxes: &["rm [-f] <path...>"],
+        summary: "remove files, links and empty directories (no -r; -f ignores missing paths; a link is removed itself)",
+        run: files::rm,
+    },
+    CommandSpec {
         name: "help",
         syntaxes: &["help", "help <command>"],
         summary: "list available commands and their syntaxes",
@@ -506,8 +525,8 @@ pub static COMMANDS: &[CommandSpec] = &[
 /// Depuis la phase 4, l'écriture est disponible : elle passe toujours par
 /// [`crate::write`].
 pub const AVAILABLE_COMMANDS: &[&str] = &[
-    "cat", "cut", "echo", "grep", "head", "help", "json", "ls", "sed", "sort", "tail", "tee", "tr",
-    "uniq", "wc",
+    "cat", "cut", "echo", "grep", "head", "help", "json", "ls", "mkdir", "mv", "rm", "sed", "sort",
+    "tail", "tee", "tr", "uniq", "wc",
 ];
 
 pub fn is_available(name: &str) -> bool {
@@ -947,8 +966,11 @@ mod tests {
     #[test]
     fn unknown_command_is_denied() {
         let dir = tempfile::tempdir().unwrap();
-        let err = run_cmd(&dir, "rm -rf /").unwrap_err();
+        let err = run_cmd(&dir, "shred -u a").unwrap_err();
         assert!(matches!(err, ExecError::Denied(m) if m.contains("unknown command")));
+        // `rm -r` existe, mais reste refusé (D4.3).
+        let err = run_cmd(&dir, "rm -rf /").unwrap_err();
+        assert!(matches!(err, ExecError::Denied(m) if m.contains("rm -r")));
     }
 
     #[test]

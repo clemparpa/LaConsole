@@ -59,6 +59,20 @@ impl Resolver {
         Ok(target)
     }
 
+    /// Résolution d'une entrée de dossier (`rm`, `mv`) : le dossier parent
+    /// est résolu, le dernier composant ne l'est pas. Un lien est donc
+    /// désigné lui-même, pas sa cible, comme dans un shell. `None` : le
+    /// chemin désigne la racine.
+    pub fn resolve_entry(&self, input: &str) -> Result<Option<PathBuf>, Denied> {
+        let raw = normalize(input)?;
+        let Some(name) = raw.file_name().map(|name| name.to_os_string()) else {
+            return Ok(None);
+        };
+        let parent = raw.parent().unwrap_or_else(|| Path::new(""));
+        let parent = canonical_within(&self.root, parent)?;
+        Ok(Some(parent.join(name)))
+    }
+
     /// Résolution pour lire : un fichier à liens multiples est accepté
     /// (D1.6, dépendances installées par pnpm) ; une cible sur un autre
     /// périphérique que la racine reste refusée.
@@ -217,6 +231,43 @@ mod tests {
         let abs = link.join("ok.txt");
         let resolved = canonical_within(resolver.root(), &abs).unwrap();
         assert!(resolved.starts_with(resolver.root()));
+    }
+
+    #[test]
+    fn resolve_entry_keeps_the_last_component() {
+        let dir = tempfile::tempdir().unwrap();
+        let resolver = Resolver::new(dir.path()).unwrap();
+        let root = resolver.root().to_path_buf();
+        fs::create_dir(root.join("d")).unwrap();
+        fs::write(root.join("d/a.txt"), "x").unwrap();
+        assert_eq!(
+            resolver.resolve_entry("./d//a.txt").unwrap(),
+            Some(root.join("d/a.txt"))
+        );
+        assert_eq!(resolver.resolve_entry("d/").unwrap(), Some(root.join("d")));
+        assert_eq!(resolver.resolve_entry("").unwrap(), None);
+        assert_eq!(resolver.resolve_entry(".").unwrap(), None);
+        assert!(resolver.resolve_entry("../x").is_err());
+        if platform::testutil::symlink_or_skip(&root.join("d/a.txt"), &root.join("link")) {
+            assert_eq!(
+                resolver.resolve_entry("link").unwrap(),
+                Some(root.join("link"))
+            );
+        }
+        if platform::testutil::symlink_or_skip(&root.join("d"), &root.join("dl")) {
+            assert_eq!(
+                resolver.resolve_entry("dl/a.txt").unwrap(),
+                Some(root.join("d/a.txt"))
+            );
+        }
+        let outside = tempfile::tempdir().unwrap();
+        if platform::testutil::symlink_or_skip(outside.path(), &root.join("out")) {
+            assert!(resolver.resolve_entry("out/x").is_err());
+            assert_eq!(
+                resolver.resolve_entry("out").unwrap(),
+                Some(root.join("out"))
+            );
+        }
     }
 
     #[test]

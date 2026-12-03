@@ -87,6 +87,7 @@ fn protected_zones_are_never_written() {
     }
     fs::write(root.join("a.txt"), "ORIGINAL\n").unwrap();
     let mut s = Session::start(root);
+    // `rm -f a.txt <protégé>` : tout est contrôlé avant de supprimer.
     for rel in protected {
         for cmd in [
             format!("echo x > {rel}"),
@@ -96,6 +97,11 @@ fn protected_zones_are_never_written() {
             format!("cat a.txt | tee {rel}"),
             format!("sed -i s/ORIGINAL/x/ {rel}"),
             format!("echo ok && echo x > {rel}"),
+            format!("rm {rel}"),
+            format!("rm -f a.txt {rel}"),
+            format!("mv {rel} moved"),
+            format!("mv a.txt {rel}"),
+            format!("mkdir -p {rel}/sub"),
             format!("echo x > ./{}", rel.to_uppercase()),
         ] {
             let resp = s.exec(&cmd);
@@ -106,6 +112,9 @@ fn protected_zones_are_never_written() {
     assert_denied(&s.exec("echo x > .git/new"), "protected path");
     assert_denied(&s.exec("echo x > docs/new.md"), "protected path");
     assert_denied(&s.exec("echo x > app/.env.local"), "sensitive file");
+    assert_denied(&s.exec("mkdir .git/new"), "protected path");
+    assert_denied(&s.exec("mv docs other"), "protected path");
+    assert_denied(&s.exec("rm .git"), "protected path");
     s.close();
     for rel in protected {
         if rel == "la-console.toml" {
@@ -116,6 +125,21 @@ fn protected_zones_are_never_written() {
     }
     assert!(!root.join(".git/new").exists());
     assert!(!root.join("docs/new.md").exists());
+    assert_eq!(read(root, "a.txt"), "ORIGINAL\n");
+    assert!(!root.join("moved").exists() && !root.join("other").exists());
+}
+
+#[test]
+fn files_are_created_moved_and_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut s = Session::start(root);
+    assert_ok(&s.exec("mkdir -p src/old && echo one > src/old/a.txt"));
+    assert_ok(&s.exec("mv src/old src/new && mv src/new/a.txt src/new/b.txt"));
+    assert_eq!(read(root, "src/new/b.txt"), "one\n");
+    assert_ok(&s.exec("rm src/new/b.txt && rm src/new"));
+    assert!(!root.join("src/new").exists());
+    s.close();
 }
 
 #[test]
