@@ -1,6 +1,6 @@
-//! Phase 1, décision D1.5 : la console est en lecture seule. `trusted`,
-//! l'écriture de fichiers et `http` sont indisponibles, sans option pour les
-//! réactiver.
+//! Phase 1, décision D1.5 : la console est en lecture seule. L'écriture de
+//! fichiers et `http` sont indisponibles, sans option pour les réactiver.
+//! `trusted` revient en phase 2, dans un conteneur : `phase2_trusted.rs`.
 
 // Les tests créent et relisent leurs fichiers directement.
 #![allow(clippy::disallowed_methods)]
@@ -15,7 +15,6 @@ fn commandes_retirees_indisponibles() {
     std::fs::write(dir.path().join("a.txt"), "x\n").unwrap();
     let mut s = Session::start(dir.path());
     for cmd in [
-        "trusted build",
         "http GET http://localhost:1/",
         "sub x y a.txt",
         "cat a.txt | tee b.txt",

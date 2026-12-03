@@ -2,8 +2,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use crate::commands::{check_available, execute, Ctx, ErrorKind, Limits};
+use crate::commands::{check_available, execute, Ctx, ErrorKind, ExecError, Limits};
+use crate::parse::Node;
 use crate::resolve::Resolver;
 use crate::trusted::TrustedRegistry;
 
@@ -35,6 +37,8 @@ pub struct Options {
     pub sensibles: crate::config::Sensibles,
     /// Formats de secrets masqués dans toutes les réponses (D1.9).
     pub secret_formats: crate::mask::SecretFormats,
+    /// Session `trusted` v2 (phase 2) ; `None` : `trusted` indisponible.
+    pub container: Option<Arc<crate::container::session::Session>>,
 }
 
 impl Default for Options {
@@ -46,6 +50,7 @@ impl Default for Options {
             trusted_sha256: None,
             sensibles: crate::config::Sensibles::none(),
             secret_formats: crate::mask::SecretFormats::none(),
+            container: None,
         }
     }
 }
@@ -94,7 +99,7 @@ pub fn run<R: BufRead, W: Write>(
         // Une requête non UTF-8 reçoit une réponse d'erreur ; elle n'arrête
         // jamais la console.
         let mut response = match std::str::from_utf8(&line) {
-            Ok(text) => handle_line(text, &ctx),
+            Ok(text) => handle_line(text, &ctx, opts.container.as_deref()),
             Err(_) => denied("request is not valid UTF-8".to_string()),
         };
         // Masquage par format (D1.9), sur la réponse complète : sortie
@@ -118,7 +123,7 @@ fn error_response(kind: ErrorKind, message: String) -> Response {
     let prefix = match kind {
         ErrorKind::Denied => "denied",
         ErrorKind::Limit => "limit",
-        ErrorKind::Fail => "fail",
+        ErrorKind::Fail | ErrorKind::Exit => "fail",
     };
     Response {
         ok: false,
@@ -134,26 +139,150 @@ fn denied(message: String) -> Response {
     error_response(ErrorKind::Denied, message)
 }
 
-fn handle_line(line: &str, ctx: &Ctx) -> Response {
+fn handle_line(
+    line: &str,
+    ctx: &Ctx,
+    container: Option<&crate::container::session::Session>,
+) -> Response {
     match serde_json::from_str::<Request>(line) {
         Ok(req) if req.op == "exec" => {
             let vars = HashMap::new();
             match crate::parse::parse_input(&req.cmd, &vars) {
                 Err(err) => denied(err.to_string()),
-                Ok(node) => match check_available(&node).and_then(|()| execute(&node, ctx)) {
-                    Ok(outcome) => Response {
-                        ok: outcome.code == 0,
-                        code: outcome.code,
-                        kind: (outcome.code != 0).then_some(ErrorKind::Fail),
-                        stdout: outcome.stdout,
-                        stderr: outcome.stderr,
-                        truncated: outcome.truncated,
+                Ok(node) => match trusted_request(&node) {
+                    Some(Ok(name)) => run_trusted(name, container),
+                    Some(Err(err)) => error_response(err.kind(), err.to_string()),
+                    None => match check_available(&node).and_then(|()| execute(&node, ctx)) {
+                        Ok(outcome) => Response {
+                            ok: outcome.code == 0,
+                            code: outcome.code,
+                            kind: (outcome.code != 0).then_some(ErrorKind::Fail),
+                            stdout: outcome.stdout,
+                            stderr: outcome.stderr,
+                            truncated: outcome.truncated,
+                        },
+                        Err(err) => error_response(err.kind(), err.to_string()),
                     },
-                    Err(err) => error_response(err.kind(), err.to_string()),
                 },
             }
         }
         Ok(_) => denied("unknown op".to_string()),
         Err(_) => denied("invalid JSON request".to_string()),
+    }
+}
+
+/// `trusted` en phase 2 (D2.2, D2.12) : seul sur la ligne, sans pipe, sans
+/// redirection, sans `;` ni `&&`, avec un seul argument, le nom de la
+/// commande du manifeste. `None` si la ligne n'utilise pas `trusted`.
+fn trusted_request(node: &Node) -> Option<Result<&str, ExecError>> {
+    let uses_trusted = crate::parse::all_commands(node)
+        .into_iter()
+        .any(crate::parse::is_trusted);
+    if !uses_trusted {
+        return None;
+    }
+    let Node::Simple(cmd) = node else {
+        return Some(Err(ExecError::Denied(
+            "trusted doit être lancée seule : pas de pipe, de `;` ni de `&&`".to_string(),
+        )));
+    };
+    if !cmd.redirects.is_empty() {
+        return Some(Err(ExecError::Denied(
+            "trusted doit être lancée seule : pas de redirection".to_string(),
+        )));
+    }
+    match cmd.argv.as_slice() {
+        [_, name] => Some(Ok(name.text.as_str())),
+        [_] => Some(Err(ExecError::Denied(
+            "trusted <nom> : nom de commande manquant".to_string(),
+        ))),
+        _ => Some(Err(ExecError::Denied(
+            "trusted <nom> : aucun argument accepté après le nom".to_string(),
+        ))),
+    }
+}
+
+fn run_trusted(name: &str, container: Option<&crate::container::session::Session>) -> Response {
+    let Some(session) = container else {
+        return denied("trusted indisponible".to_string());
+    };
+    match session.run(name) {
+        Ok(outcome) => Response {
+            ok: outcome.code == 0,
+            code: u16::try_from(outcome.code).unwrap_or(1),
+            kind: (outcome.code != 0).then_some(ErrorKind::Exit),
+            stdout: outcome.stdout,
+            stderr: outcome.stderr,
+            truncated: outcome.truncated,
+        },
+        Err(err) => error_response(err.kind(), err.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sort de la ligne : `Some(Err)` si le parseur ou la garde la refuse.
+    fn request(cmd: &str) -> Option<Result<String, String>> {
+        match crate::parse::parse_input(cmd, &HashMap::new()) {
+            Ok(node) => {
+                trusted_request(&node).map(|r| r.map(String::from).map_err(|e| e.to_string()))
+            }
+            Err(err) => Some(Err(format!("parseur : {err}"))),
+        }
+    }
+
+    #[test]
+    fn trusted_alone_with_a_name_is_accepted() {
+        assert_eq!(request("trusted test"), Some(Ok("test".to_string())));
+        assert_eq!(request("trusted 'test'"), Some(Ok("test".to_string())));
+        assert_eq!(request("ls"), None);
+        assert_eq!(request("cat a | grep trusted"), None);
+    }
+
+    #[test]
+    fn trusted_in_a_compound_line_is_denied() {
+        for cmd in [
+            "trusted test | cat",
+            "cat a | trusted test",
+            "trusted test; ls",
+            "ls && trusted test",
+            "trusted test > out",
+            "trusted test 2>&1",
+            "trusted test < a",
+        ] {
+            let result = request(cmd).unwrap_or_else(|| panic!("{cmd}"));
+            let err = result.unwrap_err();
+            assert!(
+                err.contains("seule") || err.starts_with("parseur"),
+                "{cmd}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn trusted_arguments_are_denied() {
+        assert!(request("trusted")
+            .unwrap()
+            .unwrap_err()
+            .contains("manquant"));
+        let err = request("trusted test --nocapture").unwrap().unwrap_err();
+        assert!(err.contains("aucun argument"), "{err}");
+    }
+
+    #[test]
+    fn without_session_trusted_is_denied() {
+        let resp = run_trusted("test", None);
+        assert_eq!(
+            (resp.ok, resp.code, resp.kind),
+            (false, 2, Some(ErrorKind::Denied))
+        );
+    }
+
+    #[test]
+    fn exit_kind_is_serialized() {
+        let json = serde_json::to_string(&ErrorKind::Exit).unwrap();
+        assert_eq!(json, "\"exit\"");
     }
 }

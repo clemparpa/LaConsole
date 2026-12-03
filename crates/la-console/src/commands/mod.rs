@@ -104,6 +104,9 @@ pub enum ErrorKind {
     Limit,
     /// Usage or I/O failure of an otherwise allowed command.
     Fail,
+    /// Une commande `trusted` a tourné et s'est terminée avec un code non
+    /// nul (D2.12) : le `code` de la réponse est son code de sortie.
+    Exit,
 }
 
 impl ErrorKind {
@@ -112,7 +115,7 @@ impl ErrorKind {
         match self {
             ErrorKind::Denied => 2,
             ErrorKind::Limit => 3,
-            ErrorKind::Fail => 1,
+            ErrorKind::Fail | ErrorKind::Exit => 1,
         }
     }
 }

@@ -23,8 +23,14 @@ impl Session {
 
     /// Lance la console sur `root` avec des arguments supplémentaires.
     pub fn start_with(root: &Path, extra: &[&str]) -> Self {
-        let mut child = console_command(root)
-            .args(extra)
+        let mut cmd = console_command(root);
+        cmd.args(extra);
+        Self::spawn(cmd)
+    }
+
+    /// Lance une commande console déjà préparée (environnement compris).
+    pub fn spawn(mut cmd: Command) -> Self {
+        let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

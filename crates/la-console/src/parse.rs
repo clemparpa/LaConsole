@@ -1034,6 +1034,74 @@ mod tests {
         assert!(parse("cat a | tee out.txt < in.txt").is_ok());
     }
 
+    fn cmd(argv: &[&str]) -> SimpleCommand {
+        SimpleCommand {
+            argv: argv.iter().map(|a| arg(a)).collect(),
+            redirects: vec![],
+        }
+    }
+
+    fn pipe_of(cmds: &[&[&str]]) -> Node {
+        Node::Pipe(cmds.iter().map(|argv| cmd(argv)).collect())
+    }
+
+    /// Chaque branche de la garde, sur des arbres construits à la main (le
+    /// parseur refuse déjà ces formes, état des lieux 02).
+    #[test]
+    fn pipe_has_stream_forbidden_covers_every_position_rule() {
+        let forbidden = |node: Node| pipe_has_stream_forbidden(&node);
+        assert!(forbidden(pipe_of(&[
+            &["cat", "a"],
+            &["sub", "x", "y", "f"]
+        ])));
+        assert!(!forbidden(pipe_of(&[&["sub", "x", "y", "f"], &["cat"]])));
+        assert!(forbidden(pipe_of(&[
+            &["cat", "a"],
+            &["sed", "-i", "s/a/b/", "f"]
+        ])));
+        assert!(!forbidden(pipe_of(&[&["cat", "a"], &["sed", "s/a/b/"]])));
+        assert!(forbidden(pipe_of(&[&["sed", "s/a/b/"], &["cat"]])));
+        assert!(!forbidden(pipe_of(&[&["sed", "s/a/b/", "f"], &["cat"]])));
+        assert!(!forbidden(pipe_of(&[
+            &["sed", "-i", "s/a/b/", "f"],
+            &["cat"]
+        ])));
+        assert!(!forbidden(pipe_of(&[
+            &["sed", "-n", "s/a/b/", "f"],
+            &["cat"]
+        ])));
+        assert!(forbidden(pipe_of(&[
+            &["sed", "-i", "-i", "s/a/b/"],
+            &["cat"]
+        ])));
+        assert!(forbidden(Node::Simple(cmd(&["sed", "s/a/b/"]))));
+        assert!(!forbidden(Node::Simple(cmd(&["sed", "s/a/b/", "f"]))));
+        assert!(forbidden(Node::Seq(vec![
+            Node::Simple(cmd(&["ls"])),
+            pipe_of(&[&["cat", "a"], &["sub", "x", "y", "f"]]),
+        ])));
+        assert!(!forbidden(Node::Seq(vec![
+            Node::Simple(cmd(&["ls"])),
+            pipe_of(&[&["cat", "a"], &["tee", "f"]]),
+        ])));
+    }
+
+    #[test]
+    fn pipe_has_misplaced_trusted_covers_every_shape() {
+        let misplaced = |node: Node| pipe_has_misplaced_trusted(&node);
+        assert!(!misplaced(Node::Simple(cmd(&["trusted", "test"]))));
+        assert!(!misplaced(pipe_of(&[&["trusted", "test"], &["cat"]])));
+        assert!(misplaced(pipe_of(&[&["cat", "a"], &["trusted", "test"]])));
+        assert!(misplaced(Node::Seq(vec![
+            Node::Simple(cmd(&["ls"])),
+            pipe_of(&[&["cat", "a"], &["trusted", "test"]]),
+        ])));
+        assert!(!misplaced(Node::Seq(vec![
+            Node::Simple(cmd(&["trusted", "test"])),
+            pipe_of(&[&["trusted", "test"], &["cat"]]),
+        ])));
+    }
+
     #[test]
     fn pipe_has_stream_forbidden_flags_misplaced_tee() {
         let tee = || SimpleCommand {

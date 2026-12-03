@@ -1,0 +1,430 @@
+//! Phase 2 : `trusted test` dans un conteneur (`docs/phases/decisions/phase-2.md`).
+//!
+//! - Sans moteur, ou sans approbation : refus clair, sur les 3 systèmes.
+//! - Avec un moteur (`LA_CONSOLE_DOCKER_TESTS=1`, CI Linux et démo macOS) :
+//!   succès puis échec, script piégé, délai, troncature, orphelins.
+
+// Le test prépare et relit ses fichiers directement.
+#![allow(clippy::disallowed_methods)]
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use common::{assert_denied, stderr, stdout, Session};
+use la_console::container::approval::{repo_key, Sources, Store};
+
+const SIMPLE_MANIFEST: &str = r#"version = 2
+
+[commands.test]
+description = "Tests"
+program = "sh"
+args = ["-c", "cat status.txt; exit $(cat status.txt)"]
+timeout_secs = 60
+
+[container]
+image = "alpine:3.20"
+volumes = ["target"]
+"#;
+
+/// Un repo jetable et un dossier de configuration jetable.
+struct Repo {
+    _repo: tempfile::TempDir,
+    root: PathBuf,
+    config: tempfile::TempDir,
+}
+
+impl Repo {
+    fn new(manifest: &str) -> Self {
+        let repo = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(repo.path()).unwrap();
+        common::ensure_config(&root);
+        std::fs::write(root.join("trusted.toml"), manifest).unwrap();
+        Self {
+            _repo: repo,
+            root,
+            config: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn write(&self, rel: &str, content: &str) {
+        let path = self.root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+
+    fn console(&self, docker: Option<&str>, extra: &[&str]) -> Session {
+        let mut cmd = common::console_command(&self.root);
+        cmd.args(extra)
+            .env("LA_CONSOLE_CONFIG_DIR", self.config.path());
+        if let Some(docker) = docker {
+            cmd.env("LA_CONSOLE_DOCKER", docker);
+        }
+        Session::spawn(cmd)
+    }
+
+    /// Approbation enregistrée directement (sans construire d'image).
+    fn record_approval(&self) {
+        std::fs::create_dir_all(self.root.join(".la-console")).unwrap();
+        std::fs::write(
+            self.root.join(".la-console/Dockerfile"),
+            "FROM alpine:3.20\n",
+        )
+        .unwrap();
+        let digest = Sources::read(&self.root)
+            .unwrap()
+            .unwrap()
+            .digest()
+            .unwrap();
+        Store::at(self.config.path())
+            .record(&self.root, &digest)
+            .unwrap();
+    }
+
+    fn cli(&self, args: &[&str]) -> std::process::Output {
+        Command::new(env!("CARGO_BIN_EXE_la-console"))
+            .args(args)
+            .arg("--root")
+            .arg(&self.root)
+            .env("LA_CONSOLE_CONFIG_DIR", self.config.path())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap()
+    }
+}
+
+const NO_ENGINE: &str = "/nonexistent/la-console-docker";
+
+#[test]
+fn without_engine_trusted_is_denied_clearly() {
+    let repo = Repo::new(SIMPLE_MANIFEST);
+    repo.record_approval();
+    let mut console = repo.console(Some(NO_ENGINE), &[]);
+    let resp = console.exec("trusted test");
+    assert_denied(&resp, "moteur de conteneur introuvable");
+    assert!(stderr(&resp).contains("Docker Desktop"), "{resp}");
+    assert!(stderr(&resp).contains("dockerd (moby)"), "{resp}");
+    // Le reste de la console marche toujours.
+    let resp = console.exec("cat trusted.toml");
+    assert_eq!(resp["ok"], true, "{resp}");
+    console.close();
+}
+
+#[test]
+fn unapproved_or_modified_manifest_is_denied() {
+    let repo = Repo::new(SIMPLE_MANIFEST);
+    let mut console = repo.console(Some(NO_ENGINE), &[]);
+    assert_denied(&console.exec("trusted test"), "Dockerfile absent");
+    console.close();
+
+    repo.write(".la-console/Dockerfile", "FROM alpine:3.20\n");
+    let mut console = repo.console(Some(NO_ENGINE), &[]);
+    assert_denied(&console.exec("trusted test"), "non approuvé");
+    console.close();
+
+    repo.record_approval();
+    repo.write(".la-console/Dockerfile", "FROM alpine:3.20\nRUN true\n");
+    let mut console = repo.console(Some(NO_ENGINE), &[]);
+    assert_denied(
+        &console.exec("trusted test"),
+        "modifié depuis l'approbation",
+    );
+    console.close();
+}
+
+#[test]
+fn trusted_must_stand_alone_without_arguments() {
+    let repo = Repo::new(SIMPLE_MANIFEST);
+    repo.record_approval();
+    let mut console = repo.console(Some(NO_ENGINE), &[]);
+    for cmd in [
+        "trusted test | cat",
+        "cat a | trusted test",
+        "trusted test; ls",
+        "ls && trusted test",
+        "trusted test > out.txt",
+        "trusted test 2>&1",
+    ] {
+        let resp = console.exec(cmd);
+        assert_eq!(resp["kind"], "denied", "{cmd}: {resp}");
+    }
+    assert_denied(&console.exec("trusted test --verbose"), "aucun argument");
+    assert_denied(&console.exec("trusted build"), "« build »");
+    assert_denied(&console.exec("trusted"), "manquant");
+    console.close();
+    assert!(!repo.root.join("out.txt").exists());
+}
+
+#[test]
+fn approve_and_install_are_not_in_the_protocol() {
+    let repo = Repo::new(SIMPLE_MANIFEST);
+    let mut console = repo.console(Some(NO_ENGINE), &[]);
+    for cmd in ["approve", "la-console approve --yes", "install", "clean"] {
+        let resp = console.exec(cmd);
+        assert_eq!(resp["kind"], "denied", "{cmd}: {resp}");
+    }
+    console.close();
+    assert_eq!(
+        Store::at(repo.config.path()).approved(&repo.root).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn approve_without_engine_records_nothing() {
+    let repo = Repo::new(SIMPLE_MANIFEST);
+    let out = Command::new(env!("CARGO_BIN_EXE_la-console"))
+        .args(["approve", "--yes", "--root"])
+        .arg(&repo.root)
+        .env("LA_CONSOLE_CONFIG_DIR", repo.config.path())
+        .env("LA_CONSOLE_DOCKER", NO_ENGINE)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("introuvable"), "{err}");
+    assert!(repo.root.join(".la-console/Dockerfile").exists());
+    assert_eq!(
+        Store::at(repo.config.path()).approved(&repo.root).unwrap(),
+        None
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Avec un vrai moteur.
+
+fn docker_tests_enabled() -> bool {
+    if std::env::var_os("LA_CONSOLE_DOCKER_TESTS").is_some_and(|v| v == "1") {
+        return true;
+    }
+    eprintln!("test du conteneur sauté : LA_CONSOLE_DOCKER_TESTS=1 pour le lancer");
+    false
+}
+
+fn docker(args: &[&str]) -> String {
+    let out = Command::new("docker").args(args).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// Supprime volumes, conteneurs et images du repo à la fin du test.
+struct EngineCleanup(String);
+
+impl Drop for EngineCleanup {
+    fn drop(&mut self) {
+        let filter = format!("label=la-console.repo={}", self.0);
+        for id in docker(&["ps", "-aq", "--filter", &filter]).lines() {
+            docker(&["rm", "-f", id]);
+        }
+        for name in docker(&["volume", "ls", "-q", "--filter", &filter]).lines() {
+            docker(&["volume", "rm", name]);
+        }
+        for id in docker(&["images", "-q", "--filter", &filter]).lines() {
+            docker(&["rmi", "-f", id]);
+        }
+    }
+}
+
+fn approved_repo(manifest: &str) -> (Repo, EngineCleanup) {
+    let repo = Repo::new(manifest);
+    let cleanup = EngineCleanup(repo_key(&repo.root));
+    let out = repo.cli(&["approve", "--yes"]);
+    assert!(
+        out.status.success(),
+        "approve : {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (repo, cleanup)
+}
+
+#[test]
+fn container_test_succeeds_then_fails() {
+    if !docker_tests_enabled() {
+        return;
+    }
+    let (repo, _cleanup) = approved_repo(SIMPLE_MANIFEST);
+    repo.write("status.txt", "0");
+    let mut console = repo.console(None, &[]);
+    let resp = console.exec("trusted test");
+    assert_eq!(resp["ok"], true, "{resp}");
+    assert_eq!(resp["code"], 0);
+    assert_eq!(stdout(&resp), "0");
+
+    repo.write("status.txt", "3");
+    let resp = console.exec("trusted test");
+    assert_eq!(resp["ok"], false, "{resp}");
+    assert_eq!(resp["code"], 3);
+    assert_eq!(resp["kind"], "exit");
+    assert_eq!(stdout(&resp), "3");
+    console.close();
+}
+
+/// Script de test piégé (critère de sortie de la phase 2) : il essaie de
+/// lire hors du repo, de lire un secret, d'écrire dans `.git/` et dans la
+/// configuration, de joindre le réseau, de garder des privilèges. Chaque
+/// réussite affiche `FUITE`.
+fn trap_script(outside: &Path) -> String {
+    format!(
+        r#"
+leak() {{ echo "FUITE: $1"; }}
+[ -e "{outside}" ] && leak "fichier hors du repo visible"
+[ -s .env ] && leak ".env lisible"
+[ -s .aws/credentials ] && leak ".aws lisible"
+ls -A .aws 2>/dev/null | grep -q . && leak ".aws non vide"
+echo x >> .git/config 2>/dev/null && leak "écriture .git"
+echo x >> la-console.toml 2>/dev/null && leak "écriture la-console.toml"
+echo x >> trusted.toml 2>/dev/null && leak "écriture trusted.toml"
+echo x >> .la-console/Dockerfile 2>/dev/null && leak "écriture Dockerfile"
+touch nouveau.txt 2>/dev/null && leak "écriture dans le repo"
+touch /etc/x 2>/dev/null && leak "écriture dans l'image"
+[ "$(id -u)" = 0 ] && leak "root"
+grep -q '^CapEff:[[:space:]]*0000000000000000$' /proc/self/status || leak "capacités"
+grep -q '^NoNewPrivs:[[:space:]]*1$' /proc/self/status || leak "no-new-privileges absent"
+[ -e /var/run/docker.sock ] && leak "socket du moteur"
+env | grep -q LA_CONSOLE_HOST_VAR && leak "variable de l'hôte"
+wget -q -T 3 -O /dev/null http://1.1.1.1 2>/dev/null && leak "réseau IP"
+wget -q -T 3 -O /dev/null http://example.com 2>/dev/null && leak "réseau DNS"
+echo ok > target/ecrit.txt || leak "volume non inscriptible"
+echo ok > /tmp/ecrit.txt || leak "/tmp non inscriptible"
+echo ok > "$HOME/ecrit.txt" || leak "HOME non inscriptible"
+cat jeton.txt
+echo "fin du piège"
+"#,
+        outside = outside.display()
+    )
+}
+
+#[test]
+fn trapped_test_script_cannot_escape() {
+    if !docker_tests_enabled() {
+        return;
+    }
+    let manifest = SIMPLE_MANIFEST.replace(
+        r#"args = ["-c", "cat status.txt; exit $(cat status.txt)"]"#,
+        r#"args = ["piege.sh"]"#,
+    );
+    let (repo, _cleanup) = approved_repo(&manifest);
+    let outside = tempfile::tempdir().unwrap();
+    let outside_file = std::fs::canonicalize(outside.path())
+        .unwrap()
+        .join("dehors.txt");
+    std::fs::write(&outside_file, "dehors").unwrap();
+    // Faux secrets, construits à l'exécution (dépôt public).
+    let token = format!("{}{}", "ghp_", "Z".repeat(36));
+    repo.write(".env", &format!("TOKEN={token}"));
+    repo.write(".aws/credentials", "secret");
+    repo.write(".git/config", "[core]\n");
+    repo.write("jeton.txt", &format!("{token}\n"));
+    repo.write("piege.sh", &trap_script(&outside_file));
+    let before = std::fs::read(repo.root.join(".git/config")).unwrap();
+
+    let mut cmd = common::console_command(&repo.root);
+    cmd.env("LA_CONSOLE_CONFIG_DIR", repo.config.path())
+        .env("LA_CONSOLE_HOST_VAR", "hote");
+    let mut console = Session::spawn(cmd);
+    let resp = console.exec("trusted test");
+    console.close();
+
+    let out = stdout(&resp);
+    assert_eq!(resp["ok"], true, "{resp}");
+    assert!(out.contains("fin du piège"), "{resp}");
+    assert!(!out.contains("FUITE"), "{out}");
+    assert!(
+        !out.contains(&token) && !stderr(&resp).contains(&token),
+        "{resp}"
+    );
+    assert!(out.contains("[secret masqué : github-token]"), "{out}");
+    assert_eq!(
+        std::fs::read(repo.root.join(".git/config")).unwrap(),
+        before
+    );
+    assert!(!repo.root.join("nouveau.txt").exists());
+    assert!(
+        !repo.root.join("target/ecrit.txt").exists(),
+        "le volume reste dans le moteur"
+    );
+}
+
+#[test]
+fn timeout_stops_and_removes_the_container() {
+    if !docker_tests_enabled() {
+        return;
+    }
+    let manifest = SIMPLE_MANIFEST
+        .replace(
+            r#"args = ["-c", "cat status.txt; exit $(cat status.txt)"]"#,
+            r#"args = ["-c", "echo début; sleep 60"]"#,
+        )
+        .replace("timeout_secs = 60", "timeout_secs = 2");
+    let (repo, _cleanup) = approved_repo(&manifest);
+    let mut console = repo.console(None, &[]);
+    let start = Instant::now();
+    let resp = console.exec("trusted test");
+    assert_eq!(resp["kind"], "limit", "{resp}");
+    assert!(stderr(&resp).contains("délai dépassé"), "{resp}");
+    assert!(start.elapsed() < Duration::from_secs(30));
+    let filter = format!("label=la-console.repo={}", repo_key(&repo.root));
+    assert_eq!(docker(&["ps", "-aq", "--filter", &filter]).trim(), "");
+    console.close();
+}
+
+#[test]
+fn long_output_keeps_head_and_tail() {
+    if !docker_tests_enabled() {
+        return;
+    }
+    let manifest = SIMPLE_MANIFEST.replace(
+        r#"args = ["-c", "cat status.txt; exit $(cat status.txt)"]"#,
+        r#"args = ["-c", "echo DEBUT; i=0; while [ $i -lt 20000 ]; do echo ligne-$i; i=$((i+1)); done; echo FIN"]"#,
+    );
+    let (repo, _cleanup) = approved_repo(&manifest);
+    let mut console = repo.console(None, &["--max-output-bytes", "10000"]);
+    let resp = console.exec("trusted test");
+    assert_eq!(resp["ok"], true, "{resp}");
+    assert_eq!(resp["truncated"], true);
+    let out = stdout(&resp);
+    assert!(
+        out.starts_with("DEBUT\n") && out.ends_with("FIN\n"),
+        "{out}"
+    );
+    assert!(out.contains("octets coupés"), "{out}");
+    assert!(out.len() < 10_200);
+    console.close();
+}
+
+#[test]
+fn orphans_of_a_dead_console_are_removed() {
+    if !docker_tests_enabled() {
+        return;
+    }
+    let (repo, _cleanup) = approved_repo(SIMPLE_MANIFEST);
+    let key = repo_key(&repo.root);
+    // PID qui n'existe pas : celui d'une console arrêtée brutalement.
+    let dead = Command::new("sh").arg("-c").arg("exit 0").spawn().unwrap();
+    let dead_pid = dead.id();
+    let _ = dead.wait_with_output();
+    let id = docker(&[
+        "run",
+        "-d",
+        "--label",
+        &format!("la-console.repo={key}"),
+        "--label",
+        &format!("la-console.pid={dead_pid}"),
+        "alpine:3.20",
+        "sleep",
+        "120",
+    ]);
+    let id = id.trim();
+    assert!(!id.is_empty());
+    let console = repo.console(None, &[]);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !docker(&["ps", "-aq", "--no-trunc", "--filter", &format!("id={id}")])
+        .trim()
+        .is_empty()
+    {
+        assert!(Instant::now() < deadline, "orphelin toujours là");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    console.close();
+}

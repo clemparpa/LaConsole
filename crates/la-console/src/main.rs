@@ -137,15 +137,28 @@ fn main() {
     let root = std::fs::canonicalize(&root)
         .unwrap_or_else(|err| fail(format!("cannot resolve root {}: {err}", root.display())));
     let config = la_console::config::Config::load(&root).unwrap_or_else(|err| fail(err));
+    // Phase 2 : manifeste et Dockerfile lus une seule fois ici (D2.1).
+    let container = std::sync::Arc::new(la_console::container::session::Session::load(
+        &root,
+        &config,
+        la_console::container::engine::Engine::from_env(),
+        la_console::container::approval::Store::locate(),
+        cli.max_output_bytes
+            .unwrap_or(la_console::sink::DEFAULT_MAX_OUTPUT_BYTES),
+    ));
+    // Conteneurs laissés par une console arrêtée brutalement (D2.9).
+    let cleaner = container.clone();
+    std::thread::spawn(move || cleaner.remove_orphans());
     let opts = la_console::console::Options {
         timeout_secs: cli.timeout_secs,
         max_output_bytes: cli.max_output_bytes,
-        // Phase 1 : `trusted` indisponible (D1.5), aucun manifeste chargé.
+        // Manifeste v1 : inaccessible (D2.13).
         trusted_file: None,
         trusted_sha256: None,
         sensibles: config.sensibles,
         // D1.9 : masquage par format ; la console ne détient aucun secret.
         secret_formats: config.secret_formats,
+        container: Some(container),
     };
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
