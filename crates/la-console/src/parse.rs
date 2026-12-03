@@ -27,8 +27,6 @@ pub enum ParseError {
     SedStreamNeedsPipe,
     #[error("'sed -i' is not allowed in stream position (after '|'): in-place rewrite stays a standalone command with file paths")]
     SedInPlaceInPipe,
-    #[error("'sub' is file-only (in-place rewrite) and is denied in stream position (after '|'), e.g. 'cat x | sub a b'")]
-    SubInPipe,
     #[error("'tee' is only allowed in stream position (after '|' in a pipe): there is no terminal stdin in this protocol; usage: <cmd> | tee <path>")]
     TeeNeedsPipe,
     #[error("variable assignment is not allowed")]
@@ -110,7 +108,7 @@ fn sed_args_shape(argv: &[Arg]) -> (bool, bool) {
 }
 
 /// True when a parsed node violates the stream-position rules (paquets C/E of
-/// `spec/whitelist-expansion.md`): `sub` or `sed -i` after the head of a pipe,
+/// `spec/whitelist-expansion.md`): `sed -i` after the head of a pipe,
 /// a path-less `sed` outside a stream position, or a `tee` outside a stream
 /// position. The parser rejects all of these; this predicate lets
 /// proptest/fuzz assert the invariant on any input that parsed successfully.
@@ -120,7 +118,6 @@ pub fn pipe_has_stream_forbidden(node: &Node) -> bool {
         Node::Pipe(cmds) => cmds.iter().enumerate().any(|(idx, cmd)| {
             let stream = idx > 0;
             match cmd_name(cmd) {
-                Some("sub") if stream => true,
                 Some("tee") if !stream => true,
                 Some("sed") => {
                     let (in_place, has_paths) = sed_args_shape(&cmd.argv);
@@ -449,7 +446,6 @@ impl TokenParser<'_> {
             }
             let stream_pos = cmds.len() > 1 && idx > 0;
             match cmd_name(cmd) {
-                Some("sub") if stream_pos => return Err(ParseError::SubInPipe),
                 Some("tee") if !stream_pos => return Err(ParseError::TeeNeedsPipe),
                 Some("sed") => {
                     let (in_place, has_paths) = sed_args_shape(&cmd.argv);
@@ -1071,11 +1067,6 @@ mod tests {
         let forbidden = |node: Node| pipe_has_stream_forbidden(&node);
         assert!(forbidden(pipe_of(&[
             &["cat", "a"],
-            &["sub", "x", "y", "f"]
-        ])));
-        assert!(!forbidden(pipe_of(&[&["sub", "x", "y", "f"], &["cat"]])));
-        assert!(forbidden(pipe_of(&[
-            &["cat", "a"],
             &["sed", "-i", "s/a/b/", "f"]
         ])));
         assert!(!forbidden(pipe_of(&[&["cat", "a"], &["sed", "s/a/b/"]])));
@@ -1097,7 +1088,7 @@ mod tests {
         assert!(!forbidden(Node::Simple(cmd(&["sed", "s/a/b/", "f"]))));
         assert!(forbidden(Node::Seq(vec![
             Node::Simple(cmd(&["ls"])),
-            pipe_of(&[&["cat", "a"], &["sub", "x", "y", "f"]]),
+            pipe_of(&[&["cat", "a"], &["sed", "-i", "s/a/b/", "f"]]),
         ])));
         assert!(!forbidden(Node::Seq(vec![
             Node::Simple(cmd(&["ls"])),

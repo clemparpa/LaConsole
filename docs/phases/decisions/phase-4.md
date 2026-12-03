@@ -55,11 +55,15 @@ Statut : décisions tranchées le 2026-12-03, implémentation à venir.
 
 - **Décision (2026-12-03)** : sont protégés en écriture par défaut :
   - `.git/` ;
-  - `.la-console/` (`la-console.toml`, `trusted.toml`, `Dockerfile`) ;
+  - la configuration de la console : `la-console.toml` et `trusted.toml` (à
+    la racine), et le dossier `.la-console/` (`Dockerfile`) ;
   - les motifs de `[sensitive_files]`, déjà illisibles ;
   - les lockfiles déclarés dans `[container] lockfiles`.
 
   L'humain ajoute ses propres zones dans `la-console.toml`.
+- **Correction (2026-12-03)** : la question posée plaçait `la-console.toml`
+  et `trusted.toml` dans `.la-console/` ; ils sont à la racine. L'intention
+  (protéger la configuration de la console) couvre les trois.
 
 ## D4.5 — Sort de `sub`
 

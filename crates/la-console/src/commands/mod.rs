@@ -10,7 +10,6 @@ pub mod ls;
 pub mod sed;
 pub mod sort;
 pub(crate) mod stream;
-pub mod sub;
 pub mod tail;
 pub mod tee;
 pub mod tr;
@@ -397,12 +396,6 @@ pub static COMMANDS: &[CommandSpec] = &[
         run: sed::run,
     },
     CommandSpec {
-        name: "sub",
-        syntaxes: &["sub <pattern> <replacement> <path...>"],
-        summary: "regex substitution, rewrites files in place; file-only: denied in a pipe (after '|')",
-        run: sub::run,
-    },
-    CommandSpec {
         name: "cut",
         syntaxes: &[
             "cut -d <sep> -f <n[,m...]> [path...]",
@@ -485,7 +478,7 @@ pub static COMMANDS: &[CommandSpec] = &[
 
 /// Commandes offertes à l'agent en phase 1 : console en lecture seule
 /// (décision D1.5, `docs/phases/decisions/phase-1.md`). Liste d'autorisation :
-/// toute commande absente est refusée. `http`, `sub` et `tee` restent dans
+/// toute commande absente est refusée. `http` et `tee` restent dans
 /// [`COMMANDS`] pour les phases suivantes, mais l'agent ne peut pas les
 /// atteindre, et aucune option ne les réactive. `trusted` est traitée par la
 /// console avant ces commandes (`container`).

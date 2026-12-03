@@ -27,7 +27,7 @@ pub enum SinkError {
 }
 
 /// Per-command disk write quota, shared through `Arc` between every sink a
-/// command opens (redirects + in-place rewrites like `sub`).
+/// command opens (redirects + in-place rewrites like `sed -i`).
 pub struct DiskQuota {
     max: u64,
     used: AtomicU64,

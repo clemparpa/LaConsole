@@ -84,15 +84,6 @@ fn sed_dash_i_and_sub_are_denied_in_stream_position() {
         parse_input(r#"cat x | sed -i "s/a/b/""#, &no_vars()),
         Err(ParseError::SedInPlaceInPipe)
     ));
-    assert!(matches!(
-        parse_input("cat x | sub a b f.txt", &no_vars()),
-        Err(ParseError::SubInPipe)
-    ));
-    assert!(matches!(
-        parse_input("cat x | sub a b", &no_vars()),
-        Err(ParseError::SubInPipe)
-    ));
-    assert!(parse_input("sub a b f.txt | grep x", &no_vars()).is_ok());
     assert!(parse_input(r#"sed -i "s/a/b/" f.txt | grep x"#, &no_vars()).is_ok());
 }
 
@@ -115,7 +106,7 @@ mod proptests {
             if let Ok(node) = parse_input(&input, &no_vars()) {
                 prop_assert!(
                     !pipe_has_stream_forbidden(&node),
-                    "sub/sed -i/tee misplaced in a pipe or path-less sed/tee outside stream for {input:?}"
+                    "sed -i/tee misplaced in a pipe or path-less sed/tee outside stream for {input:?}"
                 );
             }
         }

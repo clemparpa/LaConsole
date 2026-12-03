@@ -398,13 +398,8 @@ mod tests {
             parse_input(r#"cat a.txt | sed -i "s/a/b/""#, &HashMap::new()),
             Err(crate::parse::ParseError::SedInPlaceInPipe)
         ));
-        assert!(matches!(
-            parse_input("cat a.txt | sub a b c.txt", &HashMap::new()),
-            Err(crate::parse::ParseError::SubInPipe)
-        ));
         assert!(parse_input(r#"cat a.txt | sed "s/a/b/""#, &HashMap::new()).is_ok());
         assert!(parse_input(r#"sed -i "s/a/b/" a.txt"#, &HashMap::new()).is_ok());
-        assert!(parse_input("sub a b c.txt | grep x", &HashMap::new()).is_ok());
     }
 
     #[test]
