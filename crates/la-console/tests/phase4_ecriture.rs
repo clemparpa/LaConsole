@@ -10,7 +10,7 @@ mod common;
 use std::fs;
 use std::path::Path;
 
-use common::{assert_denied, ensure_config, stdout, Session};
+use common::{assert_denied, ensure_config, red_project, stdout, Session};
 
 fn read(root: &Path, rel: &str) -> String {
     fs::read_to_string(root.join(rel)).unwrap()
@@ -180,4 +180,26 @@ fn escapes_are_denied() {
     }
     s.close();
     assert!(!dir.path().join("out.txt").exists());
+}
+
+/// Démo de sortie (D4.8), partie sans moteur : sur les trois systèmes,
+/// l'agent trouve le bug, le lit, le corrige et vérifie sa correction. La
+/// relance du test par `trusted` est dans `phase2_trusted.rs`.
+#[test]
+fn demo_fix_a_red_test_without_engine() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    red_project(root);
+    let mut s = Session::start(root);
+    let found = s.exec("grep -rn 'return a - b' src");
+    assert!(stdout(&found).contains("src/calc.js:2:"), "{found}");
+    assert!(stdout(&s.exec("cat test/calc.test.js")).contains("add(2, 3), 5"));
+    assert_ok(&s.exec("sed -i 's/return a - b/return a + b/' src/calc.js"));
+    let check = s.exec("grep -cF 'return a + b' src/calc.js");
+    assert_eq!(stdout(&check), "src/calc.js:1\n", "{check}");
+    s.close();
+    assert_eq!(
+        read(root, "src/calc.js"),
+        "exports.add = (a, b) => {\n  return a + b;\n};\n"
+    );
 }

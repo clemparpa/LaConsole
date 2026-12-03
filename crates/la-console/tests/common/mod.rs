@@ -126,3 +126,21 @@ pub fn console_command(root: &Path) -> Command {
     cmd.arg("--root").arg(root);
     cmd
 }
+
+/// Petit projet avec un test rouge : `add` soustrait.
+pub fn red_project(root: &Path) {
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("test")).unwrap();
+    std::fs::write(
+        root.join("src/calc.js"),
+        "exports.add = (a, b) => {\n  return a - b;\n};\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("test/calc.test.js"),
+        "const test = require('node:test');\nconst assert = require('node:assert');\n\
+         const { add } = require('../src/calc.js');\n\
+         test('add', () => assert.strictEqual(add(2, 3), 5));\n",
+    )
+    .unwrap();
+}

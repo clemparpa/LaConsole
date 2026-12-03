@@ -244,10 +244,12 @@ impl Writer<'_> {
         let dir = self.open_parent(target)?;
         // Relu au moment d'écrire : le fichier a pu être créé depuis le
         // contrôle (par un `tee` de la même ligne, par exemple).
-        let mut existing = self.open_existing(&dir, target)?;
-        self.commit_in(&dir, target, |tmp| {
-            if let Some(file) = existing.as_mut() {
-                std::io::copy(file, tmp)?;
+        let existing = self.open_existing(&dir, target)?;
+        // `move` : le fichier existant est fermé dès la copie faite, avant le
+        // renommage (Windows refuse de remplacer un fichier encore ouvert).
+        self.commit_in(&dir, target, move |tmp| {
+            if let Some(mut file) = existing {
+                std::io::copy(&mut file, tmp)?;
             }
             tmp.write_all(content)
         })

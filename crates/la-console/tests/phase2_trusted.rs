@@ -895,3 +895,38 @@ fn writable_commands_keep_protected_zones() {
     assert_eq!(read(".git/config"), "orig\n");
     console.close();
 }
+
+/// Démo de sortie de la phase 4 (D4.8), avec un moteur : l'agent lance le
+/// test (rouge), lit, corrige avec `sed -i`, relance (vert).
+#[test]
+fn demo_fix_a_red_test_end_to_end() {
+    if !docker_tests_enabled() {
+        return;
+    }
+    let manifest = r#"version = 2
+
+[commands.test]
+description = "Tests du projet"
+program = "node"
+args = ["--test"]
+timeout_secs = 120
+
+[container]
+image = "node:24-alpine"
+"#;
+    let (repo, _cleanup) = approved_repo(manifest);
+    common::red_project(&repo.root);
+    let mut console = repo.console(None, &[]);
+    let red = console.exec("trusted test");
+    assert_eq!(red["kind"], "exit", "{red}");
+    assert!(stdout(&red).contains("fail 1"), "{red}");
+    let found = console.exec("trusted test | grep -F 'calc.test.js'");
+    assert_eq!(found["kind"], "exit", "{found}");
+    assert!(stdout(&console.exec("cat src/calc.js")).contains("return a - b"));
+    let fix = console.exec("sed -i 's/return a - b/return a + b/' src/calc.js");
+    assert_eq!(fix["ok"], true, "{fix}");
+    let green = console.exec("trusted test");
+    assert_eq!(green["ok"], true, "{green}");
+    assert!(stdout(&green).contains("pass 1"), "{green}");
+    console.close();
+}
