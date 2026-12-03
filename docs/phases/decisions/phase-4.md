@@ -177,3 +177,9 @@ tests réels du conteneur sur Docker Desktop pour D4.7 et D4.8) :
 - **Zones protégées** : par toutes les commandes d'écriture (`>`, `>>`,
   `2>`, `&>`, `tee`, `sed -i`, `rm`, `mv`, `mkdir`), y compris en
   majuscules et dans une suite `&&` : refus, fichiers intacts.
+- **`writes = true` sur ce dépôt (2026-12-03, macOS, Docker Desktop)** :
+  `fmt-fix` ajouté à `trusted.toml` (avec `phase4_ecriture` dans
+  `test-suite`), approuvé par `la-console approve` à la demande de
+  l'humain. Par le protocole : `sed -i` désformate `protected.rs` ;
+  `trusted fmt` → `kind: exit` avec le diff ; `trusted fmt-fix` → ok ;
+  `trusted fmt` → ok ; fichier identique au commit, aucune zone touchée.

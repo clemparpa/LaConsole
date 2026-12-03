@@ -1,5 +1,6 @@
 # Commandes que l'agent peut lancer par `trusted <nom>` (voir `help trusted`).
-# Elles tournent dans un conteneur sans réseau, repo en lecture seule.
+# Elles tournent dans un conteneur sans réseau, repo en lecture seule (sauf
+# `writes = true` : repo inscriptible, zones protégées en lecture seule).
 # Toute modification de ce fichier ou de .la-console/Dockerfile exige une
 # nouvelle approbation : `la-console approve --root .`
 version = 2
@@ -22,6 +23,13 @@ program = "cargo"
 args = ["fmt", "--all", "--", "--check"]
 timeout_secs = 300
 
+[commands.fmt-fix]
+description = "Formate le code (modifie les fichiers)"
+program = "cargo"
+args = ["fmt", "--all"]
+timeout_secs = 300
+writes = true
+
 [commands.test]
 description = "Tests du workspace"
 program = "cargo"
@@ -38,7 +46,7 @@ env = { RUST_BACKTRACE = "1" }
 arguments.suite = { type = "choice", description = "Nom du fichier, sans .rs", required = true, values = [
   "commands", "e2e", "evasion", "json", "parse", "phase1_acces", "phase1_config",
   "phase1_demo", "phase1_lecture_seule", "phase1_masquage", "phase1_parcours",
-  "phase1_robustesse", "phase2_trusted", "stream_filters", "tee",
+  "phase1_robustesse", "phase2_trusted", "phase4_ecriture", "stream_filters", "tee",
 ] }
 
 [container]
