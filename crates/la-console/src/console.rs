@@ -129,6 +129,14 @@ fn denied(message: String) -> Response {
 }
 
 fn handle_line(line: &str, ctx: &Ctx) -> Response {
+    // D4.7 : après qu'une commande `writes = true` a touché une zone, plus
+    // rien n'est lu ni écrit jusqu'au redémarrage par l'humain.
+    if let Some(reason) = ctx.trusted.as_ref().and_then(|session| session.locked()) {
+        return denied(format!(
+            "console verrouillée ({reason}) : l'humain doit vérifier le dépôt, puis \
+             relancer la console"
+        ));
+    }
     match serde_json::from_str::<Request>(line) {
         Ok(req) if req.op == "exec" => {
             let vars = HashMap::new();
@@ -159,6 +167,42 @@ fn handle_line(line: &str, ctx: &Ctx) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_locked_console_refuses_every_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::config::Config::parse(crate::config::DEFAULT_CONFIG).unwrap();
+        let session = Arc::new(crate::container::session::Session::load(
+            dir.path(),
+            &config,
+            crate::container::engine::Engine::new("/nonexistent/docker"),
+            Ok(crate::container::approval::Store::at(
+                dir.path().join("cfg"),
+            )),
+            1024,
+        ));
+        let ctx = Ctx {
+            resolver: Resolver::new(dir.path()).unwrap(),
+            sensibles: Default::default(),
+            protected: Default::default(),
+            limits: Limits::default(),
+            trusted: Some(session.clone()),
+        };
+        let line = r#"{"op":"exec","cmd":"echo ok"}"#;
+        assert!(handle_line(line, &ctx).ok);
+        session.lock("trusted fix : créée : web/.git".to_string());
+        session.lock("seconde raison ignorée".to_string());
+        for line in [line, r#"{"op":"exec","cmd":"ls"}"#, "pas du json"] {
+            let resp = handle_line(line, &ctx);
+            assert_eq!(resp.kind, Some(ErrorKind::Denied));
+            assert!(
+                resp.stderr.contains("console verrouillée"),
+                "{}",
+                resp.stderr
+            );
+            assert!(resp.stderr.contains("créée : web/.git"), "{}", resp.stderr);
+        }
+    }
 
     #[test]
     fn exit_kind_is_serialized() {

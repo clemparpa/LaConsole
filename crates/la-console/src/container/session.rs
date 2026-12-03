@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use super::approval::{image_tag, repo_key, ApprovalError, Sources, Store};
@@ -60,6 +61,10 @@ pub struct Session {
     store: Option<Store>,
     max_output: usize,
     seq: AtomicU64,
+    /// Raison du verrouillage (D4.7) : une commande `writes = true` a
+    /// touché une zone ; la console refuse toute requête jusqu'à ce que
+    /// l'humain la relance.
+    lock: Mutex<Option<String>>,
 }
 
 impl Session {
@@ -93,6 +98,7 @@ impl Session {
             store,
             max_output,
             seq: AtomicU64::new(0),
+            lock: Mutex::new(None),
         }
     }
 
@@ -200,14 +206,32 @@ impl Session {
         let outcome = launch(Some(&before));
         let changes = before.changes(&scan()?);
         if !changes.is_empty() {
-            return Err(ExecError::Denied(format!(
+            let reason = format!(
                 "{what} a tourné avec le repo inscriptible et a touché des zones \
-                 protégées ou sensibles (la console ne peut pas l'annuler, prévenez \
-                 l'humain) : {}",
+                 protégées ou sensibles : {}",
                 changes.join(" ; ")
+            );
+            self.lock(reason.clone());
+            return Err(ExecError::Denied(format!(
+                "{reason}. La console ne peut pas l'annuler et refusera toute \
+                 requête jusqu'à ce que l'humain vérifie le dépôt et la relance"
             )));
         }
         outcome
+    }
+
+    /// Verrouille la console (D4.7) : toute requête suivante est refusée.
+    pub(crate) fn lock(&self, reason: String) {
+        let mut lock = self.lock.lock().unwrap_or_else(|err| err.into_inner());
+        lock.get_or_insert(reason);
+    }
+
+    /// Raison du verrouillage, si la console est verrouillée.
+    pub fn locked(&self) -> Option<String> {
+        self.lock
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone()
     }
 
     /// Zones protégées du repo : `[protected_files]` et lockfiles du

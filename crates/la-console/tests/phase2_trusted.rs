@@ -883,7 +883,15 @@ fn writable_commands_keep_protected_zones() {
     assert_eq!(read("web/app.lock"), "orig\n");
 
     assert_denied(&console.exec("trusted leak"), "créée : .env.new");
+    // Verrouillée : plus rien n'est lu ni écrit jusqu'au redémarrage.
+    for cmd in ["cat src.txt", "ls", "trusted fix"] {
+        assert_denied(&console.exec(cmd), "console verrouillée");
+    }
+    console.close();
+
+    let mut console = repo.console(None, &[]);
     assert_denied(&console.exec("trusted move"), "web/app.lock");
+    assert_denied(&console.exec("cat web2/app.lock"), "console verrouillée");
     console.close();
 
     // Un lien dur vers une zone protégée : refus avant de lancer.

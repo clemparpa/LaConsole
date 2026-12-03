@@ -209,7 +209,8 @@ trusted lint && trusted test
   **déplacement** par le renommage d'un dossier parent. La console relève
   les zones avant et après la commande, et répond par un refus qui les nomme
   si l'une a été créée, déplacée ou remplacée. Elle ne peut pas l'annuler :
-  l'humain doit vérifier. Les écritures de la commande ne comptent pas dans
+  elle se **verrouille** et refuse toute requête (lecture comprise) jusqu'à
+  ce que l'humain vérifie le dépôt et la relance. Les écritures de la commande ne comptent pas dans
   le quota de la requête. Sous Windows, ce chemin n'est pas encore vérifié
   avec un moteur ;
 - les fichiers et dossiers sensibles sont recouverts par un fichier ou un

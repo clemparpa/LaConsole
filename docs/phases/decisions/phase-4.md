@@ -102,6 +102,12 @@ document) ; démo de sortie automatisée, en attente de la CI.
     créée, déplacée ou remplacée donne un refus qui le dit. La console ne
     peut pas annuler : **exception au critère de sortie**, limitée aux
     commandes que l'humain a marquées `writes = true`.
+  - **Verrouillage (2026-12-03, décision de l'humain)** : après un tel
+    refus, la console refuse toute requête, lecture comprise, jusqu'à ce
+    que l'humain la relance. Motif : une zone déplacée hors d'un motif
+    ancré (`/config/prod/`, `web/pnpm-lock.yaml`) ne serait plus protégée
+    aux requêtes suivantes ; un `.git` créé dans un sous-dossier peut faire
+    exécuter du code à git ou à l'éditeur.
   - Les écritures de la commande ne comptent pas dans le quota de la
     requête (elles sont bornées par le délai et les limites du conteneur).
   - Windows : même code, identités et liens lus par
