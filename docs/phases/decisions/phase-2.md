@@ -229,3 +229,18 @@ n'existe pas dans le protocole JSON, donc l'agent ne peut pas la lancer.
   tournent (refus clair).
 - **Conséquence** : le critère de sortie « démo sur Windows » de la
   phase 2 est reporté (plan des phases mis à jour).
+
+## Limites connues à la fin de l'implémentation (2026-12-03)
+
+Relevées pendant l'implémentation, **non tranchées** : à reprendre dans
+l'état des lieux 03 (avant la phase 3), qui proposera pour chacune une
+décision et une phase.
+
+| Limite | Effet | Phase pressentie |
+|---|---|---|
+| Place disque des volumes non bornée | une commande de test peut remplir le disque du moteur (`target`, `HOME`) | 3 |
+| `clean` ne supprime que les volumes (D2.7) | chaque nouvelle approbation laisse une image dans le moteur | 3 |
+| `help` ne liste pas `trusted` ni les commandes du manifeste | l'agent doit apprendre `trusted test` par le harness | 3 (plusieurs commandes) |
+| Console tuée net (`SIGKILL`) pendant une commande | le conteneur tourne jusqu'à la fin de sa commande ; supprimé au démarrage suivant | 3 |
+| Point de montage d'un volume absent du repo | la console le crée (dossier vide) : seule écriture de la console dans le repo | 4 (zones protégées) |
+| Préparation des volumes par `chown` | l'image doit contenir `chown` (toutes les images courantes l'ont) | à évaluer |
