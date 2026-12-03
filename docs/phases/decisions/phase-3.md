@@ -3,8 +3,10 @@
 Référence : [état des lieux 03](../etat-des-lieux/03-avant-phase-3.md),
 [spec des phases](../README.md#phase-3--toutes-les-commandes-du-projet).
 
-Statut : **toutes les décisions sont tranchées et implémentées
-(2026-12-03)** ; démo de sortie faite (voir la fin du document).
+Statut : **phase close le 2026-12-03** : décisions tranchées et
+implémentées, démo de sortie faite (voir la fin du document), CI verte
+(run `47153281723`). État suivant :
+[état des lieux 04](../etat-des-lieux/04-avant-phase-4.md).
 
 | # | Sujet | Statut |
 |---|---|---|
