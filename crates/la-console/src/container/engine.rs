@@ -136,6 +136,27 @@ impl Engine {
         Ok(done.stdout_text())
     }
 
+    /// Lance `docker <args>` avec `stdin` en entrée et la sortie affichée
+    /// directement dans le terminal de l'humain (`la-console approve`).
+    pub fn run_inherit(&self, args: &[String], stdin: &[u8]) -> Result<bool, EngineError> {
+        use std::io::Write;
+        let mut child = Command::new(&self.program)
+            .args(args)
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(|err| match err.kind() {
+                std::io::ErrorKind::NotFound => EngineError::Missing(self.shown()),
+                _ => EngineError::Failed(format!("lancement de `{}` : {err}", self.shown())),
+            })?;
+        let mut pipe = child.stdin.take().expect("stdin demandé");
+        let written = pipe.write_all(stdin);
+        drop(pipe);
+        let status = child
+            .wait()
+            .map_err(|err| EngineError::Failed(format!("attente du processus : {err}")))?;
+        Ok(written.is_ok() && status.success())
+    }
+
     /// Lance `docker <args>`, stdin vide ou `stdin`, lit stdout et stderr en
     /// parallèle avec un budget de `max_output` octets chacun. Au-delà de
     /// `timeout`, appelle `on_timeout` (qui arrête le conteneur) puis tue le

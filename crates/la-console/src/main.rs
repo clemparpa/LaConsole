@@ -29,6 +29,97 @@ enum CliCommand {
         #[arg(long, value_name = "PATH")]
         root: PathBuf,
     },
+    /// Affiche `trusted.toml` et `.la-console/Dockerfile` (créé s'il manque),
+    /// construit l'image puis enregistre leur empreinte hors du repo.
+    /// Réservée à l'humain : l'agent ne peut pas la lancer.
+    Approve {
+        #[arg(long, value_name = "PATH")]
+        root: PathBuf,
+        /// Approuver sans poser la question.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Lance la commande `install` du manifeste dans le conteneur, avec le
+    /// réseau, pour remplir les volumes. Réservée à l'humain.
+    Install {
+        #[arg(long, value_name = "PATH")]
+        root: PathBuf,
+    },
+    /// Supprime les volumes du repo dans le moteur de conteneur.
+    Clean {
+        #[arg(long, value_name = "PATH")]
+        root: PathBuf,
+    },
+}
+
+fn canonical_root(root: &std::path::Path) -> PathBuf {
+    std::fs::canonicalize(root)
+        .unwrap_or_else(|err| fail(format!("cannot resolve root {}: {err}", root.display())))
+}
+
+fn admin(command: CliCommand) {
+    use la_console::container::{admin, approval::Store, engine::Engine};
+    let engine = Engine::from_env();
+    match command {
+        CliCommand::Init { root } => match la_console::config::init(&root) {
+            Ok(path) => eprintln!(
+                "{} écrit. Relisez la liste des fichiers sensibles avant de lancer la console.",
+                path.display()
+            ),
+            Err(err) => fail(err),
+        },
+        CliCommand::Approve { root, yes } => {
+            let root = canonical_root(&root);
+            la_console::config::Config::load(&root).unwrap_or_else(|err| fail(err));
+            let store = Store::locate().unwrap_or_else(|err| fail(err));
+            let mut confirm = || {
+                let mut answer = String::new();
+                std::io::stdin().read_line(&mut answer).is_ok() && admin::is_yes(&answer)
+            };
+            match admin::approve(
+                &root,
+                &engine,
+                &store,
+                yes,
+                &mut std::io::stderr(),
+                &mut confirm,
+            ) {
+                Ok(admin::Approved::Done { .. }) => {}
+                Ok(admin::Approved::Declined) => std::process::exit(1),
+                Err(err) => fail(err),
+            }
+        }
+        CliCommand::Install { root } => {
+            let root = canonical_root(&root);
+            let config = la_console::config::Config::load(&root).unwrap_or_else(|err| fail(err));
+            let session = la_console::container::session::Session::load(
+                &root,
+                &config,
+                engine,
+                Store::locate(),
+                la_console::sink::DEFAULT_MAX_OUTPUT_BYTES,
+            );
+            match session.install() {
+                Ok(outcome) => {
+                    // Même masquage que pour l'agent (D2.6).
+                    print!("{}", config.secret_formats.mask(&outcome.stdout));
+                    eprint!("{}", config.secret_formats.mask(&outcome.stderr));
+                    if outcome.code != 0 {
+                        std::process::exit(outcome.code.clamp(1, 255));
+                    }
+                }
+                Err(err) => fail(err),
+            }
+        }
+        CliCommand::Clean { root } => {
+            let root = canonical_root(&root);
+            match admin::clean(&root, &engine) {
+                Ok(names) if names.is_empty() => eprintln!("Aucun volume à supprimer."),
+                Ok(names) => eprintln!("Volumes supprimés : {}", names.join(", ")),
+                Err(err) => fail(err),
+            }
+        }
+    }
 }
 
 fn fail(message: impl std::fmt::Display) -> ! {
@@ -38,17 +129,9 @@ fn fail(message: impl std::fmt::Display) -> ! {
 
 fn main() {
     let cli = Cli::parse();
-    if let Some(CliCommand::Init { root }) = cli.command {
-        match la_console::config::init(&root) {
-            Ok(path) => {
-                eprintln!(
-                    "{} écrit. Relisez la liste des fichiers sensibles avant de lancer la console.",
-                    path.display()
-                );
-                return;
-            }
-            Err(err) => fail(err),
-        }
+    if let Some(command) = cli.command {
+        admin(command);
+        return;
     }
     let root = cli.root.expect("clap impose --root sans sous-commande");
     let root = std::fs::canonicalize(&root)
