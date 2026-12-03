@@ -49,6 +49,9 @@ enum CliCommand {
     Clean {
         #[arg(long, value_name = "PATH")]
         root: PathBuf,
+        /// Supprime aussi les images du repo (`approve` les reconstruit).
+        #[arg(long)]
+        images: bool,
     },
 }
 
@@ -111,12 +114,16 @@ fn admin(command: CliCommand) {
                 Err(err) => fail(err),
             }
         }
-        CliCommand::Clean { root } => {
+        CliCommand::Clean { root, images } => {
             let root = canonical_root(&root);
-            match admin::clean(&root, &engine) {
-                Ok(names) if names.is_empty() => eprintln!("Aucun volume à supprimer."),
-                Ok(names) => eprintln!("Volumes supprimés : {}", names.join(", ")),
-                Err(err) => fail(err),
+            let cleaned = admin::clean(&root, &engine, images).unwrap_or_else(|err| fail(err));
+            let list = |names: &[String]| match names {
+                [] => "aucun".to_string(),
+                names => names.join(", "),
+            };
+            eprintln!("Volumes supprimés : {}", list(&cleaned.volumes));
+            if images {
+                eprintln!("Images supprimées : {}", list(&cleaned.images));
             }
         }
     }

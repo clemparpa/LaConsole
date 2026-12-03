@@ -473,6 +473,45 @@ fn long_output_keeps_head_and_tail() {
     console.close();
 }
 
+/// Images accumulées (D3.7) : `approve` supprime les anciennes images du
+/// repo, `clean --images` les supprime toutes.
+#[test]
+fn approve_removes_old_images_and_clean_removes_all() {
+    if !docker_tests_enabled() {
+        return;
+    }
+    let (repo, _cleanup) = approved_repo(SIMPLE_MANIFEST);
+    let filter = format!("label=la-console.repo={}", repo_key(&repo.root));
+    let images = || docker(&["images", "-q", "--filter", &filter]);
+    let first = images();
+    assert_eq!(first.lines().count(), 1, "{first}");
+    repo.write(
+        ".la-console/Dockerfile",
+        &format!("{}RUN touch /second\n", default_dockerfile("alpine:3.20")),
+    );
+    let out = repo.cli(&["approve", "--yes"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Anciennes images supprimées"));
+    let second = images();
+    assert_eq!(second.lines().count(), 1, "{second}");
+    assert_ne!(first, second);
+
+    let out = repo.cli(&["clean", "--images"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(images(), "");
+    let mut console = repo.console(None, &[]);
+    assert_denied(&console.exec("trusted test"), "introuvable dans le moteur");
+    console.close();
+}
+
 /// Console tuée net pendant une commande (D3.7) : le `timeout` copié dans
 /// l'image arrête le conteneur seul, délai + 30 s plus tard.
 #[test]

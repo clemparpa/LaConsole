@@ -99,7 +99,81 @@ pub fn approve(
     }
     let path = store.record(root, &digest).map_err(err)?;
     writeln!(out, "Approuvé ({}).", path.display()).map_err(err)?;
+    // Anciennes images du repo (D3.7) : au mieux, une image encore utilisée
+    // par un conteneur reste.
+    let removed = remove_images(engine, &key, Some(&image));
+    if !removed.is_empty() {
+        writeln!(out, "Anciennes images supprimées : {}", removed.join(", ")).map_err(err)?;
+    }
     Ok(Approved::Done { image })
+}
+
+/// Images du repo `key` : `(identifiant, référence)`, la référence valant
+/// `<none>:<none>` pour une image sans étiquette.
+fn repo_images(engine: &Engine, key: &str) -> Result<Vec<(String, String)>, AdminError> {
+    let filter = format!("label={LABEL_REPO}={key}");
+    let list = engine
+        .call(&[
+            "images",
+            "--no-trunc",
+            "--filter",
+            &filter,
+            "--format",
+            "{{.ID}} {{.Repository}}:{{.Tag}}",
+        ])
+        .map_err(err)?;
+    Ok(parse_images(&list))
+}
+
+fn parse_images(list: &str) -> Vec<(String, String)> {
+    list.lines()
+        .filter_map(|line| {
+            let (id, reference) = line.trim().split_once(' ')?;
+            Some((id.to_string(), reference.to_string()))
+        })
+        .collect()
+}
+
+/// Ce qu'il faut passer à `docker image rm` pour chaque image, sauf `keep` :
+/// la référence d'une image étiquetée (une image partagée par deux
+/// étiquettes perd seulement la sienne), l'identifiant sinon, s'il n'est
+/// pas celui de `keep`.
+fn images_to_remove(images: &[(String, String)], keep: Option<&str>) -> Vec<String> {
+    let kept_id = keep.and_then(|keep| {
+        images
+            .iter()
+            .find(|(_, reference)| reference == keep)
+            .map(|(id, _)| id.as_str())
+    });
+    let mut targets: Vec<String> = Vec::new();
+    for (id, reference) in images {
+        let target = if reference.contains("<none>") {
+            if Some(id.as_str()) == kept_id {
+                continue;
+            }
+            id
+        } else if Some(reference.as_str()) == keep {
+            continue;
+        } else {
+            reference
+        };
+        if !targets.contains(target) {
+            targets.push(target.clone());
+        }
+    }
+    targets
+}
+
+/// Supprime les images du repo sauf `keep`, au mieux. Renvoie ce qui a été
+/// supprimé.
+fn remove_images(engine: &Engine, key: &str, keep: Option<&str>) -> Vec<String> {
+    let Ok(images) = repo_images(engine, key) else {
+        return Vec::new();
+    };
+    images_to_remove(&images, keep)
+        .into_iter()
+        .filter(|target| engine.call(&["image", "rm", target]).is_ok())
+        .collect()
 }
 
 #[allow(clippy::disallowed_methods)] // écrit par `la-console approve`, jamais par l'agent
@@ -124,11 +198,41 @@ pub fn is_yes(answer: &str) -> bool {
     )
 }
 
-/// `la-console clean` : supprime les volumes du repo (D2.7). Renvoie leurs
-/// noms.
-pub fn clean(root: &Path, engine: &Engine) -> Result<Vec<String>, AdminError> {
+/// Ce que `clean` a supprimé.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Cleaned {
+    pub volumes: Vec<String>,
+    pub images: Vec<String>,
+}
+
+/// `la-console clean` : supprime les volumes du repo (D2.7) et, avec
+/// `images`, ses images (D3.7) ; l'approbation reste, `approve` reconstruit
+/// l'image.
+pub fn clean(root: &Path, engine: &Engine, images: bool) -> Result<Cleaned, AdminError> {
     engine.check().map_err(err)?;
-    let filter = format!("label={LABEL_REPO}={}", repo_key(root));
+    let key = repo_key(root);
+    let mut cleaned = Cleaned {
+        volumes: clean_volumes(engine, &key)?,
+        images: Vec::new(),
+    };
+    if images {
+        cleaned.images = remove_images(engine, &key, None);
+        // Une suppression peut échouer parce qu'une précédente a déjà
+        // emporté l'image : seul compte ce qui reste.
+        let left = repo_images(engine, &key)?;
+        if !left.is_empty() {
+            let refs: Vec<&str> = left.iter().map(|(_, r)| r.as_str()).collect();
+            return Err(err(format!(
+                "images encore présentes (utilisées par un conteneur ?) : {}",
+                refs.join(", ")
+            )));
+        }
+    }
+    Ok(cleaned)
+}
+
+fn clean_volumes(engine: &Engine, key: &str) -> Result<Vec<String>, AdminError> {
+    let filter = format!("label={LABEL_REPO}={key}");
     let list = engine
         .call(&["volume", "ls", "--quiet", "--filter", &filter])
         .map_err(err)?;
@@ -295,6 +399,33 @@ mod tests {
     #[test]
     fn clean_needs_the_engine() {
         let repo = tempfile::tempdir().unwrap();
-        assert!(clean(repo.path(), &missing_engine()).is_err());
+        assert!(clean(repo.path(), &missing_engine(), true).is_err());
+    }
+
+    #[test]
+    fn old_images_are_selected_for_removal() {
+        let images = parse_images(
+            "sha256:aa la-console-k:new\n\
+             sha256:bb la-console-k:old\n\
+             sha256:aa la-console-k:same-layers\n\
+             sha256:cc <none>:<none>\n\
+             sha256:aa <none>:<none>\n\
+             \n",
+        );
+        assert_eq!(images.len(), 5);
+        assert_eq!(
+            images_to_remove(&images, Some("la-console-k:new")),
+            ["la-console-k:old", "la-console-k:same-layers", "sha256:cc"]
+        );
+        assert_eq!(
+            images_to_remove(&images, None),
+            [
+                "la-console-k:new",
+                "la-console-k:old",
+                "la-console-k:same-layers",
+                "sha256:cc",
+                "sha256:aa"
+            ]
+        );
     }
 }
