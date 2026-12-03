@@ -29,7 +29,7 @@ use crate::protected::Protected;
 pub struct Zones {
     /// Zones protégées existantes, remontées en lecture seule.
     pub protected: Overlays,
-    ids: BTreeMap<String, Option<FileId>>,
+    ids: BTreeMap<String, Identity>,
 }
 
 impl Zones {
@@ -83,8 +83,44 @@ impl Zones {
     }
 }
 
-fn id_of(path: &Path) -> Option<FileId> {
-    crate::platform::link_info(path).map(|(id, _)| id)
+/// Ce qui distingue une zone d'une autre au même chemin. L'inode seul ne
+/// suffit pas : Linux réutilise aussitôt le numéro d'un fichier supprimé.
+/// S'y ajoutent le type (lien, fichier, dossier) et, sous Unix, la date de
+/// changement d'état (`ctime`) d'un fichier ou d'un lien, qu'aucun programme
+/// ne peut fixer à la main.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Identity {
+    id: Option<FileId>,
+    kind: Option<&'static str>,
+    changed: Option<(i64, i64)>,
+}
+
+fn id_of(path: &Path) -> Identity {
+    let meta = std::fs::symlink_metadata(path).ok();
+    let kind = meta.as_ref().map(|meta| {
+        let kind = meta.file_type();
+        if kind.is_symlink() {
+            "lien"
+        } else if kind.is_dir() {
+            "dossier"
+        } else {
+            "fichier"
+        }
+    });
+    // Pas pour un dossier : le moteur change sa `ctime` en le montant, et un
+    // dossier monté ne peut pas être supprimé puis recréé pendant la commande.
+    #[cfg(unix)]
+    let changed = meta.as_ref().filter(|meta| !meta.is_dir()).map(|meta| {
+        use std::os::unix::fs::MetadataExt;
+        (meta.ctime(), meta.ctime_nsec())
+    });
+    #[cfg(not(unix))]
+    let changed = None;
+    Identity {
+        id: crate::platform::link_info(path).map(|(id, _)| id),
+        kind,
+        changed,
+    }
 }
 
 /// Fichiers du repo hors zones qui partagent leur contenu (lien dur) avec
@@ -188,6 +224,18 @@ mod tests {
         fs::remove_file(root.join("trusted.toml")).unwrap();
         fs::write(root.join("trusted.toml"), "y").unwrap();
         assert_eq!(before.changes(&scan(root)), ["remplacée : trusted.toml"]);
+    }
+
+    /// Un fichier supprimé puis recréé : Linux peut redonner le même inode.
+    #[test]
+    fn a_recreated_file_is_replaced_even_with_the_same_inode() {
+        let dir = repo();
+        let root = dir.path();
+        let before = scan(root);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::remove_file(root.join("web/app.lock")).unwrap();
+        fs::write(root.join("web/app.lock"), "x").unwrap();
+        assert_eq!(before.changes(&scan(root)), ["remplacée : web/app.lock"]);
     }
 
     #[test]
