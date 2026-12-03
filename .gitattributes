@@ -1,0 +1,7 @@
+# Fins de ligne LF partout, y compris sur un checkout Windows : le modèle
+# `la-console.default.toml` est intégré au binaire et doit être identique sur
+# toutes les plateformes, et les tests comparent des textes exacts.
+* text=auto eol=lf
+
+# Corpus de fuzz : octets exacts, jamais convertis.
+fuzz/corpus/** -text
