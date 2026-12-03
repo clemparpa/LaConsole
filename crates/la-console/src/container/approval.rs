@@ -108,6 +108,14 @@ struct Record {
     digest: String,
 }
 
+/// Dernière installation réussie : empreinte de chaque lockfile (D3.4 bis).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstallRecord {
+    root: String,
+    lockfiles: std::collections::BTreeMap<String, String>,
+}
+
 /// Dossier des approbations, hors de tout repo.
 #[derive(Debug, Clone)]
 pub struct Store {
@@ -134,47 +142,94 @@ impl Store {
         &self.dir
     }
 
-    fn path(&self, key: &str) -> PathBuf {
-        self.dir.join("approvals").join(format!("{key}.toml"))
+    fn path(&self, kind: &str, root: &Path) -> PathBuf {
+        self.dir.join(kind).join(format!("{}.toml", repo_key(root)))
     }
 
-    /// Empreinte approuvée pour ce repo, s'il y en a une.
-    pub fn approved(&self, root: &Path) -> Result<Option<String>, ApprovalError> {
-        let path = self.path(&repo_key(root));
+    /// Lit un enregistrement du repo `root` : `Ok(None)` s'il n'existe pas,
+    /// erreur s'il est illisible ou s'il appartient à un autre repo.
+    fn read<T: serde::de::DeserializeOwned>(
+        &self,
+        kind: &str,
+        root: &Path,
+        root_of: impl Fn(&T) -> &str,
+    ) -> Result<Option<T>, ApprovalError> {
+        let path = self.path(kind, root);
         let shown = path.display().to_string();
         let Some(bytes) = read_bounded(&path, &shown)? else {
             return Ok(None);
         };
         let text = String::from_utf8(bytes)
             .map_err(|err| ApprovalError::Corrupt(shown.clone(), err.to_string()))?;
-        let record: Record = toml::from_str(&text)
+        let record: T = toml::from_str(&text)
             .map_err(|err| ApprovalError::Corrupt(shown.clone(), err.to_string()))?;
-        if record.root != root.to_string_lossy() {
+        if root_of(&record) != root.to_string_lossy() {
             return Err(ApprovalError::Corrupt(
                 shown,
-                format!("enregistrée pour un autre repo ({})", record.root),
+                format!("enregistrée pour un autre repo ({})", root_of(&record)),
             ));
         }
-        Ok(Some(record.digest))
+        Ok(Some(record))
     }
 
-    /// Enregistre l'empreinte approuvée (remplace la précédente).
-    #[allow(clippy::disallowed_methods)] // écrit par `la-console approve`, jamais par l'agent
-    pub fn record(&self, root: &Path, digest: &str) -> Result<PathBuf, ApprovalError> {
-        let path = self.path(&repo_key(root));
+    /// Écrit un enregistrement d'un coup (fichier temporaire renommé).
+    #[allow(clippy::disallowed_methods)] // écrit par les commandes de l'humain, jamais par l'agent
+    fn write<T: Serialize>(
+        &self,
+        kind: &str,
+        root: &Path,
+        record: &T,
+    ) -> Result<PathBuf, ApprovalError> {
+        let path = self.path(kind, root);
         let shown = path.display().to_string();
         let io = |err| ApprovalError::Io(shown.clone(), err);
-        let dir = path.parent().expect("chemin dans approvals/");
+        let dir = path.parent().expect("chemin dans un sous-dossier");
         std::fs::create_dir_all(dir).map_err(io)?;
-        let record = Record {
-            root: root.to_string_lossy().into_owned(),
-            digest: digest.to_string(),
-        };
-        let text = toml::to_string(&record).expect("enregistrement sérialisable");
+        let text = toml::to_string(record).expect("enregistrement sérialisable");
         let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(io)?;
         tmp.write_all(text.as_bytes()).map_err(io)?;
         tmp.persist(&path).map_err(|err| io(err.error))?;
         Ok(path)
+    }
+
+    /// Empreinte approuvée pour ce repo, s'il y en a une.
+    pub fn approved(&self, root: &Path) -> Result<Option<String>, ApprovalError> {
+        Ok(self
+            .read("approvals", root, |r: &Record| &r.root)?
+            .map(|r| r.digest))
+    }
+
+    /// Enregistre l'empreinte approuvée (remplace la précédente).
+    pub fn record(&self, root: &Path, digest: &str) -> Result<PathBuf, ApprovalError> {
+        let record = Record {
+            root: root.to_string_lossy().into_owned(),
+            digest: digest.to_string(),
+        };
+        self.write("approvals", root, &record)
+    }
+
+    /// Empreintes des lockfiles à la dernière installation réussie.
+    pub fn installed(
+        &self,
+        root: &Path,
+    ) -> Result<Option<std::collections::BTreeMap<String, String>>, ApprovalError> {
+        Ok(self
+            .read("installs", root, |r: &InstallRecord| &r.root)?
+            .map(|r| r.lockfiles))
+    }
+
+    /// Enregistre les empreintes des lockfiles après une installation
+    /// réussie (remplace les précédentes).
+    pub fn record_install(
+        &self,
+        root: &Path,
+        lockfiles: &std::collections::BTreeMap<String, String>,
+    ) -> Result<PathBuf, ApprovalError> {
+        let record = InstallRecord {
+            root: root.to_string_lossy().into_owned(),
+            lockfiles: lockfiles.clone(),
+        };
+        self.write("installs", root, &record)
     }
 }
 
@@ -270,7 +325,7 @@ mod tests {
         let store = Store::at(config.path());
         let repo = Path::new("/repos/a");
         store.record(repo, "d").unwrap();
-        let path = store.path(&repo_key(repo));
+        let path = store.path("approvals", repo);
         std::fs::write(&path, "root = \"/repos/other\"\ndigest = \"d\"\n").unwrap();
         assert!(matches!(
             store.approved(repo),
@@ -279,6 +334,27 @@ mod tests {
         std::fs::write(&path, "garbage").unwrap();
         assert!(matches!(
             store.approved(repo),
+            Err(ApprovalError::Corrupt(..))
+        ));
+    }
+
+    #[test]
+    fn install_record_round_trips_apart_from_the_approval() {
+        let config = tempfile::tempdir().unwrap();
+        let store = Store::at(config.path());
+        let repo = Path::new("/repos/a");
+        assert_eq!(store.installed(repo).unwrap(), None);
+        let lockfiles = std::collections::BTreeMap::from([
+            ("pnpm-lock.yaml".to_string(), "abc".to_string()),
+            ("sub/Cargo.lock".to_string(), "absent".to_string()),
+        ]);
+        store.record_install(repo, &lockfiles).unwrap();
+        assert_eq!(store.installed(repo).unwrap(), Some(lockfiles));
+        assert_eq!(store.approved(repo).unwrap(), None);
+        assert_eq!(store.installed(Path::new("/repos/b")).unwrap(), None);
+        std::fs::write(store.path("installs", repo), "root = \"/x\"\n[lockfiles]\n").unwrap();
+        assert!(matches!(
+            store.installed(repo),
             Err(ApprovalError::Corrupt(..))
         ));
     }

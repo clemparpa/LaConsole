@@ -1,4 +1,4 @@
-# Commandes que l'agent peut lancer par `trusted <nom>` (phase 2 : `test`).
+# Commandes que l'agent peut lancer par `trusted <nom>` (voir `help trusted`).
 # Elles tournent dans un conteneur sans réseau, repo en lecture seule.
 # Toute modification de ce fichier ou de .la-console/Dockerfile exige une
 # nouvelle approbation : `la-console approve --root .`
@@ -13,6 +13,8 @@ env = { RUST_BACKTRACE = "1" }
 
 [container]
 image = "rust:1.93"
-# `la-console install --root .` : télécharge les dépendances (avec réseau).
+# `la-console install --root .` : télécharge les dépendances (avec réseau) ;
+# à relancer quand Cargo.lock change (sinon `trusted` est refusé).
 install = { program = "cargo", args = ["fetch", "--locked"] }
 volumes = ["target"]
+lockfiles = ["Cargo.lock"]

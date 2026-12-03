@@ -512,6 +512,53 @@ fn approve_removes_old_images_and_clean_removes_all() {
     console.close();
 }
 
+/// Critère de sortie (D3.4 bis) : un lockfile modifié fait refuser
+/// `trusted` avec le message attendu ; après `install` par l'humain, la
+/// commande passe.
+#[test]
+fn changed_lockfile_requires_install_by_the_human() {
+    if !docker_tests_enabled() {
+        return;
+    }
+    let manifest = SIMPLE_MANIFEST.replace(
+        "volumes = [\"target\"]",
+        "volumes = [\"target\"]\nlockfiles = [\"app.lock\"]\n\
+         install = { program = \"sh\", args = [\"-c\", \"cp app.lock target/installed\"] }",
+    );
+    let (repo, _cleanup) = approved_repo(&manifest);
+    repo.write("status.txt", "0");
+    repo.write("app.lock", "v1");
+    let mut console = repo.console(None, &[]);
+    assert_denied(&console.exec("trusted test"), "jamais installées");
+    console.close();
+
+    let out = repo.cli(&["install"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut console = repo.console(None, &[]);
+    assert_eq!(console.exec("trusted test")["ok"], true);
+    repo.write("app.lock", "v2");
+    assert_denied(
+        &console.exec("trusted test"),
+        "app.lock modifié depuis la dernière installation : demandez à l'humain de lancer \
+         `la-console install",
+    );
+    console.close();
+
+    let out = repo.cli(&["install"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut console = repo.console(None, &[]);
+    assert_eq!(console.exec("trusted test")["ok"], true);
+    console.close();
+}
+
 /// Console tuée net pendant une commande (D3.7) : le `timeout` copié dans
 /// l'image arrête le conteneur seul, délai + 30 s plus tard.
 #[test]

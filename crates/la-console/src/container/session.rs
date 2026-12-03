@@ -12,6 +12,7 @@ use std::time::Duration;
 use super::approval::{image_tag, repo_key, ApprovalError, Sources, Store};
 use super::arguments::{bind, syntax};
 use super::engine::{Engine, EngineError};
+use super::lockfiles::{changed, digests};
 use super::manifest::{check_dockerfile, Manifest, DOCKERFILE, MANIFEST_FILE};
 use super::plan::{
     container_user, find_sensitive, home_volume, run_args, volume_name, Network, RunSpec, LABEL,
@@ -156,6 +157,7 @@ impl Session {
                 syntax(name, &cmd.arguments)
             ))
         })?;
+        self.check_lockfiles(&manifest.container.lockfiles)?;
         self.launch(
             image,
             &cmd.program,
@@ -207,6 +209,41 @@ impl Session {
         Ok(if rel.is_empty() { ".".to_string() } else { rel })
     }
 
+    /// Refuse `trusted` si un lockfile a changé depuis la dernière
+    /// installation réussie, ou s'il n'y en a jamais eu (D3.4 bis).
+    fn check_lockfiles(&self, lockfiles: &[String]) -> Result<(), ExecError> {
+        if lockfiles.is_empty() {
+            return Ok(());
+        }
+        let ask = format!(
+            "demandez à l'humain de lancer `la-console install --root {}`",
+            self.root.display()
+        );
+        let now = digests(&self.root, lockfiles).map_err(ExecError::Denied)?;
+        let installed = self
+            .store()
+            .installed(&self.root)
+            .map_err(|err| ExecError::Denied(err.to_string()))?;
+        let Some(installed) = installed else {
+            return Err(ExecError::Denied(format!(
+                "dépendances jamais installées : {ask}"
+            )));
+        };
+        match changed(&installed, &now).as_slice() {
+            [] => Ok(()),
+            files => Err(ExecError::Denied(format!(
+                "{} modifié depuis la dernière installation : {ask}",
+                files.join(", ")
+            ))),
+        }
+    }
+
+    fn store(&self) -> &Store {
+        self.store
+            .as_ref()
+            .expect("session prête seulement avec un dossier de configuration")
+    }
+
     /// `la-console install` : lance l'installation du manifeste, avec le
     /// réseau (D2.6). Jamais offerte à l'agent.
     pub fn install(&self) -> Result<Outcome, ExecError> {
@@ -216,7 +253,11 @@ impl Session {
                 "{MANIFEST_FILE} : aucune commande `install` dans [container]"
             )));
         };
-        self.launch(
+        let lockfiles = &manifest.container.lockfiles;
+        // Empreintes prises avant : ce sont ces fichiers-là qui sont
+        // installés (le repo est en lecture seule dans le conteneur).
+        let before = digests(&self.root, lockfiles).map_err(ExecError::Denied)?;
+        let outcome = self.launch(
             image,
             &install.program,
             &install.args,
@@ -224,7 +265,13 @@ impl Session {
             Network::Default,
             INSTALL_TIMEOUT,
             "install",
-        )
+        )?;
+        if outcome.code == 0 {
+            self.store()
+                .record_install(&self.root, &before)
+                .map_err(|err| ExecError::Fail(err.to_string()))?;
+        }
+        Ok(outcome)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -433,11 +480,7 @@ impl Session {
     #[allow(clippy::disallowed_methods)] // dossier de la console, hors du repo
     fn empty_mounts(&self) -> Result<(PathBuf, PathBuf), ExecError> {
         let fail = |err: std::io::Error| ExecError::Fail(format!("recouvrement : {err}"));
-        let store = self
-            .store
-            .as_ref()
-            .expect("session prête seulement avec un dossier de configuration");
-        let dir = store.dir().join("mounts");
+        let dir = self.store().dir().join("mounts");
         let empty_dir = dir.join("empty-dir");
         std::fs::create_dir_all(&empty_dir).map_err(fail)?;
         if std::fs::read_dir(&empty_dir)
@@ -811,6 +854,35 @@ mod tests {
         assert!(
             help.contains("  trusted test --level <a|b>\n    t\n    --level : Profil\n"),
             "{help}"
+        );
+    }
+
+    #[test]
+    fn changed_lockfiles_deny_trusted_until_install() {
+        let f = Fixture::new();
+        std::fs::write(
+            f.repo.path().join(MANIFEST_FILE),
+            format!("{MANIFEST}lockfiles = [\"app.lock\"]\n"),
+        )
+        .unwrap();
+        f.approve();
+        let msg = f.denial();
+        assert!(
+            msg.contains("jamais installées") && msg.contains("la-console install --root"),
+            "{msg}"
+        );
+        let root = f.repo.path();
+        let installed = digests(root, &["app.lock".to_string()]).unwrap();
+        f.store().record_install(root, &installed).unwrap();
+        assert!(f.denial().contains("moteur de conteneur introuvable"));
+        std::fs::write(root.join("app.lock"), "v2").unwrap();
+        let msg = f.denial();
+        assert!(
+            msg.contains(
+                "app.lock modifié depuis la dernière installation : \
+                 demandez à l'humain de lancer `la-console install"
+            ),
+            "{msg}"
         );
     }
 

@@ -110,6 +110,10 @@ pub struct Container {
     /// (D2.7), chemins relatifs à la racine.
     #[serde(default)]
     pub volumes: Vec<String>,
+    /// Fichiers dont le changement exige une nouvelle installation
+    /// (D3.4 bis), chemins relatifs à la racine.
+    #[serde(default)]
+    pub lockfiles: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -239,6 +243,23 @@ fn check_container(container: &Container) -> Result<(), ManifestError> {
             }
         }
     }
+    for (idx, lockfile) in container.lockfiles.iter().enumerate() {
+        if !is_volume_path(lockfile) {
+            return Err(invalid(format!(
+                "[container] : lockfile invalide « {lockfile} » (chemin relatif au repo)"
+            )));
+        }
+        if container.lockfiles[..idx].contains(lockfile) {
+            return Err(invalid(format!(
+                "[container] : lockfile « {lockfile} » en double"
+            )));
+        }
+        if let Some(volume) = container.volumes.iter().find(|v| overlaps(lockfile, v)) {
+            return Err(invalid(format!(
+                "[container] : lockfile « {lockfile} » dans le volume « {volume} »"
+            )));
+        }
+    }
     Ok(())
 }
 
@@ -324,6 +345,33 @@ volumes = ["target"]
         assert!(with("timeout_secs = 900", "timeout_secs = 900\nshell = true").is_err());
         assert!(with("volumes = [\"target\"]", "volumes = []\nnetwork = \"host\"").is_err());
         assert!(with("args = [\"fetch\"] }", "args = [], env = {} }").is_err());
+    }
+
+    #[test]
+    fn lockfiles_are_checked() {
+        let lock = |list: &str| {
+            with(
+                "volumes = [\"target\"]",
+                &format!("volumes = [\"target\"]\nlockfiles = {list}"),
+            )
+        };
+        let m = lock("[\"Cargo.lock\", \"web/pnpm-lock.yaml\"]").unwrap();
+        assert_eq!(m.container.lockfiles, ["Cargo.lock", "web/pnpm-lock.yaml"]);
+        assert!(Manifest::parse(EXAMPLE)
+            .unwrap()
+            .container
+            .lockfiles
+            .is_empty());
+        for bad in [
+            "[\"/abs\"]",
+            "[\"../x\"]",
+            "[\"a,b\"]",
+            "[\"a\", \"a\"]",
+            "[\"target/x\"]",
+            "[\"target\"]",
+        ] {
+            assert!(lock(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

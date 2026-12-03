@@ -7,6 +7,7 @@ pub mod approval;
 pub mod arguments;
 pub mod capture;
 pub mod engine;
+pub mod lockfiles;
 pub mod manifest;
 pub mod plan;
 pub mod session;
