@@ -135,7 +135,7 @@ fn handle_line(
             match crate::parse::parse_input(&req.cmd, &vars) {
                 Err(err) => denied(err.to_string()),
                 Ok(node) => match trusted_request(&node) {
-                    Some(Ok(name)) => run_trusted(name, container),
+                    Some(Ok(request)) => run_trusted(&request, container),
                     Some(Err(err)) => error_response(err.kind(), err.to_string()),
                     None => match check_available(&node).and_then(|()| execute(&node, ctx)) {
                         Ok(outcome) => Response {
@@ -156,10 +156,17 @@ fn handle_line(
     }
 }
 
-/// `trusted` en phase 2 (D2.2, D2.12) : seul sur la ligne, sans pipe, sans
-/// redirection, sans `;` ni `&&`, avec un seul argument, le nom de la
-/// commande du manifeste. `None` si la ligne n'utilise pas `trusted`.
-fn trusted_request(node: &Node) -> Option<Result<&str, ExecError>> {
+/// Une demande `trusted <nom> [--arg valeur…]`.
+#[derive(Debug, PartialEq, Eq)]
+struct TrustedRequest {
+    name: String,
+    words: Vec<String>,
+}
+
+/// `trusted` (D2.2, D2.12, D3.2) : seul sur la ligne, sans pipe, sans
+/// redirection, sans `;` ni `&&`, suivi du nom de la commande du manifeste et
+/// de ses arguments. `None` si la ligne n'utilise pas `trusted`.
+fn trusted_request(node: &Node) -> Option<Result<TrustedRequest, ExecError>> {
     let uses_trusted = crate::parse::all_commands(node)
         .into_iter()
         .any(crate::parse::is_trusted);
@@ -176,22 +183,31 @@ fn trusted_request(node: &Node) -> Option<Result<&str, ExecError>> {
             "trusted doit être lancée seule : pas de redirection".to_string(),
         )));
     }
-    match cmd.argv.as_slice() {
-        [_, name] => Some(Ok(name.text.as_str())),
-        [_] => Some(Err(ExecError::Denied(
-            "trusted <nom> : nom de commande manquant".to_string(),
-        ))),
-        _ => Some(Err(ExecError::Denied(
-            "trusted <nom> : aucun argument accepté après le nom".to_string(),
-        ))),
+    let Some(name) = cmd.argv.get(1) else {
+        return Some(Err(ExecError::Denied(
+            "trusted <nom> : nom de commande manquant (voir `help trusted`)".to_string(),
+        )));
+    };
+    if let Some(glob) = cmd.argv[1..].iter().find(|arg| arg.glob) {
+        return Some(Err(ExecError::Denied(format!(
+            "trusted : motif « {} » non accepté, donnez un chemin exact",
+            glob.text
+        ))));
     }
+    Some(Ok(TrustedRequest {
+        name: name.text.clone(),
+        words: cmd.argv[2..].iter().map(|arg| arg.text.clone()).collect(),
+    }))
 }
 
-fn run_trusted(name: &str, container: Option<&crate::container::session::Session>) -> Response {
+fn run_trusted(
+    request: &TrustedRequest,
+    container: Option<&crate::container::session::Session>,
+) -> Response {
     let Some(session) = container else {
         return denied("trusted indisponible".to_string());
     };
-    match session.run(name) {
+    match session.run(&request.name, &request.words) {
         Ok(outcome) => Response {
             ok: outcome.code == 0,
             code: u16::try_from(outcome.code).unwrap_or(1),
@@ -211,9 +227,10 @@ mod tests {
     /// Sort de la ligne : `Some(Err)` si le parseur ou la garde la refuse.
     fn request(cmd: &str) -> Option<Result<String, String>> {
         match crate::parse::parse_input(cmd, &HashMap::new()) {
-            Ok(node) => {
-                trusted_request(&node).map(|r| r.map(String::from).map_err(|e| e.to_string()))
-            }
+            Ok(node) => trusted_request(&node).map(|r| {
+                r.map(|req| [vec![req.name], req.words].concat().join(" "))
+                    .map_err(|e| e.to_string())
+            }),
             Err(err) => Some(Err(format!("parseur : {err}"))),
         }
     }
@@ -222,6 +239,10 @@ mod tests {
     fn trusted_alone_with_a_name_is_accepted() {
         assert_eq!(request("trusted test"), Some(Ok("test".to_string())));
         assert_eq!(request("trusted 'test'"), Some(Ok("test".to_string())));
+        assert_eq!(
+            request("trusted test --file 'src/a b.rs' --release"),
+            Some(Ok("test --file src/a b.rs --release".to_string()))
+        );
         assert_eq!(request("ls"), None);
         assert_eq!(request("cat a | grep trusted"), None);
     }
@@ -247,18 +268,29 @@ mod tests {
     }
 
     #[test]
-    fn trusted_arguments_are_denied() {
+    fn trusted_name_is_required_and_globs_are_denied() {
         assert!(request("trusted")
             .unwrap()
             .unwrap_err()
             .contains("manquant"));
-        let err = request("trusted test --nocapture").unwrap().unwrap_err();
-        assert!(err.contains("aucun argument"), "{err}");
+        let err = request("trusted test --file src/*.rs")
+            .unwrap()
+            .unwrap_err();
+        assert!(err.contains("motif"), "{err}");
+        // Même entre quotes : la console ne fait aucune expansion pour trusted.
+        assert!(request("trusted test --file 'src/*.rs'")
+            .unwrap()
+            .unwrap_err()
+            .contains("motif"));
     }
 
     #[test]
     fn without_session_trusted_is_denied() {
-        let resp = run_trusted("test", None);
+        let request = TrustedRequest {
+            name: "test".to_string(),
+            words: Vec::new(),
+        };
+        let resp = run_trusted(&request, None);
         assert_eq!(
             (resp.ok, resp.code, resp.kind),
             (false, 2, Some(ErrorKind::Denied))

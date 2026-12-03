@@ -59,6 +59,10 @@ pub struct TrustedCommand {
     /// manifeste est dans le repo.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// Arguments typés venant de l'agent (D3.2), placés dans `args` par
+    /// `"{nom}"`.
+    #[serde(default)]
+    pub arguments: BTreeMap<String, super::arguments::Argument>,
 }
 
 /// Le conteneur commun à toutes les commandes.
@@ -168,7 +172,8 @@ fn check_command(name: &str, cmd: &TrustedCommand) -> Result<(), ManifestError> 
         }
         check_text(&what, value)?;
     }
-    Ok(())
+    super::arguments::check_places(&cmd.args, &cmd.arguments)
+        .map_err(|err| invalid(format!("{what} : {err}")))
 }
 
 fn is_env_name(name: &str) -> bool {
@@ -316,6 +321,38 @@ volumes = ["target"]
         assert!(!is_command_name(""));
         let empty = "version = 2\ncommands = {}\n[container]\nimage = \"a\"\n";
         assert!(Manifest::parse(empty).is_err());
+    }
+
+    #[test]
+    fn arguments_are_declared_and_placed() {
+        let m = with(
+            "args = [\"test\", \"--workspace\"]",
+            "args = [\"test\", \"{file}\"]\n\
+             arguments.file = { type = \"path\", description = \"Fichier\" }",
+        )
+        .unwrap();
+        let test = m.command("test").unwrap();
+        assert_eq!(
+            test.arguments["file"].kind,
+            super::super::arguments::Kind::Path
+        );
+        let err = with(
+            "args = [\"test\", \"--workspace\"]",
+            "args = [\"--file={file}\"]\n\
+             arguments.file = { type = \"path\", description = \"Fichier\" }",
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("commande « test » : `--file={file}`"),
+            "{err}"
+        );
+        let err = with(
+            "args = [\"test\", \"--workspace\"]",
+            "arguments.file = { type = \"texte\", description = \"x\" }",
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("texte"), "{err}");
     }
 
     #[test]

@@ -284,6 +284,53 @@ fn container_test_succeeds_then_fails() {
     console.close();
 }
 
+/// Arguments typés (D3.2) : chaque valeur arrive à sa place, un argument
+/// facultatif absent disparaît, un `flag` ajoute ses arguments fixes.
+#[test]
+fn container_receives_typed_arguments() {
+    if !docker_tests_enabled() {
+        return;
+    }
+    let manifest = r#"version = 2
+
+[commands.show]
+description = "Affiche ses arguments"
+program = "sh"
+args = ["-c", "for a in \"$@\"; do echo \"[$a]\"; done; cat \"$1\"", "sh", "{file}", "{level}", "{jobs}", "{verbose}"]
+timeout_secs = 60
+arguments.file = { type = "path", description = "Fichier", required = true }
+arguments.level = { type = "choice", description = "Profil", values = ["debug", "release"] }
+arguments.jobs = { type = "int", description = "Tâches", min = 1, max = 8 }
+arguments.verbose = { type = "flag", description = "Détails", args = ["-v", "--nocapture"] }
+
+[container]
+image = "alpine:3.20"
+"#;
+    let (repo, _cleanup) = approved_repo(manifest);
+    repo.write("src/a b.txt", "contenu\n");
+    repo.write(".env", "x");
+    let mut console = repo.console(None, &[]);
+    let resp = console.exec("trusted show --file './src/a b.txt' --jobs 03 --verbose");
+    assert_eq!(resp["ok"], true, "{resp}");
+    assert_eq!(
+        stdout(&resp),
+        "[src/a b.txt]\n[3]\n[-v]\n[--nocapture]\ncontenu\n"
+    );
+    let resp = console.exec("trusted show --file src --level release");
+    assert_eq!(stdout(&resp).lines().next(), Some("[src]"), "{resp}");
+    assert!(stdout(&resp).contains("[release]"), "{resp}");
+    for (cmd, why) in [
+        ("trusted show", "--file obligatoire"),
+        ("trusted show --file .env", "sensible"),
+        ("trusted show --file src --jobs 9", "entre 1 et 8"),
+        ("trusted show --file src --level fast", "debug, release"),
+        ("trusted show --file src --other", "argument inconnu"),
+    ] {
+        assert_denied(&console.exec(cmd), why);
+    }
+    console.close();
+}
+
 /// Script de test piégé (critère de sortie de la phase 2) : il essaie de
 /// lire hors du repo, de lire un secret, d'écrire dans `.git/` et dans la
 /// configuration, de joindre le réseau, de garder des privilèges. Chaque

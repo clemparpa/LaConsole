@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use super::approval::{image_tag, repo_key, ApprovalError, Sources, Store};
+use super::arguments::{bind, syntax};
 use super::engine::{Engine, EngineError};
 use super::manifest::{Manifest, DOCKERFILE, MANIFEST_FILE};
 use super::plan::{
@@ -18,6 +19,8 @@ use super::plan::{
 };
 use crate::commands::ExecError;
 use crate::config::{Config, ContainerLimits, Sensibles};
+use crate::resolve::Resolver;
+use crate::sink::sensitive_match;
 
 /// Délai de `la-console install` (lancée par l'humain).
 pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(24 * 3600);
@@ -109,7 +112,14 @@ impl Session {
         match &self.state {
             State::Ready { manifest, .. } => {
                 for (name, cmd) in &manifest.commands {
-                    out.push_str(&format!("  trusted {name}\n    {}\n", cmd.description));
+                    out.push_str(&format!(
+                        "  {}\n    {}\n",
+                        syntax(name, &cmd.arguments),
+                        cmd.description
+                    ));
+                    for (arg, spec) in &cmd.arguments {
+                        out.push_str(&format!("    --{arg} : {}\n", spec.description));
+                    }
                 }
             }
             State::Unavailable(reason) => {
@@ -128,8 +138,9 @@ impl Session {
         }
     }
 
-    /// `trusted <name>` : lance la commande du manifeste, sans réseau.
-    pub fn run(&self, name: &str) -> Result<Outcome, ExecError> {
+    /// `trusted <name> [--arg valeur…]` : lance la commande du manifeste,
+    /// sans réseau, avec les arguments de l'agent contrôlés (D3.2).
+    pub fn run(&self, name: &str, words: &[String]) -> Result<Outcome, ExecError> {
         let (manifest, image) = self.ready()?;
         let Some(cmd) = manifest.command(name) else {
             let known: Vec<&str> = manifest.commands.keys().map(String::as_str).collect();
@@ -138,15 +149,62 @@ impl Session {
                 known.join(", ")
             )));
         };
+        let check_path = |value: &str| self.check_path(value, &manifest.container.volumes);
+        let args = bind(&cmd.args, &cmd.arguments, words, &check_path).map_err(|err| {
+            ExecError::Denied(format!(
+                "trusted {name} : {err} ; syntaxe : {}",
+                syntax(name, &cmd.arguments)
+            ))
+        })?;
         self.launch(
             image,
             &cmd.program,
-            &cmd.args,
+            &args,
             &cmd.env,
             Network::None,
             Duration::from_secs(cmd.timeout_secs),
             &format!("trusted {name}"),
         )
+    }
+
+    /// Valeur d'un argument `path` (D3.2, D3.11) : relative, dans le repo,
+    /// existante, non sensible, hors des volumes, sans `-` en tête. Rend le
+    /// chemin résolu, relatif à la racine, avec des `/`.
+    fn check_path(&self, value: &str, volumes: &[String]) -> Result<String, String> {
+        if value.is_empty() || value.starts_with('-') {
+            return Err(format!("chemin « {value} » : vide ou commençant par `-`"));
+        }
+        if value.starts_with('/') {
+            return Err(format!("chemin « {value} » : relatif au repo attendu"));
+        }
+        let resolver = Resolver::new(&self.root).map_err(|err| err.to_string())?;
+        let target = resolver
+            .resolve_read(value)
+            .map_err(|err| format!("chemin « {value} » : {err}"))?;
+        if std::fs::symlink_metadata(&target).is_err() {
+            return Err(format!("chemin « {value} » introuvable"));
+        }
+        if let Some(sensitive) = sensitive_match(&self.sensibles, resolver.root(), &target) {
+            return Err(format!(
+                "chemin « {value} » : fichier sensible ({sensitive})"
+            ));
+        }
+        let rel = target
+            .strip_prefix(resolver.root())
+            .map(crate::platform::path_to_slash)
+            .map_err(|_| format!("chemin « {value} » hors du repo"))?;
+        if let Some(volume) = volumes
+            .iter()
+            .find(|v| rel == **v || rel.starts_with(&format!("{v}/")))
+        {
+            return Err(format!(
+                "chemin « {value} » : dans le volume « {volume} », invisible pour la commande"
+            ));
+        }
+        if rel.starts_with('-') {
+            return Err(format!("chemin « {value} » : commence par `-`"));
+        }
+        Ok(if rel.is_empty() { ".".to_string() } else { rel })
     }
 
     /// `la-console install` : lance l'installation du manifeste, avec le
@@ -531,7 +589,7 @@ mod tests {
         }
 
         fn denial(&self) -> String {
-            match self.session(missing_engine()).run("test") {
+            match self.session(missing_engine()).run("test", &[]) {
                 Err(ExecError::Denied(message)) => message,
                 other => panic!("refus attendu : {other:?}"),
             }
@@ -608,7 +666,7 @@ mod tests {
         let f = Fixture::new();
         f.approve();
         let session = f.session(missing_engine());
-        let Err(ExecError::Denied(msg)) = session.run("build") else {
+        let Err(ExecError::Denied(msg)) = session.run("build", &[]) else {
             panic!()
         };
         assert!(msg.contains("« build »") && msg.contains("test"), "{msg}");
@@ -620,7 +678,7 @@ mod tests {
             Ok(f.store()),
             1024,
         );
-        let Err(ExecError::Denied(msg)) = session.run("test") else {
+        let Err(ExecError::Denied(msg)) = session.run("test", &[]) else {
             panic!()
         };
         assert!(msg.contains("[container_limits]"), "{msg}");
@@ -653,6 +711,83 @@ mod tests {
     }
 
     #[test]
+    fn path_arguments_are_confined() {
+        let f = Fixture::new();
+        let root = f.repo.path();
+        std::fs::create_dir_all(root.join("src/sub")).unwrap();
+        std::fs::write(root.join("src/a.rs"), "x").unwrap();
+        std::fs::write(root.join(".env"), "x").unwrap();
+        std::fs::create_dir_all(root.join("target/debug")).unwrap();
+        std::fs::write(root.join("-rf"), "x").unwrap();
+        let session = f.session(missing_engine());
+        let volumes = ["target".to_string()];
+        let check = |value: &str| session.check_path(value, &volumes);
+        assert_eq!(check("src/a.rs").unwrap(), "src/a.rs");
+        assert_eq!(check("./src//sub/").unwrap(), "src/sub");
+        assert_eq!(check(".").unwrap(), ".");
+        for (bad, why) in [
+            ("", "vide"),
+            ("-rf", "`-`"),
+            ("/etc/passwd", "relatif"),
+            ("../x", "parent"),
+            ("src/missing.rs", "introuvable"),
+            (".env", "sensible"),
+            ("target", "volume"),
+            ("target/debug", "volume"),
+        ] {
+            let err = check(bad).unwrap_err();
+            assert!(err.contains(why), "{bad}: {err}");
+        }
+        assert!(check("./-rf").unwrap_err().contains("`-`"));
+        #[cfg(not(windows))]
+        assert!(check("src\\a.rs").unwrap_err().contains("windows"));
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            std::os::unix::fs::symlink(outside.path(), root.join("out")).unwrap();
+            assert!(check("out").is_err());
+            std::os::unix::fs::symlink(root.join(".env"), root.join("env-link")).unwrap();
+            assert!(check("env-link").unwrap_err().contains("sensible"));
+            std::os::unix::fs::symlink("src/a.rs", root.join("a-link")).unwrap();
+            assert_eq!(check("a-link").unwrap(), "src/a.rs");
+        }
+    }
+
+    #[test]
+    fn arguments_are_checked_before_the_engine() {
+        let f = Fixture::new();
+        std::fs::write(
+            f.repo.path().join(MANIFEST_FILE),
+            MANIFEST.replace(
+                "timeout_secs = 5",
+                "args = [\"{level}\"]\ntimeout_secs = 5\n\
+                 arguments.level = { type = \"choice\", description = \"Profil\", \
+                 values = [\"a\", \"b\"], required = true }",
+            ),
+        )
+        .unwrap();
+        f.approve();
+        let session = f.session(missing_engine());
+        let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let Err(ExecError::Denied(msg)) = session.run("test", &words(&["--level", "c"])) else {
+            panic!()
+        };
+        assert!(
+            msg.contains("« c »") && msg.contains("syntaxe : trusted test --level <a|b>"),
+            "{msg}"
+        );
+        let Err(ExecError::Denied(msg)) = session.run("test", &words(&["--level", "a"])) else {
+            panic!()
+        };
+        assert!(msg.contains("moteur de conteneur introuvable"), "{msg}");
+        let help = session.help();
+        assert!(
+            help.contains("  trusted test --level <a|b>\n    t\n    --level : Profil\n"),
+            "{help}"
+        );
+    }
+
+    #[test]
     fn install_requires_an_install_command() {
         let f = Fixture::new();
         f.approve();
@@ -673,7 +808,7 @@ mod tests {
             Err(ApprovalError::NoConfigDir),
             1024,
         );
-        let Err(ExecError::Denied(msg)) = session.run("test") else {
+        let Err(ExecError::Denied(msg)) = session.run("test", &[]) else {
             panic!()
         };
         assert!(msg.contains("LA_CONSOLE_CONFIG_DIR"), "{msg}");

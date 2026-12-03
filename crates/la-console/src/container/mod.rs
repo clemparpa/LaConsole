@@ -4,6 +4,7 @@
 
 pub mod admin;
 pub mod approval;
+pub mod arguments;
 pub mod capture;
 pub mod engine;
 pub mod manifest;
