@@ -88,6 +88,9 @@ pub struct Ctx {
     pub resolver: Resolver,
     pub sensibles: crate::config::Sensibles,
     pub limits: Limits,
+    /// Section `trusted` de `help` : les commandes du manifeste, ou la
+    /// raison de leur absence (D3.1). `None` : pas de section.
+    pub trusted_help: Option<Arc<str>>,
 }
 
 /// Structured classification of an execution error, serialized into the
@@ -799,6 +802,7 @@ mod tests {
                 max_read_bytes,
                 ..Limits::default()
             },
+            trusted_help: None,
         }
     }
 
@@ -1004,6 +1008,7 @@ mod bound_tests {
             resolver: Resolver::new(dir.path()).unwrap(),
             sensibles: Default::default(),
             limits,
+            trusted_help: None,
         }
     }
 
@@ -1118,6 +1123,7 @@ mod helper_tests {
             resolver,
             sensibles,
             limits,
+            trusted_help: None,
         }
     }
 

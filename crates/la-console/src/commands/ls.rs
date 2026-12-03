@@ -126,6 +126,7 @@ mod tests {
             resolver,
             sensibles: Default::default(),
             limits: Limits::default(),
+            trusted_help: None,
         };
         let node = parse_input(cmd, &HashMap::new()).unwrap();
         execute(&node, &ctx)
@@ -203,6 +204,7 @@ mod tests {
             resolver,
             sensibles,
             limits: Limits::default(),
+            trusted_help: None,
         };
         let node = parse_input("ls .env", &HashMap::new()).unwrap();
         assert_eq!(execute(&node, &ctx).unwrap().stdout, ".env\n");

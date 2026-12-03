@@ -70,6 +70,10 @@ pub fn run<R: BufRead, W: Write>(
         resolver,
         sensibles,
         limits,
+        trusted_help: opts
+            .container
+            .as_ref()
+            .map(|session| Arc::from(session.help())),
     };
     let mut line = Vec::new();
     loop {

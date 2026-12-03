@@ -1,9 +1,8 @@
 //! Manifeste `trusted.toml`, version 2 (décision D2.2 de la phase 2).
 //!
 //! Écrit par l'humain à la racine du repo. Il dit ce que `trusted <nom>`
-//! lance : un programme et ses arguments, sans shell et sans argument venant
-//! de l'agent. En phase 2, seule la commande `test` existe ; le format garde
-//! une table par commande pour en accueillir d'autres ensuite.
+//! lance : un programme et ses arguments, sans shell. Les noms des commandes
+//! sont libres (D3.1) ; le conteneur et les volumes sont communs.
 //!
 //! Tout champ inconnu est refusé.
 
@@ -23,8 +22,8 @@ pub const MAX_FILE_BYTES: u64 = 256 * 1024;
 /// Version du format.
 pub const VERSION: u32 = 2;
 
-/// Commandes offertes en phase 2 (D2.2).
-pub const PHASE2_COMMANDS: &[&str] = &["test"];
+/// Longueur maximale d'un nom de commande.
+pub const MAX_NAME_LEN: usize = 64;
 
 /// Durée maximale d'une commande : un jour.
 pub const MAX_TIMEOUT_SECS: u64 = 24 * 3600;
@@ -106,9 +105,10 @@ impl Manifest {
             return Err(invalid("aucune commande déclarée dans [commands]"));
         }
         for (name, cmd) in &raw.commands {
-            if !PHASE2_COMMANDS.contains(&name.as_str()) {
+            if !is_command_name(name) {
                 return Err(invalid(format!(
-                    "commande « {name} » : seule `test` est disponible pour l'instant"
+                    "commande « {name} » : nom invalide (une minuscule, puis des \
+                     minuscules, chiffres ou `-`, {MAX_NAME_LEN} caractères au plus)"
                 )));
             }
             check_command(name, cmd)?;
@@ -123,6 +123,14 @@ impl Manifest {
     pub fn command(&self, name: &str) -> Option<&TrustedCommand> {
         self.commands.get(name)
     }
+}
+
+/// Nom de commande (D3.1) : `[a-z][a-z0-9-]*`.
+pub fn is_command_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    name.len() <= MAX_NAME_LEN
+        && chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
 fn check_text(what: &str, value: &str) -> Result<(), ManifestError> {
@@ -290,9 +298,22 @@ volumes = ["target"]
     }
 
     #[test]
-    fn only_test_is_available() {
-        let err = with("[commands.test]", "[commands.build]").unwrap_err();
-        assert!(err.to_string().contains("seule `test`"), "{err}");
+    fn command_names_are_free_but_checked() {
+        let m = with(
+            "[container]",
+            "[commands.build-2]\ndescription = \"b\"\nprogram = \"make\"\n\
+             timeout_secs = 60\n[container]",
+        )
+        .unwrap();
+        assert_eq!(m.commands.keys().collect::<Vec<_>>(), ["build-2", "test"]);
+        assert_eq!(m.command("build-2").unwrap().program, "make");
+        for bad in ["Build", "1build", "-b", "b_c", "b.c", "b c", "é", ""] {
+            let err = with("[commands.test]", &format!("[commands.\"{bad}\"]")).unwrap_err();
+            assert!(err.to_string().contains("nom invalide"), "{bad}: {err}");
+        }
+        assert!(is_command_name(&"a".repeat(MAX_NAME_LEN)));
+        assert!(!is_command_name(&"a".repeat(MAX_NAME_LEN + 1)));
+        assert!(!is_command_name(""));
         let empty = "version = 2\ncommands = {}\n[container]\nimage = \"a\"\n";
         assert!(Manifest::parse(empty).is_err());
     }

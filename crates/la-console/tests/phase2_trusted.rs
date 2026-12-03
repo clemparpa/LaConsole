@@ -135,6 +135,30 @@ fn unapproved_or_modified_manifest_is_denied() {
 }
 
 #[test]
+fn help_lists_the_manifest_commands() {
+    let repo = Repo::new(&SIMPLE_MANIFEST.replace(
+        "[container]",
+        "[commands.lint]\ndescription = \"Lint du projet\"\nprogram = \"true\"\n\
+         timeout_secs = 9\n\n[container]",
+    ));
+    let mut console = repo.console(Some(NO_ENGINE), &[]);
+    let resp = console.exec("help trusted");
+    assert!(stdout(&resp).contains("indisponible"), "{resp}");
+    console.close();
+
+    repo.record_approval();
+    let mut console = repo.console(Some(NO_ENGINE), &[]);
+    let expected = "  trusted lint\n    Lint du projet\n  trusted test\n    Tests\n";
+    assert!(stdout(&console.exec("help")).ends_with(expected));
+    assert!(stdout(&console.exec("help trusted")).ends_with(expected));
+    assert_denied(
+        &console.exec("trusted lint"),
+        "moteur de conteneur introuvable",
+    );
+    console.close();
+}
+
+#[test]
 fn trusted_must_stand_alone_without_arguments() {
     let repo = Repo::new(SIMPLE_MANIFEST);
     repo.record_approval();

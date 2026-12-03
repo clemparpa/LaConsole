@@ -233,6 +233,7 @@ mod tests {
             resolver,
             sensibles: Default::default(),
             limits: Limits::default(),
+            trusted_help: None,
         };
         let node = parse_input(cmd, &HashMap::new()).unwrap();
         execute(&node, &ctx)
@@ -414,6 +415,7 @@ mod tests {
             resolver,
             sensibles: Default::default(),
             limits: Limits::default(),
+            trusted_help: None,
         };
         let quota = std::sync::Arc::new(crate::sink::DiskQuota::new(
             ctx.limits.max_command_write_bytes,
@@ -511,6 +513,7 @@ mod tests {
             resolver,
             sensibles: crate::config::Sensibles::new(&["*.env"]).unwrap(),
             limits: Limits::default(),
+            trusted_help: None,
         };
         let node = parse_input(r#"cat a.txt | sed "s/A/B/" > .env"#, &HashMap::new()).unwrap();
         assert!(matches!(execute(&node, &ctx), Err(ExecError::Denied(_))));
@@ -549,6 +552,7 @@ mod tests {
             resolver,
             sensibles: crate::config::Sensibles::new(&["*.env"]).unwrap(),
             limits: Limits::default(),
+            trusted_help: None,
         };
         let node = parse_input(r#"sed -i "s/A/B/" .env"#, &HashMap::new()).unwrap();
         assert!(matches!(
@@ -573,6 +577,7 @@ mod tests {
                 max_read_bytes: 1024,
                 ..Limits::default()
             },
+            trusted_help: None,
         };
         let node = parse_input(r#"sed "s/a/b/g" big.txt"#, &HashMap::new()).unwrap();
         assert!(matches!(

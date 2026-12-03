@@ -7,15 +7,22 @@ use crate::sink::DiskQuota;
 pub(crate) fn run(
     cmd: &SimpleCommand,
     _input: &[u8],
-    _ctx: &Ctx,
+    ctx: &Ctx,
     _quota: &Arc<DiskQuota>,
 ) -> Result<RawOutput, ExecError> {
     match cmd.argv.get(1) {
         None => Ok(RawOutput {
             code: 0,
-            stdout: render_all().into_bytes(),
+            stdout: render_all(ctx).into_bytes(),
             stderr: Vec::new(),
         }),
+        Some(arg) if arg.text == "trusted" && !arg.glob && ctx.trusted_help.is_some() => {
+            Ok(RawOutput {
+                code: 0,
+                stdout: ctx.trusted_help.as_deref().unwrap_or_default().into(),
+                stderr: Vec::new(),
+            })
+        }
         Some(arg) => {
             if arg.glob {
                 return Err(ExecError::Fail("help: glob is not allowed".to_string()));
@@ -39,13 +46,16 @@ pub(crate) fn run(
     }
 }
 
-pub(crate) fn render_all() -> String {
+pub(crate) fn render_all(ctx: &Ctx) -> String {
     let mut out = String::from("available commands:\n");
     for spec in COMMANDS.iter().filter(|spec| is_available(spec.name)) {
         out.push_str(&format!("  {} - {}\n", spec.name, spec.summary));
         for syntax in spec.syntaxes {
             out.push_str(&format!("    {syntax}\n"));
         }
+    }
+    if let Some(trusted) = &ctx.trusted_help {
+        out.push_str(trusted);
     }
     out
 }
@@ -66,21 +76,30 @@ mod tests {
     use crate::resolve::Resolver;
     use std::collections::HashMap;
 
-    fn ctx_with(dir: &tempfile::TempDir) -> Ctx {
+    fn ctx_with(dir: &tempfile::TempDir, trusted_help: Option<&str>) -> Ctx {
         Ctx {
             resolver: Resolver::new(dir.path()).unwrap(),
             sensibles: Default::default(),
             limits: Limits::default(),
+            trusted_help: trusted_help.map(Arc::from),
         }
     }
 
-    fn run_cmd(dir: &tempfile::TempDir, cmd: &str) -> Result<RawOutput, ExecError> {
-        let ctx = ctx_with(dir);
+    fn run_with(
+        dir: &tempfile::TempDir,
+        cmd: &str,
+        trusted_help: Option<&str>,
+    ) -> Result<RawOutput, ExecError> {
+        let ctx = ctx_with(dir, trusted_help);
         let node = parse_input(cmd, &HashMap::new()).unwrap();
         let crate::parse::Node::Simple(simple) = node else {
             panic!("expected simple command");
         };
         run(&simple, &[], &ctx, &Arc::new(DiskQuota::new(1024)))
+    }
+
+    fn run_cmd(dir: &tempfile::TempDir, cmd: &str) -> Result<RawOutput, ExecError> {
+        run_with(dir, cmd, None)
     }
 
     #[test]
@@ -153,5 +172,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let err = run_cmd(&dir, "help nope").unwrap_err();
         assert!(matches!(err, ExecError::Fail(m) if m.contains("unknown command")));
+    }
+
+    #[test]
+    fn help_shows_the_trusted_section_when_given() {
+        let dir = tempfile::tempdir().unwrap();
+        let section = "trusted - x\n  trusted test\n    t\n";
+        let all = run_with(&dir, "help", Some(section)).unwrap();
+        let text = String::from_utf8(all.stdout).unwrap();
+        assert!(text.starts_with("available commands:\n"));
+        assert!(text.ends_with(section), "{text}");
+        let one = run_with(&dir, "help trusted", Some(section)).unwrap();
+        assert_eq!(one.stdout, section.as_bytes());
+        assert!(run_cmd(&dir, "help trusted").is_err());
+        assert!(!String::from_utf8(run_cmd(&dir, "help").unwrap().stdout)
+            .unwrap()
+            .contains("trusted"));
     }
 }

@@ -99,6 +99,26 @@ impl Session {
         &self.key
     }
 
+    /// Section `trusted` de `help` (D3.1) : chaque commande du manifeste
+    /// avec sa syntaxe et sa description, ou la raison de leur absence.
+    pub fn help(&self) -> String {
+        let mut out = String::from(
+            "trusted - project commands declared by the human in trusted.toml, \
+             run in a container without network\n",
+        );
+        match &self.state {
+            State::Ready { manifest, .. } => {
+                for (name, cmd) in &manifest.commands {
+                    out.push_str(&format!("  trusted {name}\n    {}\n", cmd.description));
+                }
+            }
+            State::Unavailable(reason) => {
+                out.push_str(&format!("  indisponible : {reason}\n"));
+            }
+        }
+        out
+    }
+
     fn ready(&self) -> Result<(&Manifest, &str), ExecError> {
         match &self.state {
             State::Ready { manifest, image } => Ok((manifest, image)),
@@ -604,6 +624,32 @@ mod tests {
             panic!()
         };
         assert!(msg.contains("[container_limits]"), "{msg}");
+    }
+
+    #[test]
+    fn help_lists_the_commands_or_the_reason() {
+        let f = Fixture::new();
+        let help = f.session(missing_engine()).help();
+        assert!(
+            help.starts_with("trusted - ")
+                && help.contains("indisponible : trusted.toml non approuvé"),
+            "{help}"
+        );
+        std::fs::write(
+            f.repo.path().join(MANIFEST_FILE),
+            MANIFEST.replace(
+                "[container]",
+                "[commands.build]\ndescription = \"Compile\"\nprogram = \"make\"\n\
+                 timeout_secs = 9\n[container]",
+            ),
+        )
+        .unwrap();
+        f.approve();
+        let help = f.session(missing_engine()).help();
+        assert!(
+            help.contains("  trusted build\n    Compile\n  trusted test\n    t\n"),
+            "{help}"
+        );
     }
 
     #[test]
