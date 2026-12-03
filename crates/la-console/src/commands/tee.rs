@@ -57,6 +57,7 @@ mod tests {
         Ctx {
             resolver: Resolver::new(dir.path()).unwrap(),
             sensibles: Default::default(),
+            protected: Default::default(),
             limits,
             trusted: None,
         }
@@ -169,6 +170,7 @@ mod tests {
         let ctx = Ctx {
             resolver,
             sensibles: crate::config::Sensibles::new(&["*.env"]).unwrap(),
+            protected: Default::default(),
             limits: Limits::default(),
             trusted: None,
         };

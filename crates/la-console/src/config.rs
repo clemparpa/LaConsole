@@ -47,6 +47,15 @@ struct RawConfig {
     secret_masking: RawSecretMasking,
     #[serde(default)]
     container_limits: Option<ContainerLimits>,
+    #[serde(default)]
+    protected_files: RawProtectedFiles,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawProtectedFiles {
+    #[serde(default)]
+    patterns: Vec<String>,
 }
 
 /// Limites de chaque conteneur lancé par `trusted` (décision D2.10 de la
@@ -126,6 +135,9 @@ pub struct Config {
     /// Limites des conteneurs de `trusted` (D2.10) ; absentes d'un fichier
     /// écrit avant la phase 2.
     pub container_limits: Option<ContainerLimits>,
+    /// Zones protégées en écriture ajoutées par l'humain (D4.4), en plus de
+    /// [`crate::protected::ALWAYS_PROTECTED`].
+    pub protected_patterns: Vec<String>,
 }
 
 impl Config {
@@ -149,8 +161,11 @@ impl Config {
         if let Some(limits) = &raw.container_limits {
             limits.check()?;
         }
+        let protected_patterns = raw.protected_files.patterns;
+        crate::protected::Protected::new(&protected_patterns, Sensibles::none(), &[])?;
         Ok(Self {
             container_limits: raw.container_limits.clone(),
+            protected_patterns,
             sensibles: Sensibles::new(&patterns)?,
             secret_formats: crate::mask::SecretFormats::new(formats)
                 .map_err(ConfigError::Invalid)?,
@@ -223,7 +238,7 @@ impl Sensibles {
             .map_err(|err| ConfigError::Invalid(err.to_string()))?;
         for pattern in patterns {
             builder.add_line(None, pattern).map_err(|err| {
-                ConfigError::Invalid(format!("motif sensible invalide « {pattern} » : {err}"))
+                ConfigError::Invalid(format!("motif invalide « {pattern} » : {err}"))
             })?;
         }
         let matcher = builder
@@ -256,6 +271,22 @@ mod tests {
     #[test]
     fn default_config_is_valid() {
         Config::parse(DEFAULT_CONFIG).unwrap();
+    }
+
+    #[test]
+    fn protected_patterns_are_optional_and_checked() {
+        let base = "[sensitive_files]\npatterns = []\n";
+        assert!(Config::parse(base).unwrap().protected_patterns.is_empty());
+        assert!(Config::parse(DEFAULT_CONFIG)
+            .unwrap()
+            .protected_patterns
+            .is_empty());
+        let with = format!("{base}[protected_files]\npatterns = [\"/docs/\"]\n");
+        assert_eq!(Config::parse(&with).unwrap().protected_patterns, ["/docs/"]);
+        let bad = format!("{base}[protected_files]\npatterns = [\"a[z-a]\"]\n");
+        assert!(Config::parse(&bad).is_err());
+        let unknown = format!("{base}[protected_files]\nzones = []\n");
+        assert!(Config::parse(&unknown).is_err());
     }
 
     #[test]

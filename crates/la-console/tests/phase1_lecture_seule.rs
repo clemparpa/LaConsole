@@ -14,10 +14,7 @@ fn commandes_retirees_indisponibles() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.txt"), "x\n").unwrap();
     let mut s = Session::start(dir.path());
-    for cmd in [
-        "http GET http://localhost:1/",
-        "cat a.txt | tee b.txt",
-    ] {
+    for cmd in ["http GET http://localhost:1/", "cat a.txt | tee b.txt"] {
         let resp = s.exec(cmd);
         assert_denied(&resp, "commande indisponible");
     }

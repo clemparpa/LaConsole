@@ -17,6 +17,7 @@ fn ctx_for(dir: &tempfile::TempDir) -> Ctx {
     Ctx {
         resolver: Resolver::new(dir.path()).unwrap(),
         sensibles: Default::default(),
+        protected: Default::default(),
         limits: Limits::default(),
         trusted: None,
     }

@@ -156,10 +156,22 @@ fn main() {
     // Conteneurs laissés par une console arrêtée brutalement (D2.9).
     let cleaner = container.clone();
     std::thread::spawn(move || cleaner.remove_orphans());
+    // D4.4 : lockfiles du manifeste approuvé, s'il y en a un.
+    let lockfiles = container
+        .manifest()
+        .map(|manifest| manifest.container.lockfiles.clone())
+        .unwrap_or_default();
+    let protected = la_console::protected::Protected::new(
+        &config.protected_patterns,
+        config.sensibles.clone(),
+        &lockfiles,
+    )
+    .unwrap_or_else(|err| fail(err));
     let opts = la_console::console::Options {
         timeout_secs: cli.timeout_secs,
         max_output_bytes: cli.max_output_bytes,
         sensibles: config.sensibles,
+        protected,
         // D1.9 : masquage par format ; la console ne détient aucun secret.
         secret_formats: config.secret_formats,
         container: Some(container),

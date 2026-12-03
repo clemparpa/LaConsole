@@ -10,6 +10,7 @@ pub mod container;
 pub mod mask;
 pub mod parse;
 pub mod platform;
+pub mod protected;
 pub mod resolve;
 pub mod sink;
 

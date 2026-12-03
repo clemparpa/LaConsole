@@ -232,6 +232,7 @@ mod tests {
         let ctx = Ctx {
             resolver,
             sensibles: Default::default(),
+            protected: Default::default(),
             limits: Limits::default(),
             trusted: None,
         };
@@ -409,6 +410,7 @@ mod tests {
         let ctx = Ctx {
             resolver,
             sensibles: Default::default(),
+            protected: Default::default(),
             limits: Limits::default(),
             trusted: None,
         };
@@ -507,6 +509,7 @@ mod tests {
         let ctx = Ctx {
             resolver,
             sensibles: crate::config::Sensibles::new(&["*.env"]).unwrap(),
+            protected: Default::default(),
             limits: Limits::default(),
             trusted: None,
         };
@@ -546,6 +549,7 @@ mod tests {
         let ctx = Ctx {
             resolver,
             sensibles: crate::config::Sensibles::new(&["*.env"]).unwrap(),
+            protected: Default::default(),
             limits: Limits::default(),
             trusted: None,
         };
@@ -568,6 +572,7 @@ mod tests {
         let ctx = Ctx {
             resolver,
             sensibles: Default::default(),
+            protected: Default::default(),
             limits: Limits {
                 max_read_bytes: 1024,
                 ..Limits::default()

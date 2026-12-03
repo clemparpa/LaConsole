@@ -99,6 +99,7 @@ mod tests {
         Ctx {
             resolver: Resolver::new(dir.path()).unwrap(),
             sensibles: Default::default(),
+            protected: Default::default(),
             limits: Limits::default(),
             trusted: None,
         }

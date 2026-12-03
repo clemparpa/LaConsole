@@ -38,6 +38,7 @@ mod tests {
         Ctx {
             resolver,
             sensibles,
+            protected: Default::default(),
             limits: Limits {
                 max_write_bytes,
                 ..Limits::default()

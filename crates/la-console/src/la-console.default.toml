@@ -50,6 +50,15 @@ patterns = [
     "credentials.*",
 ]
 
+[protected_files]
+# Fichiers que l'agent ne peut jamais créer, modifier, déplacer ni supprimer.
+#
+# Toujours protégés, sans rien écrire ici : `.git`, `la-console.toml`,
+# `trusted.toml`, `.la-console/`, les fichiers sensibles ci-dessus et les
+# lockfiles déclarés dans `trusted.toml`. Ajoutez vos propres motifs, au
+# même format que `[sensitive_files]`.
+patterns = []
+
 [secret_masking]
 # Masquage par format : la console remplace dans toutes ses sorties, messages
 # d'erreur compris, les chaînes qui ont la forme d'un jeton connu par

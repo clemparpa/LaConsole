@@ -189,6 +189,7 @@ mod tests {
         let ctx = Ctx {
             resolver,
             sensibles: Default::default(),
+            protected: Default::default(),
             limits: Limits::default(),
             trusted: None,
         };

@@ -87,6 +87,8 @@ impl Default for Limits {
 pub struct Ctx {
     pub resolver: Resolver,
     pub sensibles: crate::config::Sensibles,
+    /// Zones protégées en écriture (D4.4).
+    pub protected: crate::protected::Protected,
     pub limits: Limits,
     /// Session `trusted` (conteneur) : `None`, `trusted` est indisponible
     /// et `help` n'a pas de section `trusted`.
@@ -816,6 +818,7 @@ mod tests {
         Ctx {
             resolver,
             sensibles,
+            protected: Default::default(),
             limits: Limits {
                 max_read_bytes,
                 ..Limits::default()
@@ -1025,6 +1028,7 @@ mod bound_tests {
         Ctx {
             resolver: Resolver::new(dir.path()).unwrap(),
             sensibles: Default::default(),
+            protected: Default::default(),
             limits,
             trusted: None,
         }
@@ -1140,6 +1144,7 @@ mod helper_tests {
         Ctx {
             resolver,
             sensibles,
+            protected: Default::default(),
             limits,
             trusted: None,
         }

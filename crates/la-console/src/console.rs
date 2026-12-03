@@ -31,6 +31,8 @@ pub struct Options {
     pub max_output_bytes: Option<usize>,
     /// Liste des fichiers sensibles, issue de `la-console.toml`.
     pub sensibles: crate::config::Sensibles,
+    /// Zones protégées en écriture (D4.4).
+    pub protected: crate::protected::Protected,
     /// Formats de secrets masqués dans toutes les réponses (D1.9).
     pub secret_formats: crate::mask::SecretFormats,
     /// Session `trusted` v2 (phase 2) ; `None` : `trusted` indisponible.
@@ -43,6 +45,7 @@ impl Default for Options {
             timeout_secs: crate::commands::DEFAULT_COMMAND_TIMEOUT_SECS,
             max_output_bytes: None,
             sensibles: crate::config::Sensibles::none(),
+            protected: crate::protected::Protected::default(),
             secret_formats: crate::mask::SecretFormats::none(),
             container: None,
         }
@@ -68,6 +71,7 @@ pub fn run<R: BufRead, W: Write>(
     let ctx = Ctx {
         resolver,
         sensibles,
+        protected: opts.protected.clone(),
         limits,
         trusted: opts.container.clone(),
     };
