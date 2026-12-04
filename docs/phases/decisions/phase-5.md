@@ -25,7 +25,7 @@ Statut : décisions tranchées le 2026-12-04, implémentation en cours.
 | D5.16 | Nom du fichier de tests du conteneur | ✅ tranchée |
 | D5.17 | Option facultative dans `trusted.toml` (D3.11) | ✅ tranchée (reportée) |
 | D5.18 | Phase 6 dans le plan | ✅ tranchée |
-| D5.19 | `\|` dans un motif `grep` | ✅ tranchée |
+| D5.19 | `\|` dans un motif `grep` | ✅ tranchée, révisée |
 | D5.20 | Fusion de la PR #48 | ✅ tranchée |
 | D5.21 | `#` (commentaire) | ✅ tranchée |
 | D5.22 | Fin de ligne | ✅ tranchée |
@@ -183,6 +183,10 @@ Statut : décisions tranchées le 2026-12-04, implémentation en cours.
 - **Décision (2026-12-04)** : on garde la syntaxe étendue seule. Un motif
   qui contient `\|` reçoit un message clair qui indique la forme
   `grep -E 'a|b'`.
+- **Révision (2026-12-04, après la démo D5.10)** : l'agent de la démo a
+  tapé `\|` quatre fois, malgré le message. `\|` est désormais le « ou »,
+  comme dans GNU grep (avec ou sans `-E`, littéral avec `-F`). La syntaxe
+  reste étendue pour le reste : `\(` et `\{` sont des caractères.
 
 ## D5.20 — Fusion de la PR #48
 

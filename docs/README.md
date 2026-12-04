@@ -90,8 +90,9 @@ macOS, Linux et Windows natif.
   `-f`, `--exclude-from` ; sortie comme GNU grep : nom du fichier seulement
   s'il y en a plusieurs ou s'il vient d'un dossier, numéro de ligne avec
   `-n`, `-H`/`-h` pour forcer, `grep -r motif` sans chemin cherche dans
-  `.` ; syntaxe étendue (ERE) seule : `\|` reçoit un message qui indique
-  `grep -E 'a|b'`) ;
+  `.` ; syntaxe étendue (ERE), avec `-E` ou sans ; `\|` est
+  aussi un « ou », comme dans GNU grep, sauf avec `-F` ; `\(` et `\{`
+  restent littéraux) ;
 - filtres de flux : `sort [-rnu]`, `uniq`, `cut`, `tr`, `sed s///` (affiche le
   résultat, ne modifie rien), `sed -n 'N,Mp'` (plage de lignes) ;
 - `echo <texte>` ;
