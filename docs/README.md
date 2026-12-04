@@ -6,18 +6,19 @@ L'agent envoie des commandes en texte — une ligne JSON par commande sur stdin 
 et la console répond en JSON, une ligne par réponse sur stdout.
 
 Le projet se reconstruit par phases ([phases/README.md](phases/README.md)).
-Ce document décrit l'état de la **phase 4 (Modifier)** : une console qui lit
-et **modifie** les fichiers du dépôt (redirections, `sed -i`, `tee`, `mkdir`,
-`mv`, `rm`), sans jamais toucher aux zones protégées, et qui lance **les
-commandes du projet déclarées par l'humain** (`trusted build`,
-`trusted test --file …`) dans un conteneur.
+Ce document décrit l'état de la **phase 5 (Confort)** : une console qui
+lit et **modifie** les fichiers du dépôt (redirections, `sed -i`, `tee`,
+`mkdir`, `mv`, `rm`) avec la syntaxe de bash (quotes, `&&`, `||`, `;`,
+pipes), sans jamais toucher aux zones protégées, qui interroge un serveur
+local (`http`), et qui lance **les commandes du projet déclarées par
+l'humain** (`trusted build`, `trusted git-status`…) dans un conteneur.
 
 ## Principes
 
 - **Périmètre absolu** : tout accès fichier est confiné sous un répertoire `root` donné.
 - **Écriture contrôlée** : toute écriture passe par un point d'accès unique,
-  atomique, bornée par requête, refusée sur les zones protégées. Pas de
-  `http`. `trusted` lance ses commandes dans un conteneur où le repo est en
+  atomique, bornée par requête, refusée sur les zones protégées. `http`
+  ne joint que `localhost`, sur les ports déclarés. `trusted` lance ses commandes dans un conteneur où le repo est en
   lecture seule, sauf pour les commandes marquées `writes = true`.
 - **Fail-closed** : au doute, refuser. Aucun `unsafe`.
 - **Aucun secret dans la console** : elle protège les secrets par la liste des
@@ -354,8 +355,8 @@ la lecture :
   le nouveau nom ; `rm` et `mv` désignent un lien lui-même, pas sa cible ;
   `rm -r` est refusé (D4.3).
 
-Les outils Read et Edit d'un harness passeront par des opérations de la
-console dans une phase ultérieure (D4.2) ; d'ici là, la garantie ne porte
+Les outils Read et Edit d'un harness auront les mêmes garanties en phase 6
+(D4.2, D5.11) ; d'ici là, la garantie ne porte
 que sur les commandes de la console.
 
 ## Règles de lecture
