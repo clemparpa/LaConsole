@@ -8,6 +8,7 @@ pub mod help;
 pub mod http;
 pub mod json;
 pub mod ls;
+pub mod pwd;
 pub mod sed;
 pub mod sort;
 pub(crate) mod stream;
@@ -468,6 +469,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         run: ls::run,
     },
     CommandSpec {
+        name: "pwd",
+        syntaxes: &["pwd"],
+        summary: "print the working directory: always / (the root of the repo)",
+        run: pwd::run,
+    },
+    CommandSpec {
         name: "sed",
         syntaxes: &[
             "sed s/<pat>/<repl>/[g] <path...>",
@@ -584,8 +591,8 @@ pub static COMMANDS: &[CommandSpec] = &[
 /// Depuis la phase 4, l'écriture est disponible : elle passe toujours par
 /// [`crate::write`].
 pub const AVAILABLE_COMMANDS: &[&str] = &[
-    "cat", "cut", "echo", "grep", "head", "help", "json", "ls", "mkdir", "mv", "rm", "sed", "sort",
-    "tail", "tee", "tr", "uniq", "wc",
+    "cat", "cut", "echo", "grep", "head", "help", "json", "ls", "mkdir", "mv", "pwd", "rm", "sed",
+    "sort", "tail", "tee", "tr", "uniq", "wc",
 ];
 
 pub fn is_available(name: &str) -> bool {
