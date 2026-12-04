@@ -72,6 +72,7 @@ mod tests {
         fs::write(dir.path().join("a.txt"), "1\n2\n3\n4\n").unwrap();
         for cmd in [
             "head -n 2 a.txt",
+            "head -2 a.txt",
             "head -n2 a.txt",
             "head --lines 2 a.txt",
             "head --lines=2 a.txt",
@@ -132,6 +133,10 @@ mod tests {
         fs::write(dir.path().join("a.txt"), "x\n").unwrap();
         let err = run_cmd(&dir, "head -n 10001 a.txt").unwrap_err();
         assert!(matches!(err, ExecError::Fail(ref m) if m.contains("too large")));
+        let err = run_cmd(&dir, "head -10001 a.txt").unwrap_err();
+        assert!(matches!(err, ExecError::Fail(ref m) if m.contains("too large")));
+        let err = run_cmd(&dir, "head -2x a.txt").unwrap_err();
+        assert!(matches!(err, ExecError::Fail(ref m) if m.contains("invalid number")));
         let limits = || Limits {
             max_stream_lines: 5,
             ..Limits::default()

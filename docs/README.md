@@ -78,7 +78,7 @@ macOS, Linux et Windows natif.
 
 `help [commande]` liste les commandes et leurs syntaxes :
 
-- lecture : `cat`, `ls [--all]`, `head`, `tail`, `wc`, `json`, `grep` (flags
+- lecture : `cat`, `ls [--all]`, `head [-N]`, `tail [-N]`, `wc`, `json`, `grep` (flags
   usuels, `-r`, `--all`/`-a`, `--include`/`--exclude`/`--exclude-dir`,
   `-f`, `--exclude-from`) ;
 - filtres de flux : `sort`, `uniq`, `cut`, `tr`, `sed s///` (affiche le

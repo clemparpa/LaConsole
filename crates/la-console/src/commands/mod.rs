@@ -488,8 +488,8 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "head",
         syntaxes: &[
-            "head [-n N] [path...]",
-            "head [-n N] < <path>",
+            "head [-n N|-N] [path...]",
+            "head [-n N|-N] < <path>",
         ],
         summary: "print the first N lines (default 10, N bounded); streaming",
         run: head::run,
@@ -506,8 +506,8 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "tail",
         syntaxes: &[
-            "tail [-n N] [path...]",
-            "tail [-n N] < <path>",
+            "tail [-n N|-N] [path...]",
+            "tail [-n N|-N] < <path>",
         ],
         summary: "print the last N lines (default 10, N bounded); bounded ring buffer",
         run: tail::run,

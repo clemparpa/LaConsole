@@ -111,7 +111,8 @@ pub(crate) fn parse_usize(name: &str, opt: &str, v: &str) -> Result<usize, ExecE
         .map_err(|_| ExecError::Fail(format!("{name}: invalid number '{v}' for {opt}")))
 }
 
-/// Parses the `[-n N]` / `--lines[=N]` option shared by `head` and `tail`.
+/// Parses the `[-n N]` / `-N` / `--lines[=N]` option shared by `head` and
+/// `tail`.
 /// Returns `(n, positional path args)`. N is bounded by
 /// `min(MAX_HEAD_TAIL_LINES, Limits::max_stream_lines)`.
 pub(crate) fn parse_lines_opt<'a>(
@@ -140,6 +141,12 @@ pub(crate) fn parse_lines_opt<'a>(
             n = parse_usize(name, "--lines", &v)?;
         } else if !opts_done && text.starts_with('-') && text.len() > 1 {
             let chars: Vec<char> = text[1..].chars().collect();
+            // `head -5` : forme historique de `-n 5`, encore courante.
+            if chars[0].is_ascii_digit() {
+                n = parse_usize(name, "-N", &text[1..])?;
+                i += 1;
+                continue;
+            }
             if chars[0] != 'n' {
                 return Err(unsupported_opt(name, &format!("-{}", chars[0])));
             }
