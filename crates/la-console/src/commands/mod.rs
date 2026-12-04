@@ -592,7 +592,7 @@ pub static COMMANDS: &[CommandSpec] = &[
             "wc [-l|-w|-c] [path...]",
             "wc [-l|-w|-c] < <path>",
         ],
-        summary: "count lines/words/bytes of the input (all three by default); streaming",
+        summary: "count lines/words/bytes (all three by default); one line per file, then a total, like GNU",
         run: wc::run,
     },
     CommandSpec {

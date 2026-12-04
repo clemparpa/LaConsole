@@ -84,7 +84,8 @@ macOS, Linux et Windows natif.
   `find [chemin…] [-name|-iname|-path motif] [-type f|d] [-maxdepth N]
   [-mindepth N] [--all]` (prédicats combinés par « et » ; `.gitignore` et
   fichiers cachés respectés sauf `--all` ; fichiers sensibles omis et
-  comptés ; aucune action : `-exec`, `-delete`, `-print`… refusés), `head [-N]`, `tail [-N]`, `wc`, `json`, `grep` (flags
+  comptés ; aucune action : `-exec`, `-delete`, `-print`… refusés), `head [-N]`, `tail [-N]`, `wc` (comme GNU : une
+  ligne par fichier avec son nom, puis `total`), `json`, `grep` (flags
   usuels, `-r`, `--all`/`-a`, `--include`/`--exclude`/`--exclude-dir`,
   `-f`, `--exclude-from` ; sortie comme GNU grep : nom du fichier seulement
   s'il y en a plusieurs ou s'il vient d'un dossier, numéro de ligne avec
