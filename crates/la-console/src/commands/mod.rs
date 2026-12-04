@@ -210,31 +210,48 @@ fn exec_node(
             pipe_data: Vec::new(),
         }),
         Node::Pipe(cmds) => {
+            // Comme bash (D5.23) : chaque élément tourne, même après l'échec
+            // du précédent (son entrée est alors ce qu'il a produit, ou
+            // rien) ; les stderr sont cumulés ; le code est celui du dernier.
+            // Un refus arrête la ligne.
             let mut data = input.to_vec();
-            // `trusted` en tête (D3.3) : le pipe continue même si elle
-            // échoue ; son code et son stderr reviennent dans la réponse.
+            let mut stderr = CallerSink::new(ctx.limits.max_output_bytes);
+            let mut truncated = false;
+            // `trusted` en tête (D3.3) : si elle échoue, la réponse prend son
+            // code.
             let mut head: Option<ExecOutcome> = None;
             for (idx, cmd) in cmds.iter().enumerate() {
                 let is_last = idx + 1 == cmds.len();
-                let mut result = exec_simple(cmd, &data, ctx, quota, is_last)?;
                 if is_last {
-                    if let Some(head) = head {
-                        let outcome = &mut result.outcome;
-                        outcome.stderr = head.stderr + &outcome.stderr;
-                        outcome.truncated |= head.truncated;
-                        if head.kind == Some(ErrorKind::Exit) {
-                            outcome.code = head.code;
-                            outcome.kind = head.kind;
-                        }
+                    let mut result = exec_simple(cmd, &data, ctx, quota, true)?;
+                    let outcome = &mut result.outcome;
+                    // Écrire dans un `CallerSink` n'échoue jamais : il tronque.
+                    let _ = stderr.write(outcome.stderr.as_bytes());
+                    let (text, cut) = stderr.finish();
+                    outcome.stderr = text;
+                    outcome.truncated |= truncated || cut;
+                    if let Some(head) = head.filter(|h| h.kind == Some(ErrorKind::Exit)) {
+                        outcome.code = head.code;
+                        outcome.kind = head.kind;
                     }
                     return Ok(result);
                 }
-                if crate::parse::is_trusted(cmd) {
-                    head = Some(result.outcome);
-                } else if result.outcome.code != 0 {
-                    return Ok(result);
+                match exec_simple(cmd, &data, ctx, quota, false) {
+                    Ok(result) => {
+                        let _ = stderr.write(result.outcome.stderr.as_bytes());
+                        truncated |= result.outcome.truncated;
+                        if crate::parse::is_trusted(cmd) {
+                            head = Some(result.outcome);
+                        }
+                        data = result.pipe_data;
+                    }
+                    Err(err) if err.kind() == ErrorKind::Denied => return Err(err),
+                    Err(err) => {
+                        let line = format!("{}: {err}\n", err.kind().prefix());
+                        let _ = stderr.write(line.as_bytes());
+                        data = Vec::new();
+                    }
                 }
-                data = result.pipe_data;
             }
             unreachable!("parser guarantees at least one command in a Pipe")
         }
@@ -1214,6 +1231,31 @@ mod tests {
                 "{cmd}"
             );
         }
+    }
+
+    /// D5.23 : comme bash, un pipe continue après l'échec d'un élément ;
+    /// le code est celui du dernier ; un refus arrête tout.
+    #[test]
+    fn pipe_runs_every_stage_like_bash() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), b"x\ny\n").unwrap();
+        let out = run_cmd(&dir, "cat nope.txt | wc -l").unwrap();
+        assert_eq!((out.code, out.stdout.as_str()), (0, "0\n"));
+        assert!(out.stderr.contains("nope.txt"), "{}", out.stderr);
+        let out = run_cmd(&dir, "cat a.txt nope.txt | grep y").unwrap();
+        assert_eq!((out.code, out.stdout.as_str()), (0, "y\n"));
+        assert!(out.stderr.contains("nope.txt"), "{}", out.stderr);
+        let out = run_cmd(&dir, "cat a.txt | head -q | wc -l").unwrap();
+        assert_eq!((out.code, out.stdout.as_str()), (0, "0\n"));
+        assert!(out.stderr.starts_with("fail: head:"), "{}", out.stderr);
+        let out = run_cmd(&dir, "cat a.txt | grep z | wc -l").unwrap();
+        assert_eq!((out.code, out.stdout.as_str()), (0, "0\n"));
+        let out = run_cmd(&dir, "cat a.txt | wc -l | grep z").unwrap();
+        assert_eq!(out.code, 1);
+        assert!(matches!(
+            run_cmd(&dir, "cat ../x | wc -l"),
+            Err(ExecError::Denied(_))
+        ));
     }
 
     #[test]

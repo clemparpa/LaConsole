@@ -29,6 +29,9 @@ Statut : décisions tranchées le 2026-12-04, implémentation en cours.
 | D5.20 | Fusion de la PR #48 | ✅ tranchée |
 | D5.21 | `#` (commentaire) | ✅ tranchée |
 | D5.22 | Fin de ligne | ✅ tranchée |
+| D5.23 | Échec dans un pipe | ✅ tranchée |
+| D5.24 | `*` et noms cachés | ✅ tranchée |
+| D5.25 | Motif de glob invalide | ✅ tranchée |
 
 ## D5.1 — Quotes et variables
 
@@ -202,6 +205,28 @@ Statut : décisions tranchées le 2026-12-04, implémentation en cours.
   sépare deux commandes avec la sémantique de `;` (D5.2) ; entre quotes, elle
   reste dans le texte. Lignes vides permises, et fin de ligne permise après
   `&&`, `||`, `|`.
+
+## D5.23 — Échec dans un pipe
+
+- **Contexte** : révélé par D5.3. Un pipe s'arrêtait au premier élément en
+  échec (`cat nope | wc -l` ne lançait pas `wc`).
+- **Décision (2026-12-04)** : comme bash. Chaque élément tourne ; les stderr
+  sont cumulés ; le code est celui du dernier élément (sauf `trusted` en
+  tête, D3.3). Un refus arrête toujours la ligne.
+
+## D5.24 — `*` et noms cachés
+
+- **Contexte** : révélé par D5.12. `*` développait aussi les noms qui
+  commencent par `.` (`cat */*` lisait `.git/config`).
+- **Décision (2026-12-04)** : comme bash. Un nom caché n'est trouvé que par
+  un motif dont l'élément commence lui-même par `.` (`.*`, `.git/*`).
+
+## D5.25 — Motif de glob invalide
+
+- **Contexte** : révélé par D5.12. `cat [` était refusé comme motif
+  invalide.
+- **Décision (2026-12-04)** : comme bash. Un mot qui n'est pas un motif
+  valide est un nom littéral.
 
 ## Précisions d'application
 

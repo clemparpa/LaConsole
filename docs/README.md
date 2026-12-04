@@ -109,7 +109,8 @@ un échec, `&&` et `||` selon le code de la commande précédente
 lancées sont cumulées, dans la limite de sortie ; le code est celui de la
 dernière. Un `fail` ou une `limit` est un échec ordinaire ; un refus
 (`denied`, verrouillage compris) arrête la ligne, les sorties déjà produites
-restent dans la réponse.
+restent dans la réponse. Dans un pipe aussi, chaque commande tourne même
+si la précédente échoue (D5.23) ; le code est celui de la dernière.
 
 Quotes et échappements suivent le shell POSIX (D5.1) : entre quotes
 simples tout est littéral (`'it'\''s'`, `'$x'`) ; entre quotes doubles, `\`
