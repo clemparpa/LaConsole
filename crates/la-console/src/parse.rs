@@ -117,8 +117,8 @@ fn sed_args_shape(argv: &[Arg]) -> (bool, bool) {
     (in_place, argv.len() > i + 1)
 }
 
-/// True when a parsed node violates the stream-position rules (paquets C/E of
-/// `spec/whitelist-expansion.md`): `sed -i` after the head of a pipe,
+/// True when a parsed node violates the stream-position rules: `sed -i`
+/// after the head of a pipe,
 /// a path-less `sed` outside a stream position, or a `tee` outside a stream
 /// position. The parser rejects all of these; this predicate lets
 /// proptest/fuzz assert the invariant on any input that parsed successfully.

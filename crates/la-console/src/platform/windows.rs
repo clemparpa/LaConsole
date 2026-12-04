@@ -1,5 +1,5 @@
-//! Windows-native implementations — phase 1 of spec/platform.md runs
-//! fail-closed here.
+//! Windows-native implementations (docs/securite.md, « Plateformes »); any
+//! uncertainty is fail-closed.
 //!
 //! Note on file identity: `std::os::windows::fs::MetadataExt::
 //! {volume_serial_number, file_index}` is nightly-only and `same-file` 1.x
@@ -50,7 +50,7 @@ pub fn file_id_of_path(path: &Path) -> Option<FileId> {
 /// its link count is above 1 (hardlink, visible on Windows too via
 /// `nNumberOfLinks`). Any uncertainty (handle unavailable) is fail-closed:
 /// escape. Residual: on ReFS the 64-bit file index is not guaranteed unique
-/// (same caveat as same-file), documented in spec/security.md.
+/// (same caveat as same-file), documented in docs/securite.md.
 pub fn hardlink_escape(root: &Path, target: &Path) -> bool {
     match (file_info(root), file_info(target)) {
         (Some((root_id, _)), Some((target_id, nlink))) => {

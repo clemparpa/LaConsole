@@ -161,7 +161,7 @@ fn denies_symlink_dir_escape() {
 }
 
 // Hardlink detection via the link count (`nlink`) is macOS/Linux-only; on Windows
-// a same-volume hardlink is undetectable (documented in spec/security.md).
+// a same-volume hardlink is undetectable (see docs/securite.md).
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn denies_hardlink_escape() {

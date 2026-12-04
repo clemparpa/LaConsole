@@ -1,0 +1,77 @@
+# Sécurité
+
+Ce document reprend ce qui reste vrai de l'ancienne spécification (`spec/`,
+supprimée par la décision D5.8 ; l'historique git la garde). Les règles de
+lecture, d'écriture et de `trusted` sont dans [README.md](README.md).
+
+## Modèle de menaces
+
+La console est pilotée par un **agent non fiable** : toute commande reçue
+peut être hostile. Objectifs :
+
+- aucune lecture ni écriture hors du `root` ;
+- aucune lecture d'un fichier sensible, aucune écriture d'une zone protégée ;
+- aucune exécution en dehors des commandes intégrées et des commandes
+  `trusted` déclarées et approuvées par l'humain ;
+- aucun secret détenu par la console ;
+- aucune sortie qui puisse être confondue avec la réponse de la console
+  (une ligne JSON par réponse).
+
+Principes : refus au doute (fail-closed), un seul point d'accès pour lire
+(`access`) et un seul pour écrire (`write`), aucun `unsafe`
+(`#![forbid(unsafe_code)]`).
+
+## Confinement des chemins
+
+- Le `root` est rendu canonique une fois, au démarrage ; tout chemin donné
+  par l'agent est relatif à lui. `pwd` affiche `/` (D5.3), mais un chemin
+  qui commence par `/` reste un chemin absolu de l'hôte.
+- Toute résolution passe par `resolve` (contrôle) puis par le point d'accès
+  (`cap-std`), qui ouvre sous le root : un chemin modifié entre le contrôle
+  et l'ouverture ne peut pas en sortir.
+- Refusés avant tout accès :
+  - les chemins absolus hors du root (un chemin absolu sous le root est
+    accepté ; `/dev/null` est accepté comme cible ou source de redirection,
+    D5.3, sans que rien n'y soit écrit ni lu) ;
+  - toute remontée `..` ;
+  - l'octet NUL ;
+  - les formes Windows absolues sur toutes les plateformes : lettre de
+    lecteur `C:`, préfixes `\\…` ; sur Windows, tout `:` (flux alternatifs
+    NTFS) ; sur macOS et Linux, tout `\` (jamais un séparateur).
+- Les liens symboliques sont suivis puis contrôlés : une cible hors du root
+  est refusée.
+- Un fichier sur un autre volume que le root est refusé. Un fichier à liens
+  multiples (liens durs, pnpm) reste lisible (D1.6).
+- Les globs sont refusés avant toute expansion s'ils sortent du root ; chaque
+  résultat repasse par `resolve`.
+- Les messages ne montrent jamais le chemin de l'hôte (D5.12).
+
+## Plateformes
+
+Un seul module connaît le système (`platform`) :
+
+- identité d'un fichier : `st_dev`/`st_ino`/`nlink` sur macOS et Linux ;
+  numéro de série du volume, index du fichier et nombre de liens sur Windows
+  (`winapi-util`, `GetFileInformationByHandle`) ;
+- chemins rendus canoniques avec `dunce` sur Windows (pas de préfixe
+  `\\?\`) ;
+- chemins internes (résultats des parcours et des globs) toujours relatifs,
+  avec des `/`, avant de repasser par `resolve`.
+
+`trusted` tourne dans un conteneur (phase 2) ; sans moteur, elle est refusée
+avec un message clair. Il n'y a pas d'autre bac à sable (D5.7).
+
+## Limites connues
+
+- Un lien dur, dans le dépôt, vers un fichier hors du dépôt mais sur le même
+  volume est lisible : rien ne le distingue d'un fichier ordinaire à liens
+  multiples (D1.6). Créer un tel lien demande un accès à l'hôte.
+- Sur ReFS (Windows), l'index de fichier n'est pas garanti unique.
+- Le masquage des secrets par format est un filet : une transformation
+  (`sed`, `tr`) peut produire une chaîne qui ne ressemble plus au format
+  (D1.9).
+- Pour une commande `writes = true`, la création ou le déplacement d'une
+  zone protégée est détecté après coup, pas empêché ; la console se
+  verrouille alors (D4.7).
+- Les autres risques acceptés sont listés dans le dernier état des lieux
+  ([phases/etat-des-lieux/](phases/etat-des-lieux/)).

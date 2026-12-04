@@ -38,9 +38,7 @@ jobs:
           components: clippy
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # Windows compilation is checked for real by the windows-latest leg of
-      # the `test` matrix below (spec/platform.md §7); a ubuntu cross-check is
-      # not possible because ring (via reqwest/rustls) needs a Windows C
-      # toolchain that hosted ubuntu runners do not have.
+      # the `test` matrix below (docs/securite.md, « Plateformes »).
 
   test:
     name: test (${{ matrix.os }})

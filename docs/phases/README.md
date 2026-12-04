@@ -1,8 +1,8 @@
 # Phases de reconstruction — spec méta
 
-> Statut : **adopté le 2 décembre 2026**. Ce document remplace l'ordre des
-> étapes de `ROADMAP.md` et le plan `nono` / WSL2 de `spec/platforms.md` et
-> `spec/sandbox-backend.md` (à mettre à jour au fil des phases).
+> Statut : **adopté le 2 décembre 2026**. Ce document remplace l'ancienne
+> feuille de route (`ROADMAP.md`) et le plan `nono` / WSL2 de l'ancienne
+> spécification (`spec/`), supprimées par la décision D5.8.
 
 ## Objectif
 
@@ -72,7 +72,7 @@ Chaque phase suit le même cycle, sans exception :
   `clippy -D warnings`, `cargo test`).
 - Tout défaut connu de la phase devient d'abord un **test qui échoue**, puis
   il est corrigé.
-- Docs (`docs/`, `spec/`) mises à jour dans la PR qui change le comportement.
+- Docs (`docs/`) mises à jour dans la PR qui change le comportement.
 
 ### 4. Démo et clôture
 

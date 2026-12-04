@@ -452,7 +452,7 @@ fn e2e_json_extractor_on_pipe_and_files() {
 }
 
 /// Windows-style paths are refused fail-closed on every OS, not only on
-/// Windows (spec/platform.md). Quoted so the shell tokenizer keeps the
+/// Windows (docs/securite.md). Quoted so the shell tokenizer keeps the
 /// backslash verbatim up to `resolve()`.
 #[test]
 fn e2e_refuses_windows_style_paths() {

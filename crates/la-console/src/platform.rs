@@ -1,6 +1,6 @@
 //! OS abstraction layer — the only module that knows which OS it runs on
-//! (phase 1 of [spec/platform.md](../../spec/platform.md): primitives only,
-//! no confinement backend).
+//! (docs/securite.md, « Plateformes »: primitives only, no confinement
+//! backend).
 //!
 //! Everything OS-specific goes through this module; the rest of the code is
 //! portable. Fail-closed by default: any uncertain primitive returns

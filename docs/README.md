@@ -353,9 +353,9 @@ le code 1, après traitement des autres arguments.
 
 - [phases/](phases/README.md) — plan de reconstruction, états des lieux et
   décisions de chaque phase ;
-- [spec/](../spec/README.md) — spécification de la cible ; certaines parties
-  décrivent des fonctions des phases suivantes, ou un plan abandonné
-  (`sandbox-backend.md` : `nono`, remplacé par le conteneur de la phase 2).
+- [securite.md](securite.md) — modèle de menaces, confinement, limites
+  connues ;
+- [tests.md](tests.md) — vérifications, niveaux de test, CI.
 
 ## Développement
 
