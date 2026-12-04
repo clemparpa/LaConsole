@@ -213,7 +213,9 @@ chacun avec une `description` et `required = true` s'il est obligatoire :
   `src/a.rs`) ;
 - `choice` : une valeur de `values` ;
 - `int` : entier entre `min` et `max` ;
-- `flag` : présent ou absent ; présent, il ajoute `args`.
+- `flag` : présent ou absent ; présent, il ajoute `args` ;
+- `commit` : identifiant de commit git, 4 à 40 caractères `0-9a-f` (ni nom
+  de branche, ni option, ni `HEAD~1`).
 
 Un argument prend la place d'un élément entier `"{nom}"` de `args`, retiré
 s'il est absent ; `"--x={nom}"` est refusé. Pas de texte libre.
@@ -320,8 +322,11 @@ arguments.staged = { type = "flag", description = "Changements indexés", args =
 arguments.path = { type = "path", description = "Limiter à un fichier ou un dossier" }
 ```
 
-`git-log` (les 50 derniers commits, `--oneline`) suit le même modèle. Côté
-agent : `trusted git-status`, `trusted git-diff --staged --path src`.
+`git-log` (les 50 derniers commits, `--oneline`) suit le même modèle, et
+`git-show` (un commit, message et changements) prend un argument
+`commit = { type = "commit", … }`. Côté
+agent : `trusted git-status`, `trusted git-diff --staged --path src`,
+`trusted git-show --commit 0565516`.
 
 **À savoir** :
 

@@ -1,6 +1,7 @@
 //! Arguments typés d'une commande du manifeste (décisions D3.2 et D3.11).
 //!
-//! L'humain déclare chaque argument (`path`, `choice`, `int`, `flag`) et sa
+//! L'humain déclare chaque argument (`path`, `choice`, `int`, `flag`,
+//! `commit`) et sa
 //! place dans `args` : un élément entier `"{nom}"`, remplacé par la valeur,
 //! ou retiré si l'argument facultatif est absent. L'agent écrit
 //! `trusted test --nom valeur` (`--nom` seul pour un `flag`). Aucun texte
@@ -25,6 +26,9 @@ pub enum Kind {
     Int { min: i64, max: i64 },
     /// Présent ou absent ; présent, il ajoute ces arguments fixes.
     Flag(Vec<String>),
+    /// Identifiant de commit git : 4 à 40 chiffres hexadécimaux en
+    /// minuscules (D5.4, `git show`). Jamais un nom de branche ni une option.
+    Commit,
 }
 
 /// Un argument déclaré dans `[commands.<nom>.arguments.<arg>]`.
@@ -111,6 +115,10 @@ impl TryFrom<RawArgument> for Argument {
                 }
                 Kind::Int { min, max }
             }
+            "commit" => {
+                extra(&[])?;
+                Kind::Commit
+            }
             "flag" => {
                 extra(&["args"])?;
                 let args = args.unwrap_or_default();
@@ -124,7 +132,7 @@ impl TryFrom<RawArgument> for Argument {
             }
             other => {
                 return Err(format!(
-                    "type « {other} » inconnu (path, choice, int ou flag)"
+                    "type « {other} » inconnu (path, choice, int, flag ou commit)"
                 ))
             }
         };
@@ -201,6 +209,7 @@ pub fn syntax(name: &str, arguments: &BTreeMap<String, Argument>) -> String {
             Kind::Choice(values) => format!("--{arg} <{}>", values.join("|")),
             Kind::Int { min, max } => format!("--{arg} <{min}..{max}>"),
             Kind::Flag(_) => format!("--{arg}"),
+            Kind::Commit => format!("--{arg} <commit>"),
         };
         if spec.required {
             out.push_str(&format!(" {value}"));
@@ -305,6 +314,19 @@ fn check_value(
             match raw.parse::<i64>() {
                 Ok(value) if (*min..=*max).contains(&value) => Ok(value.to_string()),
                 _ => Err(out_of()),
+            }
+        }
+        Kind::Commit => {
+            let hex = raw
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+            if (4..=40).contains(&raw.len()) && hex {
+                Ok(raw.to_string())
+            } else {
+                Err(format!(
+                    "--{name} : identifiant de commit attendu (4 à 40 caractères 0-9a-f, \
+                     comme dans trusted git-log), « {raw} » reçu"
+                ))
             }
         }
         Kind::Flag(_) => unreachable!("un flag n'a pas de valeur"),
@@ -526,5 +548,48 @@ args = ["-v", "--nocapture"]
             "trusted test [--file <path>] [--jobs <1..16>] --level <debug|release> [--verbose]"
         );
         assert_eq!(syntax("lint", &BTreeMap::new()), "trusted lint");
+    }
+
+    /// D5.4 : `git show` ne reçoit qu'un identifiant hexadécimal.
+    #[test]
+    fn commit_accepts_only_a_hex_id() {
+        let args = arguments(
+            "[arguments.commit]\ntype = \"commit\"\ndescription = \"c\"\nrequired = true\n",
+        )
+        .unwrap();
+        let no_path = |_: &str| -> Result<String, String> { unreachable!() };
+        let run = |value: &str| {
+            bind(
+                &["show".into(), "{commit}".into()],
+                &args,
+                &["--commit".into(), value.into()],
+                &no_path,
+            )
+        };
+        assert_eq!(run("0565516").unwrap(), ["show", "0565516"]);
+        assert_eq!(run(&"a".repeat(40)).unwrap()[1], "a".repeat(40));
+        for bad in [
+            "abc",
+            "HEAD",
+            "main",
+            "--output=x",
+            "-p",
+            "0565516~1",
+            "ABCDEF",
+            "g123",
+            &"a".repeat(41),
+        ] {
+            assert!(
+                run(bad).unwrap_err().contains("identifiant de commit"),
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            syntax("git-show", &args),
+            "trusted git-show --commit <commit>"
+        );
+        assert!(
+            arguments("[arguments.c]\ntype = \"commit\"\ndescription = \"c\"\nmin = 1\n").is_err()
+        );
     }
 }

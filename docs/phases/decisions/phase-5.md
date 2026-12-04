@@ -314,3 +314,6 @@ Statut : décisions tranchées le 2026-12-04, implémentation en cours.
 - **D5.3** (suite, démo D5.10) : `sed -n` accepte plusieurs plages séparées
   par `;` ou une fin de ligne (`'1,5p;20,30p'`), comme GNU sed : chaque
   plage est évaluée sur chaque ligne ; 16 plages au plus.
+- **D5.4** (suite, démo D5.10) : `trusted git-show --commit <id>`, avec un
+  nouveau type d'argument `commit` (4 à 40 caractères `0-9a-f`) : aucun
+  texte libre n'arrive à `git`.
