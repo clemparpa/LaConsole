@@ -4,14 +4,14 @@
 //! La commande tourne dans le conteneur de la session (`container`), avec
 //! son propre délai. En tête de pipe, sa sortie est bornée à
 //! [`PIPE_MAX_BYTES`] (début et fin gardés) pour que la commande suivante
-//! voie le milieu d'une longue sortie. Seule la redirection `2>&1` est
-//! acceptée.
+//! voie le milieu d'une longue sortie. Seules les redirections `2>&1` et
+//! vers `/dev/null` sont acceptées.
 
 use super::ErrorKind;
 use crate::parse::{Redirect, SimpleCommand};
 use crate::sink::{CallerSink, PipeSink, Sink};
 
-use super::{sink_to_exec, Ctx, ExecError, ExecOutcome, SimpleResult};
+use super::{is_dev_null, sink_to_exec, Ctx, ExecError, ExecOutcome, SimpleResult};
 
 /// Borne de la sortie de `trusted` qui entre dans un pipe (D3.3).
 pub const PIPE_MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -23,17 +23,7 @@ pub(super) fn exec(
     ctx: &Ctx,
     final_output: bool,
 ) -> Result<SimpleResult, ExecError> {
-    let mut err_to_out = false;
-    for redirect in &cmd.redirects {
-        match redirect {
-            Redirect::ErrToOut => err_to_out = true,
-            _ => {
-                return Err(ExecError::Denied(
-                    "trusted : seule la redirection 2>&1 est acceptée".to_string(),
-                ))
-            }
-        }
-    }
+    let streams = Streams::of(&cmd.redirects)?;
     let Some(name) = cmd.argv.get(1) else {
         return Err(ExecError::Denied(
             "trusted <nom> : nom de commande manquant (voir `help trusted`)".to_string(),
@@ -55,13 +45,7 @@ pub(super) fn exec(
         PIPE_MAX_BYTES
     };
     let done = session.run(&name.text, &words, max)?;
-    let mut stdout = done.stdout.into_bytes();
-    let mut stderr = done.stderr;
-    if err_to_out {
-        // Les deux flux sont capturés à part : stderr suit stdout.
-        stdout.extend_from_slice(stderr.as_bytes());
-        stderr.clear();
-    }
+    let (stdout, stderr) = streams.apply(done.stdout.into_bytes(), done.stderr);
     let mut truncated = done.truncated;
     let (text, pipe_data) = if final_output {
         let mut sink = CallerSink::new(ctx.limits.max_output_bytes);
@@ -87,6 +71,56 @@ pub(super) fn exec(
         },
         pipe_data,
     })
+}
+
+/// Redirections acceptées par `trusted` : `2>&1` (D3.3) et `/dev/null`
+/// (D5.3), qui ne lisent ni n'écrivent aucun fichier.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Streams {
+    err_to_out: bool,
+    drop_out: bool,
+    drop_err: bool,
+}
+
+impl Streams {
+    fn of(redirects: &[Redirect]) -> Result<Self, ExecError> {
+        let mut streams = Self::default();
+        for redirect in redirects {
+            match redirect {
+                Redirect::ErrToOut => streams.err_to_out = true,
+                Redirect::Out { path, .. } if is_dev_null(path) => streams.drop_out = true,
+                Redirect::Err { path } if is_dev_null(path) => streams.drop_err = true,
+                Redirect::All { path, .. } if is_dev_null(path) => {
+                    streams.drop_out = true;
+                    streams.drop_err = true;
+                }
+                _ => {
+                    return Err(ExecError::Denied(
+                        "trusted : seules les redirections 2>&1 et vers /dev/null sont acceptées"
+                            .to_string(),
+                    ))
+                }
+            }
+        }
+        Ok(streams)
+    }
+
+    /// Comme pour les autres commandes, l'ordre des redirections n'est pas
+    /// suivi : `>/dev/null 2>&1` jette tout.
+    fn apply(&self, mut stdout: Vec<u8>, mut stderr: String) -> (Vec<u8>, String) {
+        if self.err_to_out {
+            // Les deux flux sont capturés à part : stderr suit stdout.
+            stdout.extend_from_slice(stderr.as_bytes());
+            stderr.clear();
+        }
+        if self.drop_out {
+            stdout.clear();
+        }
+        if self.drop_err {
+            stderr.clear();
+        }
+        (stdout, stderr)
+    }
 }
 
 #[cfg(test)]
@@ -131,6 +165,8 @@ mod tests {
         assert!(denial("trusted").contains("manquant"));
         assert!(denial("trusted test < a").contains("2>&1"));
         assert!(denial("trusted test 2> err").contains("2>&1"));
+        assert!(denial("trusted test < /dev/null").contains("2>&1"));
+        assert!(denial("trusted test > /dev/nul").contains("2>&1"));
         assert!(denial("trusted test --file src/*.rs").contains("motif"));
         // D5.1 : entre quotes, un chemin littéral, contrôlé comme les autres.
         assert!(!denial("trusted test --file 'src/*.rs'").contains("motif"));
@@ -144,10 +180,45 @@ mod tests {
             "trusted test 2>&1",
             "trusted test | cat",
             "trusted test 2>&1 | grep x",
+            "trusted test 2>/dev/null",
+            "trusted test >/dev/null 2>&1",
+            "trusted test &>/dev/null",
+            "trusted test >>/dev/null",
+            "trusted test 2>/dev/null | grep x",
             "echo a && trusted test",
             "trusted test; echo a",
         ] {
             assert_eq!(denial(cmd), "trusted indisponible", "{cmd}");
+        }
+    }
+
+    #[test]
+    fn dev_null_drops_streams_and_2_to_1_merges_them() {
+        let parse = |cmd: &str| match crate::parse::parse_input(cmd).unwrap() {
+            crate::parse::Node::Simple(cmd) => Streams::of(&cmd.redirects).unwrap(),
+            other => panic!("{other:?}"),
+        };
+        let apply = |cmd: &str| parse(cmd).apply(b"out\n".to_vec(), "err\n".to_string());
+        let both = (b"out\n".to_vec(), "err\n".to_string());
+        assert_eq!(apply("trusted t"), both);
+        assert_eq!(
+            apply("trusted t 2>&1"),
+            (b"out\nerr\n".to_vec(), String::new())
+        );
+        assert_eq!(
+            apply("trusted t 2>/dev/null"),
+            (b"out\n".to_vec(), String::new())
+        );
+        assert_eq!(
+            apply("trusted t >/dev/null"),
+            (Vec::new(), "err\n".to_string())
+        );
+        assert_eq!(
+            apply("trusted t >>/dev/null"),
+            (Vec::new(), "err\n".to_string())
+        );
+        for all in ["trusted t &>/dev/null", "trusted t >/dev/null 2>&1"] {
+            assert_eq!(apply(all), (Vec::new(), String::new()), "{all}");
         }
     }
 }

@@ -217,3 +217,7 @@ Statut : décisions tranchées le 2026-12-04, implémentation en cours.
   d'aucun fuseau ; la cible d'un lien n'est jamais affichée ; la taille et
   la date d'un fichier sensible sont remplacées par `?`. `sed -n` n'accepte
   que `Np` et `N,Mp` (`$` permis) ; `sed -i -n` est refusé.
+  `/dev/null` vaut aussi pour `trusted` et, pour `2>/dev/null` seulement,
+  devant un `|` (stdout reste au pipe) ; `< /dev/null` donne une entrée vide.
+  Comme pour les autres redirections, leur ordre n'est pas suivi :
+  `2>&1 >/dev/null` jette les deux flux, alors que bash garderait stderr.

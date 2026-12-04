@@ -87,6 +87,10 @@ pub enum Redirect {
     All { path: String, append: bool },
 }
 
+/// Seul chemin absolu accepté dans une redirection (D5.3) : rien n'y est
+/// écrit, rien n'en est lu.
+pub const DEV_NULL: &str = "/dev/null";
+
 pub fn is_trusted(cmd: &SimpleCommand) -> bool {
     cmd.argv.first().is_some_and(|a| a.text == "trusted")
 }
@@ -521,14 +525,14 @@ impl TokenParser {
             if cmds.len() > 1 && idx != 0 && is_trusted(cmd) {
                 return Err(ParseError::TrustedInPipe);
             }
-            // Seule exception (D3.3) : `trusted … 2>&1 | …` envoie ses deux
-            // flux dans le pipe.
-            let head_merge = is_trusted(cmd)
-                && cmd
-                    .redirects
-                    .iter()
-                    .all(|r| matches!(r, Redirect::ErrToOut));
-            if idx + 1 < cmds.len() && !cmd.redirects.is_empty() && !head_merge {
+            // Avant un `|`, seules deux redirections laissent stdout au
+            // pipe : `2>/dev/null` (D5.3) et, pour `trusted`, `2>&1` (D3.3).
+            let keeps_stdout = |r: &Redirect| match r {
+                Redirect::Err { path } => path == DEV_NULL,
+                Redirect::ErrToOut => is_trusted(cmd),
+                _ => false,
+            };
+            if idx + 1 < cmds.len() && !cmd.redirects.iter().all(keeps_stdout) {
                 return Err(ParseError::RedirectInPipe);
             }
             let stream_pos = cmds.len() > 1 && idx > 0;
@@ -977,7 +981,22 @@ mod tests {
         ));
         let node = parse("trusted test 2>&1 | cat").unwrap();
         assert!(matches!(node, Node::Pipe(_)));
-        for bad in ["trusted test > out | cat", "trusted test 2>&1 < a | cat"] {
+        // D5.3 : `2>/dev/null` laisse stdout au pipe ; rien d'autre.
+        for good in [
+            "grep -r x 2>/dev/null | head",
+            "trusted test 2>/dev/null | cat",
+            "trusted test 2>&1 2>/dev/null | cat",
+        ] {
+            assert!(parse(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "trusted test > out | cat",
+            "trusted test 2>&1 < a | cat",
+            "ls > /dev/null | cat",
+            "ls &> /dev/null | cat",
+            "ls < /dev/null | cat",
+            "ls 2> err | cat",
+        ] {
             assert!(
                 matches!(parse(bad), Err(ParseError::RedirectInPipe)),
                 "{bad}"

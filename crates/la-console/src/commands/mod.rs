@@ -255,8 +255,16 @@ fn exec_simple(
 
     // Cibles contrôlées avant de lancer la commande ; écrites après, d'un
     // bloc et atomiquement (D4.9).
-    let mut out_file: Option<(crate::write::Target, bool)> = None;
-    let mut err_file: Option<crate::write::Target> = None;
+    // `None` comme cible : `/dev/null`, le flux est jeté sans rien écrire.
+    let target = |path: &str| -> Result<Option<crate::write::Target>, ExecError> {
+        if is_dev_null(path) {
+            Ok(None)
+        } else {
+            Ok(Some(writer.target(path)?))
+        }
+    };
+    let mut out_file: Option<(Option<crate::write::Target>, bool)> = None;
+    let mut err_file: Option<Option<crate::write::Target>> = None;
     let mut err_to_out = false;
     let mut all_to_out = false;
     let mut in_file: Option<&str> = None;
@@ -264,20 +272,21 @@ fn exec_simple(
         match redir {
             Redirect::In { path } => in_file = Some(path),
             Redirect::Out { path, append } => {
-                out_file = Some((writer.target(path)?, *append));
+                out_file = Some((target(path)?, *append));
             }
             Redirect::All { path, append } => {
-                out_file = Some((writer.target(path)?, *append));
+                out_file = Some((target(path)?, *append));
                 all_to_out = true;
             }
             Redirect::Err { path } => {
-                err_file = Some(writer.target(path)?);
+                err_file = Some(target(path)?);
             }
             Redirect::ErrToOut => err_to_out = true,
         }
     }
 
     let effective_input: Vec<u8> = match in_file {
+        Some(path) if is_dev_null(path) => Vec::new(),
         Some(path) => read_bounded(ctx, path)?,
         None => input.to_vec(),
     };
@@ -294,10 +303,10 @@ fn exec_simple(
         if all_to_out || err_to_out {
             bytes.extend_from_slice(&raw.stderr);
         }
-        if *append {
-            writer.append(target, &bytes)?;
-        } else {
-            writer.replace(target, &bytes)?;
+        match target {
+            None => {}
+            Some(target) if *append => writer.append(target, &bytes)?,
+            Some(target) => writer.replace(target, &bytes)?,
         }
     } else {
         let bytes = if err_to_out {
@@ -323,7 +332,9 @@ fn exec_simple(
 
     if !all_to_out && !err_to_out {
         if let Some(target) = &err_file {
-            writer.replace(target, &raw.stderr)?;
+            if let Some(target) = target {
+                writer.replace(target, &raw.stderr)?;
+            }
         } else {
             let mut sink = CallerSink::new(ctx.limits.max_output_bytes);
             sink.write(&raw.stderr).map_err(sink_to_exec)?;
@@ -343,6 +354,12 @@ fn exec_simple(
         },
         pipe_data,
     })
+}
+
+/// `/dev/null` comme cible de redirection (D5.3) : le flux est jeté, rien
+/// n'est écrit ; en entrée, il est vide. C'est le seul chemin absolu accepté.
+pub(crate) fn is_dev_null(path: &str) -> bool {
+    path == crate::parse::DEV_NULL
 }
 
 /// Ligne enchaînée (D5.2) : `;` continue après un échec, `&&` et `||`
@@ -1110,6 +1127,54 @@ mod tests {
         // Début et fin gardés, comme pour une commande seule.
         assert!(out.truncated);
         assert_eq!(out.stdout, "1234890\n");
+    }
+
+    /// D5.3 : `/dev/null` jette le flux, rien n'est écrit nulle part.
+    #[test]
+    fn dev_null_drops_the_stream_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), b"A\n").unwrap();
+        let listing = || {
+            let mut names: Vec<_> = fs::read_dir(dir.path())
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            names.sort();
+            names
+        };
+        let before = listing();
+        for (cmd, stdout, stderr, code) in [
+            ("cat a.txt > /dev/null", "", "", 0),
+            ("cat a.txt >> /dev/null", "", "", 0),
+            ("cat a.txt nope.txt 2>/dev/null", "A\n", "", 1),
+            ("cat a.txt nope.txt &>/dev/null", "", "", 1),
+            ("cat a.txt nope.txt >/dev/null 2>&1", "", "", 1),
+            ("cat a.txt nope.txt > /dev/null", "", "nope.txt", 1),
+            ("cat < /dev/null", "", "", 0),
+            ("wc -l < /dev/null", "0\n", "", 0),
+            ("cat a.txt 2>/dev/null | wc -l", "1\n", "", 0),
+        ] {
+            let out = run_cmd(&dir, cmd).unwrap();
+            assert_eq!(out.stdout, stdout, "{cmd}");
+            assert!(
+                out.stderr.contains(stderr) && (stderr.is_empty() == out.stderr.is_empty()),
+                "{cmd}: {:?}",
+                out.stderr
+            );
+            assert_eq!(out.code, code, "{cmd}");
+        }
+        assert_eq!(listing(), before);
+        // Aucun autre chemin absolu : `/dev/nul`, `/dev/./null` restent refusés.
+        for cmd in [
+            "cat a.txt > /dev/nul",
+            "cat a.txt > /dev/./null",
+            "cat < /dev/zero",
+        ] {
+            assert!(
+                matches!(run_cmd(&dir, cmd), Err(ExecError::Denied(_))),
+                "{cmd}"
+            );
+        }
     }
 
     #[test]

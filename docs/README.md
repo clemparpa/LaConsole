@@ -89,7 +89,10 @@ macOS, Linux et Windows natif.
   `mv <src…> <dossier>`, `rm [-f]` (fichiers, liens, dossiers vides ; pas de
   `-r`) ;
 - opérateurs : `|`, `&&`, `||`, `;` (ou une fin de ligne), redirection
-  d'entrée `<`, `2>&1`, globs ; `#` en début de mot ouvre un commentaire.
+  d'entrée `<`, `2>&1`, globs ; `#` en début de mot ouvre un commentaire ;
+- `/dev/null` : `>`, `>>`, `2>`, `&>` vers `/dev/null` jettent le flux sans
+  rien écrire, `< /dev/null` donne une entrée vide ; `2>/dev/null` est permis
+  devant un `|`. C'est le seul chemin absolu accepté.
 
 Une ligne enchaînée se comporte comme sous bash (D5.2) : `;` continue après
 un échec, `&&` et `||` selon le code de la commande précédente
@@ -203,7 +206,8 @@ trusted lint && trusted test
 - en tête de pipe, sa sortie entre dans le pipe jusqu'à 16 Mio (début et fin
   gardés) ; si elle échoue, le pipe continue, et la réponse prend son code et
   `kind: "exit"` ; son stderr reste dans la réponse, sauf avec `2>&1`
-  (stderr ajouté après stdout) ;
+  (stderr ajouté après stdout) ou `2>/dev/null` ;
+- `>/dev/null`, `&>/dev/null` acceptés (flux jetés) ;
 - refusés : redirection vers un fichier, `<`, `trusted` après un `|`, motifs
   (`*`) dans les arguments ;
 - `trusted` refusé tant qu'aucune installation n'est enregistrée ou si un
