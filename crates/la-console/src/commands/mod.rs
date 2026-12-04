@@ -497,10 +497,10 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "sort",
         syntaxes: &[
-            "sort [-r] [path...]",
-            "sort [-r] < <path>",
+            "sort [-r] [-n] [-u] [path...]",
+            "sort [-r] [-n] [-u] < <path>",
         ],
-        summary: "sort lines lexicographically (UTF-8), -r reverses; buffered lines bounded by max_stream_lines",
+        summary: "sort lines in byte order, -n by leading number, -u keeps one line per equal key, -r reverses; buffered lines bounded by max_stream_lines",
         run: sort::run,
     },
     CommandSpec {

@@ -81,7 +81,7 @@ macOS, Linux et Windows natif.
 - lecture : `cat`, `ls [--all]`, `head [-N]`, `tail [-N]`, `wc`, `json`, `grep` (flags
   usuels, `-r`, `--all`/`-a`, `--include`/`--exclude`/`--exclude-dir`,
   `-f`, `--exclude-from`) ;
-- filtres de flux : `sort`, `uniq`, `cut`, `tr`, `sed s///` (affiche le
+- filtres de flux : `sort [-rnu]`, `uniq`, `cut`, `tr`, `sed s///` (affiche le
   résultat, ne modifie rien) ;
 - `echo <texte>` ;
 - écriture (phase 4) : redirections `>`, `>>`, `2>`, `&>`, `sed -i s///`,
