@@ -123,7 +123,8 @@ fn parse_print(script: &str) -> Result<(Addr, Addr), ExecError> {
 }
 
 /// `sed -n 'N,Mp' [path...]`: prints lines N to M of the input, numbered
-/// across files like GNU sed. As in GNU sed, `M < N` prints line N only.
+/// across the concatenated input. As in GNU sed, `M < N` prints line N only
+/// and a last line without newline stays without one.
 fn print_lines(
     script: &str,
     path_args: &[Arg],
@@ -143,9 +144,6 @@ fn print_lines(
     let mut stdout = Vec::new();
     for line in lines.iter().take(last).skip(first.saturating_sub(1)) {
         stdout.extend_from_slice(line);
-        if !line.ends_with(b"\n") {
-            stdout.push(b'\n');
-        }
     }
     Ok(RawOutput {
         code,
@@ -458,12 +456,12 @@ mod tests {
             ("2p", "2\n"),
             ("2,3p", "2\n3\n"),
             ("3,4p", "3\n4\n"),
-            ("4,$p", "4\n5\n"),
-            ("$p", "5\n"),
-            ("$,$p", "5\n"),
+            ("4,$p", "4\n5"),
+            ("$p", "5"),
+            ("$,$p", "5"),
             ("3,1p", "3\n"),
             ("9p", ""),
-            ("1,99p", "1\n2\n3\n4\n5\n"),
+            ("1,99p", "1\n2\n3\n4\n5"),
         ] {
             let out = run_cmd(&dir, &format!("sed -n '{script}' a.txt b.txt")).unwrap();
             assert_eq!(out.stdout, expected, "{script}");
