@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 const USAGE: &str = "sed: usage: sed [-i] s/<pat>/<repl>/[g] <path...> or sed -n 'N[,M]p' <path...> (without path: pipe stream only, after '|')";
 
-const PRINT_USAGE: &str = "sed: with -n, only a line or a range of lines is supported: sed -n 'Np', sed -n 'N,Mp' (M may be $)";
+const PRINT_USAGE: &str = "sed: with -n, only lines or ranges of lines are supported: sed -n 'Np', sed -n 'N,Mp' (M may be $), several separated by ';' ('1,5p;20,30p')";
 
 struct Sub {
     pattern: regex::Regex,
@@ -108,6 +108,10 @@ fn parse_addr(text: &str) -> Option<Addr> {
     }
 }
 
+/// Plages au plus dans un `sed -n` : chaque plage peut réimprimer toute
+/// l'entrée, la sortie reste bornée.
+const MAX_PRINT_RANGES: usize = 16;
+
 /// Parses `Np`, `N,Mp` (`N` or `M` may be `$`).
 fn parse_print(script: &str) -> Result<(Addr, Addr), ExecError> {
     let usage = || ExecError::Fail(PRINT_USAGE.to_string());
@@ -117,21 +121,42 @@ fn parse_print(script: &str) -> Result<(Addr, Addr), ExecError> {
         None => (body, body),
     };
     Ok((
-        parse_addr(from).ok_or_else(usage)?,
-        parse_addr(to).ok_or_else(usage)?,
+        parse_addr(from.trim()).ok_or_else(usage)?,
+        parse_addr(to.trim()).ok_or_else(usage)?,
     ))
 }
 
-/// `sed -n 'N,Mp' [path...]`: prints lines N to M of the input, numbered
-/// across the concatenated input. As in GNU sed, `M < N` prints line N only
-/// and a last line without newline stays without one.
+/// Plusieurs plages séparées par `;` ou une fin de ligne, comme GNU sed
+/// (`'1,5p;20,30p'`) ; les parties vides sont ignorées.
+fn parse_prints(script: &str) -> Result<Vec<(Addr, Addr)>, ExecError> {
+    let ranges = script
+        .split([';', '\n'])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(parse_print)
+        .collect::<Result<Vec<_>, _>>()?;
+    if ranges.is_empty() {
+        return Err(ExecError::Fail(PRINT_USAGE.to_string()));
+    }
+    if ranges.len() > MAX_PRINT_RANGES {
+        return Err(ExecError::Limit(format!(
+            "sed: too many ranges (max {MAX_PRINT_RANGES})"
+        )));
+    }
+    Ok(ranges)
+}
+
+/// `sed -n 'N,Mp[;…]' [path...]`: prints lines N to M of the input, numbered
+/// across the concatenated input. As in GNU sed, each range is checked on
+/// each line (a line in two ranges is printed twice), `M < N` prints line N
+/// only, and a last line without newline stays without one.
 fn print_lines(
     script: &str,
     path_args: &[Arg],
     input: &[u8],
     ctx: &Ctx,
 ) -> Result<RawOutput, ExecError> {
-    let (from, to) = parse_print(script)?;
+    let ranges = parse_prints(script)?;
     let paths: Vec<&Arg> = path_args.iter().collect();
     let (data, stderr, code) = read_sources("sed", ctx, &paths, input)?;
     let lines: Vec<&[u8]> = data.split_inclusive(|&b| b == b'\n').collect();
@@ -139,11 +164,21 @@ fn print_lines(
         Addr::Line(n) => n,
         Addr::Last => lines.len(),
     };
-    let first = number(from);
-    let last = number(to).max(first);
+    let bounds: Vec<(usize, usize)> = ranges
+        .iter()
+        .map(|&(from, to)| {
+            let first = number(from);
+            (first, number(to).max(first))
+        })
+        .collect();
     let mut stdout = Vec::new();
-    for line in lines.iter().take(last).skip(first.saturating_sub(1)) {
-        stdout.extend_from_slice(line);
+    for (idx, line) in lines.iter().enumerate() {
+        let n = idx + 1;
+        for &(first, last) in &bounds {
+            if (first..=last).contains(&n) {
+                stdout.extend_from_slice(line);
+            }
+        }
     }
     Ok(RawOutput {
         code,
@@ -480,7 +515,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("a.txt"), "x\n").unwrap();
         for script in [
-            "p", "0p", "2", "2,3", "1,p", "/x/p", "s/x/y/p", "2,3d", "1,2p;3p", "1 p",
+            "p", "0p", "2", "2,3", "1,p", "/x/p", "s/x/y/p", "2,3d", "1,2p;3d", ";", "1p;;x",
         ] {
             let err = run_cmd(&dir, &format!("sed -n '{script}' a.txt")).unwrap_err();
             assert!(
@@ -497,6 +532,31 @@ mod tests {
             run_cmd(&dir, "sed -n 1p ../x").unwrap_err(),
             ExecError::Denied(_)
         ));
+    }
+
+    /// Démo D5.10 : plusieurs plages, comme GNU sed ; une ligne dans deux
+    /// plages sort deux fois.
+    #[test]
+    fn sed_n_several_ranges_like_gnu_sed() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), "1\n2\n3\n4\n5\n").unwrap();
+        for (script, want) in [
+            ("1,2p;4,$p", "1\n2\n4\n5\n"),
+            ("4p;1p", "1\n4\n"),
+            ("1,3p;2p", "1\n2\n2\n3\n"),
+            ("1p; 5p;", "1\n5\n"),
+            ("1 p", "1\n"),
+            ("2p\n3p", "2\n3\n"),
+        ] {
+            let out = run_cmd(&dir, &format!("sed -n '{script}' a.txt")).unwrap();
+            assert_eq!(out.stdout, want, "{script}");
+        }
+        let many = vec!["1p"; 17].join(";");
+        let err = run_cmd(&dir, &format!("sed -n '{many}' a.txt")).unwrap_err();
+        assert!(
+            matches!(err, ExecError::Limit(ref m) if m.contains("max 16")),
+            "{err:?}"
+        );
     }
 
     #[test]

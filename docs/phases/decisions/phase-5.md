@@ -311,3 +311,6 @@ Statut : décisions tranchées le 2026-12-04, implémentation en cours.
 - **Démo D5.10** : un test (`own_process_is_alive`) échouait parfois dans le
   conteneur : un pid hors de la plage `i32` était lu par `kill` comme un
   groupe de processus. Un tel pid est désormais « absent » sans appel.
+- **D5.3** (suite, démo D5.10) : `sed -n` accepte plusieurs plages séparées
+  par `;` ou une fin de ligne (`'1,5p;20,30p'`), comme GNU sed : chaque
+  plage est évaluée sur chaque ligne ; 16 plages au plus.

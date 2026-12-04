@@ -94,7 +94,8 @@ macOS, Linux et Windows natif.
   aussi un « ou », comme dans GNU grep, sauf avec `-F` ; `\(` et `\{`
   restent littéraux) ;
 - filtres de flux : `sort [-rnu]`, `uniq`, `cut`, `tr`, `sed s///` (affiche le
-  résultat, ne modifie rien), `sed -n 'N,Mp'` (plage de lignes) ;
+  résultat, ne modifie rien), `sed -n 'N,Mp'` (plage de lignes ;
+  plusieurs, comme GNU : `'1,5p;20,30p'`, 16 au plus) ;
 - `echo <texte>` ;
 - écriture (phase 4) : redirections `>`, `>>`, `2>`, `&>`, `sed -i s///`,
   `… | tee <fichier>`, `mkdir [-p]`, `mv <src> <dst>` ou

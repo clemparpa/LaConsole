@@ -538,7 +538,7 @@ pub static COMMANDS: &[CommandSpec] = &[
             "sed s/<pat>/<repl>/[g] (no path: pipe stream only, after '|')",
             "sed -n 'N[,M]p' <path...> (M may be $; no path: after '|')",
         ],
-        summary: "restricted sed (s///[g] only, ERE): prints transformed content to stdout, or rewrites the files with -i; -n 'N,Mp' prints a range of lines; without a path, reads the pipe input when after '|'",
+        summary: "restricted sed (s///[g] only, ERE): prints transformed content to stdout, or rewrites the files with -i; -n 'N,Mp' prints a range of lines (several: '1,5p;20,30p'); without a path, reads the pipe input when after '|'",
         run: sed::run,
     },
     CommandSpec {
