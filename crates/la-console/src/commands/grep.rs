@@ -470,6 +470,20 @@ fn split_patterns<'a>(
     }
 }
 
+/// Vrai si le motif contient `\|`, le « ou » de GNU grep en syntaxe de base
+/// (D5.19) : en ERE, la console le lirait comme un `|` littéral et ne
+/// trouverait rien, sans prévenir. `\\|` (barre oblique littérale, puis
+/// `|`) n'est pas concerné.
+fn has_bre_alternation(pattern: &str) -> bool {
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' && chars.next() == Some('|') {
+            return true;
+        }
+    }
+    false
+}
+
 /// Glob filters for recursive searches, built once per command from
 /// --include/--exclude/--exclude-dir. Applied via `filter_entry`, i.e. after
 /// the walker's own hidden/.gitignore filters, so a glob can never make a
@@ -541,6 +555,14 @@ pub(crate) fn run(
         opts.excludes.extend(globs);
     }
     let (patterns, path_args) = split_patterns(&opts, positional)?;
+    if !opts.fixed {
+        if let Some(pattern) = patterns.iter().find(|p| has_bre_alternation(p)) {
+            return Err(ExecError::Fail(format!(
+                "grep: '\\|' in '{pattern}' is the 'or' of basic regexps (BRE), not supported: \
+                 the dialect is ERE, write grep -E 'a|b' (or grep -F for a literal '|')"
+            )));
+        }
+    }
     let mode = resolve_mode(&opts);
 
     let mut mb = grep::regex::RegexMatcherBuilder::new();
@@ -1344,6 +1366,34 @@ mod tests {
         }
         let err = run_cmd(&dir, "grep -P x a.txt").unwrap_err();
         assert!(matches!(err, ExecError::Fail(m) if m.contains("ERE")));
+    }
+
+    /// D5.19 : `\|` reçoit un message qui indique `grep -E 'a|b'`.
+    #[test]
+    fn grep_bre_alternation_gets_a_clear_message() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), "a\nb|c\nx\\|y\n").unwrap();
+        for cmd in [
+            r"grep 'a\|b' a.txt",
+            r"grep -E 'a\|b' a.txt",
+            r"grep -e x -e 'a\|b' a.txt",
+            r"grep 'x\\\|b' a.txt",
+        ] {
+            let err = run_cmd(&dir, cmd).unwrap_err();
+            assert!(
+                matches!(&err, ExecError::Fail(m) if m.contains("grep -E 'a|b'")),
+                "{cmd}: {err:?}"
+            );
+        }
+        // Littéral avec -F ; `\\|` est une barre oblique puis un « ou ».
+        let out = run_cmd(&dir, r"grep -F 'b\|' a.txt").unwrap();
+        assert_eq!(out.code, 1);
+        let out = run_cmd(&dir, r"grep -E 'a|b' a.txt").unwrap();
+        assert_eq!(out.stdout, "a\nb|c\n");
+        let out = run_cmd(&dir, r"grep -o 'x\\|y' a.txt").unwrap();
+        assert_eq!(out.stdout, "x\\\ny\n");
+        assert!(!super::has_bre_alternation(r"a\\|b"));
+        assert!(super::has_bre_alternation(r"a\\\|b"));
     }
 
     #[test]
