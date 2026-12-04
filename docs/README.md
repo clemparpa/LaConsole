@@ -365,3 +365,8 @@ Tests réels du conteneur (moteur démarré, réseau pour les images et la
 démo pnpm) :
 `LA_CONSOLE_DOCKER_TESTS=1 cargo test -p la-console --test phase2_trusted`
 (lancés par la CI sur Linux).
+
+## Licence
+
+Au choix, [MIT](../LICENSE-MIT) ou [Apache 2.0](../LICENSE-APACHE), comme le
+déclare `Cargo.toml` (D5.9).
