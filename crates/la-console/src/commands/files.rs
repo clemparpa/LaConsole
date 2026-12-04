@@ -314,7 +314,6 @@ mod tests {
     use super::super::{execute, Ctx, ExecError, ExecOutcome, Limits};
     use crate::parse::parse_input;
     use crate::resolve::Resolver;
-    use std::collections::HashMap;
     use std::fs;
     use std::path::Path;
 
@@ -329,7 +328,7 @@ mod tests {
     }
 
     fn run(root: &Path, cmd: &str) -> Result<ExecOutcome, ExecError> {
-        let node = parse_input(cmd, &HashMap::new()).unwrap();
+        let node = parse_input(cmd).unwrap();
         execute(&node, &ctx(root))
     }
 
@@ -366,7 +365,14 @@ mod tests {
         assert!(failed(root, "mkdir -p file/sub").contains("not a directory"));
         assert!(run(root, "mkdir").is_err());
         assert!(run(root, "mkdir -x a").is_err());
-        assert!(run(root, "mkdir 'a*'").is_err());
+        assert!(run(root, "mkdir a*").is_err());
+        // D5.1 : entre quotes, `*` est un caractère du nom (interdit sous
+        // Windows).
+        #[cfg(unix)]
+        {
+            ok(root, "mkdir 'a*'");
+            assert!(root.join("a*").is_dir());
+        }
     }
 
     #[test]
@@ -484,7 +490,12 @@ mod tests {
         assert!(failed(root, "mv x x").contains("same"));
         assert!(run(root, "mv x").is_err());
         assert!(run(root, "mv -f x y").is_err());
-        assert!(run(root, "mv x '*.txt'").is_err());
+        assert!(run(root, "mv x *.txt").is_err());
+        #[cfg(unix)]
+        {
+            ok(root, "mv x '*.txt'");
+            assert!(root.join("*.txt").is_file());
+        }
     }
 
     #[test]
@@ -558,7 +569,7 @@ mod tests {
         }
         let mut ctx = ctx(root);
         ctx.limits.max_ls_entries = 3;
-        let node = parse_input("mv big big2", &HashMap::new()).unwrap();
+        let node = parse_input("mv big big2").unwrap();
         assert!(matches!(execute(&node, &ctx), Err(ExecError::Limit(_))));
         assert!(root.join("big").exists());
     }

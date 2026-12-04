@@ -11,7 +11,6 @@ use la_console::commands::{execute, Ctx, ExecError, Limits};
 use la_console::parse::parse_input;
 use la_console::resolve::Resolver;
 use proptest::prelude::*;
-use std::collections::HashMap;
 
 fn ctx_for(dir: &tempfile::TempDir) -> Ctx {
     Ctx {
@@ -27,7 +26,7 @@ fn exec(
     dir: &tempfile::TempDir,
     line: &str,
 ) -> Result<la_console::commands::ExecOutcome, ExecError> {
-    let node = parse_input(line, &HashMap::new()).unwrap();
+    let node = parse_input(line).unwrap();
     execute(&node, &ctx_for(dir))
 }
 
@@ -82,7 +81,7 @@ proptest! {
     fn random_path_operand_never_succeeds_in_empty_root(path in "[a-zA-Z0-9._/-]{1,24}") {
         let dir = tempfile::tempdir().unwrap();
         let line = format!("json a {path}");
-        if let Ok(node) = parse_input(&line, &HashMap::new()) {
+        if let Ok(node) = parse_input(&line) {
             if let Ok(out) = execute(&node, &ctx_for(&dir)) {
                 prop_assert!(
                     out.code != 0,

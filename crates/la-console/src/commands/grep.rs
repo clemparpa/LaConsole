@@ -963,7 +963,6 @@ mod tests {
     use crate::parse::parse_input;
     use crate::resolve::Resolver;
     use proptest::prelude::*;
-    use std::collections::HashMap;
     use std::fs;
 
     fn run_cmd(dir: &tempfile::TempDir, cmd: &str) -> Result<ExecOutcome, ExecError> {
@@ -975,7 +974,7 @@ mod tests {
             limits: Limits::default(),
             trusted: None,
         };
-        let node = parse_input(cmd, &HashMap::new()).unwrap();
+        let node = parse_input(cmd).unwrap();
         execute(&node, &ctx)
     }
 
@@ -1060,7 +1059,7 @@ mod tests {
             crate::config::Sensibles::new(&["*.env"]).unwrap(),
             1024 * 1024,
         );
-        let node = parse_input("grep SECRET .env", &HashMap::new()).unwrap();
+        let node = parse_input("grep SECRET .env").unwrap();
         assert!(matches!(
             execute(&node, &ctx).unwrap_err(),
             ExecError::Denied(_)
@@ -1073,7 +1072,7 @@ mod tests {
         fs::write(dir.path().join("big.txt"), vec![b'a'; 2048]).unwrap();
         let mut ctx = ctx_with(&dir, Default::default(), 1024 * 1024);
         ctx.limits.max_grep_file_bytes = 1024;
-        let node = parse_input("grep a big.txt", &HashMap::new()).unwrap();
+        let node = parse_input("grep a big.txt").unwrap();
         assert!(matches!(
             execute(&node, &ctx).unwrap_err(),
             ExecError::Limit(_)
@@ -1458,7 +1457,7 @@ mod tests {
             crate::config::Sensibles::new(&["*.env"]).unwrap(),
             1024 * 1024,
         );
-        let node = parse_input("grep -i SECRET .env", &HashMap::new()).unwrap();
+        let node = parse_input("grep -i SECRET .env").unwrap();
         assert!(matches!(
             execute(&node, &ctx).unwrap_err(),
             ExecError::Denied(_)
@@ -1484,7 +1483,7 @@ mod tests {
             trusted: None,
         };
         for cmd in ["grep hit a.txt", "grep -o hit a.txt", "grep -v zzz a.txt"] {
-            let node = parse_input(cmd, &HashMap::new()).unwrap();
+            let node = parse_input(cmd).unwrap();
             assert!(
                 matches!(execute(&node, &ctx).unwrap_err(), ExecError::Limit(_)),
                 "cmd {cmd:?} should hit the match limit"
@@ -1683,12 +1682,12 @@ mod tests {
             crate::config::Sensibles::new(&["*.env"]).unwrap(),
             1024 * 1024,
         );
-        let node = parse_input("grep -f .env x .", &HashMap::new()).unwrap();
+        let node = parse_input("grep -f .env x .").unwrap();
         assert!(matches!(
             execute(&node, &ctx).unwrap_err(),
             ExecError::Denied(_)
         ));
-        let node = parse_input("grep --exclude-from=.env x .", &HashMap::new()).unwrap();
+        let node = parse_input("grep --exclude-from=.env x .").unwrap();
         assert!(matches!(
             execute(&node, &ctx).unwrap_err(),
             ExecError::Denied(_)
@@ -1704,7 +1703,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("big.txt"), vec![b'a'; 2048]).unwrap();
         let ctx = ctx_with(&dir, Default::default(), 1024);
-        let node = parse_input("grep -f big.txt x .", &HashMap::new()).unwrap();
+        let node = parse_input("grep -f big.txt x .").unwrap();
         assert!(matches!(
             execute(&node, &ctx).unwrap_err(),
             ExecError::Limit(_)
@@ -1746,7 +1745,7 @@ mod tests {
             },
             trusted: None,
         };
-        let node = parse_input("grep -f pats.txt a.txt", &HashMap::new()).unwrap();
+        let node = parse_input("grep -f pats.txt a.txt").unwrap();
         assert!(matches!(
             execute(&node, &ctx).unwrap_err(),
             ExecError::Limit(ref m) if m.contains("too many patterns")
@@ -1795,7 +1794,7 @@ mod tests {
                 cmd.push_str(&format!(" --include={g} --exclude={g}"));
             }
             cmd.push_str(" LEAKME .");
-            let node = match parse_input(&cmd, &HashMap::new()) {
+            let node = match parse_input(&cmd) {
                 Ok(n) => n,
                 Err(_) => return Ok(()),
             };
@@ -1828,9 +1827,9 @@ mod tests {
             prop_assume!(!pattern.contains('\0'));
             let dir = tempfile::tempdir().unwrap();
             fs::write(dir.path().join("a.txt"), "hello ERROR world\nfoo bar\n").unwrap();
-            let quoted = shell_words::quote(&pattern);
+            let quoted = format!("'{}'", pattern.replace('\'', "'\\''"));
             let cmd = format!("grep {flag} -e {quoted} a.txt");
-            let node = match parse_input(&cmd, &HashMap::new()) {
+            let node = match parse_input(&cmd) {
                 Ok(n) => n,
                 Err(_) => return Ok(()),
             };

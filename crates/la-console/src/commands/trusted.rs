@@ -93,7 +93,6 @@ mod tests {
     use super::*;
     use crate::commands::{execute, Limits};
     use crate::resolve::Resolver;
-    use std::collections::HashMap;
 
     fn ctx(dir: &tempfile::TempDir) -> Ctx {
         Ctx {
@@ -107,7 +106,7 @@ mod tests {
 
     fn run(cmd: &str) -> Result<ExecOutcome, ExecError> {
         let dir = tempfile::tempdir().unwrap();
-        let node = crate::parse::parse_input(cmd, &HashMap::new()).unwrap();
+        let node = crate::parse::parse_input(cmd).unwrap();
         execute(&node, &ctx(&dir))
     }
 
@@ -124,8 +123,8 @@ mod tests {
         assert!(denial("trusted test < a").contains("2>&1"));
         assert!(denial("trusted test 2> err").contains("2>&1"));
         assert!(denial("trusted test --file src/*.rs").contains("motif"));
-        // Même entre quotes : aucune expansion pour trusted.
-        assert!(denial("trusted test --file 'src/*.rs'").contains("motif"));
+        // D5.1 : entre quotes, un chemin littéral, contrôlé comme les autres.
+        assert!(!denial("trusted test --file 'src/*.rs'").contains("motif"));
     }
 
     #[test]

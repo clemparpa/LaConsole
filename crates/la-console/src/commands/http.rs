@@ -180,7 +180,6 @@ mod tests {
     use super::{parse_url, DEFAULT_MAX_HTTP_BODY_BYTES, MAX_REDIRECTS};
     use crate::parse::parse_input;
     use crate::resolve::Resolver;
-    use std::collections::HashMap;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
 
@@ -193,7 +192,7 @@ mod tests {
             limits: Limits::default(),
             trusted: None,
         };
-        let node = parse_input(cmd, &HashMap::new()).unwrap();
+        let node = parse_input(cmd).unwrap();
         execute(&node, &ctx)
     }
 

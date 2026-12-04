@@ -236,7 +236,6 @@ mod tests {
     use super::super::{execute, Ctx, ExecError, ExecOutcome, Limits};
     use crate::parse::parse_input;
     use crate::resolve::Resolver;
-    use std::collections::HashMap;
     use std::fs;
 
     fn ctx_with(dir: &tempfile::TempDir, limits: Limits) -> Ctx {
@@ -258,7 +257,7 @@ mod tests {
         cmd: &str,
         limits: Limits,
     ) -> Result<ExecOutcome, ExecError> {
-        let node = parse_input(cmd, &HashMap::new()).unwrap();
+        let node = parse_input(cmd).unwrap();
         execute(&node, &ctx_with(dir, limits))
     }
 
@@ -436,9 +435,9 @@ mod tests {
             limits: Limits::default(),
             trusted: None,
         };
-        let node = parse_input("json a .env", &HashMap::new()).unwrap();
+        let node = parse_input("json a .env").unwrap();
         assert!(matches!(execute(&node, &ctx), Err(ExecError::Denied(_))));
-        let node = parse_input("json a < .env", &HashMap::new()).unwrap();
+        let node = parse_input("json a < .env").unwrap();
         assert!(matches!(execute(&node, &ctx), Err(ExecError::Denied(_))));
     }
 

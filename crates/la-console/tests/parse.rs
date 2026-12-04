@@ -2,31 +2,39 @@
 #![allow(clippy::disallowed_methods)]
 
 use la_console::parse::{
-    all_commands, has_glob, parse_input, pipe_has_misplaced_trusted, pipe_has_stream_forbidden,
+    all_commands, parse_input, pipe_has_misplaced_trusted, pipe_has_stream_forbidden,
     pipe_has_trusted, ParseError,
 };
 use proptest::prelude::*;
-use std::collections::HashMap;
 
-fn no_vars() -> HashMap<String, String> {
-    HashMap::new()
+/// Les mots de l'unique commande simple de `input`.
+fn words(input: &str) -> Vec<String> {
+    let node = parse_input(input).unwrap_or_else(|err| panic!("{input:?}: {err}"));
+    let cmds = all_commands(&node);
+    assert_eq!(cmds.len(), 1, "{input:?}");
+    cmds[0].argv.iter().map(|arg| arg.text.clone()).collect()
+}
+
+/// `s` entre quotes simples, à la manière POSIX (`'it'\''s'`).
+fn single_quoted(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 #[test]
 fn trusted_is_allowed_only_as_pipe_head() {
     assert!(matches!(
-        parse_input("cat a | trusted x", &no_vars()),
+        parse_input("cat a | trusted x"),
         Err(ParseError::TrustedInPipe)
     ));
     assert!(matches!(
-        parse_input("cat a | trusted x | cat b", &no_vars()),
+        parse_input("cat a | trusted x | cat b"),
         Err(ParseError::TrustedInPipe)
     ));
     assert!(matches!(
-        parse_input("trusted a | trusted b", &no_vars()),
+        parse_input("trusted a | trusted b"),
         Err(ParseError::TrustedInPipe)
     ));
-    assert!(parse_input("trusted x | cat a", &no_vars()).is_ok());
+    assert!(parse_input("trusted x | cat a").is_ok());
 }
 
 #[test]
@@ -40,19 +48,16 @@ fn sed_without_path_is_only_allowed_in_stream_position() {
         r#"sed "s/a/b/" < f.txt"#,
     ] {
         assert!(
-            matches!(
-                parse_input(cmd, &no_vars()),
-                Err(ParseError::SedStreamNeedsPipe)
-            ),
+            matches!(parse_input(cmd), Err(ParseError::SedStreamNeedsPipe)),
             "{cmd}"
         );
     }
-    assert!(parse_input(r#"cat x | sed "s/a/b/""#, &no_vars()).is_ok());
-    assert!(parse_input(r#"cat x | sed "s/a/b/" | grep b"#, &no_vars()).is_ok());
-    assert!(parse_input(r#"cat x | sed "s/a/b/" > out.txt"#, &no_vars()).is_ok());
-    assert!(parse_input(r#"sed "s/a/b/" f.txt"#, &no_vars()).is_ok());
-    assert!(parse_input(r#"sed -i "s/a/b/" f.txt"#, &no_vars()).is_ok());
-    assert!(parse_input(r#"sed "s/a/b/" f.txt | grep x"#, &no_vars()).is_ok());
+    assert!(parse_input(r#"cat x | sed "s/a/b/""#).is_ok());
+    assert!(parse_input(r#"cat x | sed "s/a/b/" | grep b"#).is_ok());
+    assert!(parse_input(r#"cat x | sed "s/a/b/" > out.txt"#).is_ok());
+    assert!(parse_input(r#"sed "s/a/b/" f.txt"#).is_ok());
+    assert!(parse_input(r#"sed -i "s/a/b/" f.txt"#).is_ok());
+    assert!(parse_input(r#"sed "s/a/b/" f.txt | grep x"#).is_ok());
 }
 
 #[test]
@@ -64,27 +69,27 @@ fn tee_is_only_allowed_in_stream_position() {
         "ls && tee out.txt",
     ] {
         assert!(
-            matches!(parse_input(cmd, &no_vars()), Err(ParseError::TeeNeedsPipe)),
+            matches!(parse_input(cmd), Err(ParseError::TeeNeedsPipe)),
             "{cmd}"
         );
     }
-    assert!(parse_input("cat a | tee out.txt", &no_vars()).is_ok());
-    assert!(parse_input("cat a | tee out.txt | grep x", &no_vars()).is_ok());
-    assert!(parse_input("cat a | tee out.txt > out2.txt", &no_vars()).is_ok());
-    assert!(parse_input("cat a | tee out.txt < in.txt", &no_vars()).is_ok());
+    assert!(parse_input("cat a | tee out.txt").is_ok());
+    assert!(parse_input("cat a | tee out.txt | grep x").is_ok());
+    assert!(parse_input("cat a | tee out.txt > out2.txt").is_ok());
+    assert!(parse_input("cat a | tee out.txt < in.txt").is_ok());
 }
 
 #[test]
 fn sed_dash_i_and_sub_are_denied_in_stream_position() {
     assert!(matches!(
-        parse_input(r#"cat x | sed -i "s/a/b/" f.txt"#, &no_vars()),
+        parse_input(r#"cat x | sed -i "s/a/b/" f.txt"#),
         Err(ParseError::SedInPlaceInPipe)
     ));
     assert!(matches!(
-        parse_input(r#"cat x | sed -i "s/a/b/""#, &no_vars()),
+        parse_input(r#"cat x | sed -i "s/a/b/""#),
         Err(ParseError::SedInPlaceInPipe)
     ));
-    assert!(parse_input(r#"sed -i "s/a/b/" f.txt | grep x"#, &no_vars()).is_ok());
+    assert!(parse_input(r#"sed -i "s/a/b/" f.txt | grep x"#).is_ok());
 }
 
 mod proptests {
@@ -93,7 +98,7 @@ mod proptests {
     proptest! {
         #[test]
         fn never_trusted_after_a_pipe_head(input in any::<String>()) {
-            if let Ok(node) = parse_input(&input, &no_vars()) {
+            if let Ok(node) = parse_input(&input) {
                 prop_assert!(
                     !pipe_has_misplaced_trusted(&node),
                     "trusted after pipe head for {input:?}"
@@ -103,7 +108,7 @@ mod proptests {
 
         #[test]
         fn never_stream_forbidden_command(input in any::<String>()) {
-            if let Ok(node) = parse_input(&input, &no_vars()) {
+            if let Ok(node) = parse_input(&input) {
                 prop_assert!(
                     !pipe_has_stream_forbidden(&node),
                     "sed -i/tee misplaced in a pipe or path-less sed/tee outside stream for {input:?}"
@@ -111,76 +116,75 @@ mod proptests {
             }
         }
 
+        /// Sans quote ni `\\`, un `$` ou un backtick est toujours refusé :
+        /// aucune variable, aucune substitution (D5.1).
         #[test]
         fn never_sub_execution(input in any::<String>()) {
-            if input.contains('`') {
-                prop_assert!(
-                    parse_input(&input, &no_vars()).is_err(),
-                    "backticks accepted for {input:?}"
-                );
+            if !input.contains(['\'', '"', '\\']) && input.contains(['$', '`']) {
+                prop_assert!(parse_input(&input).is_err(), "accepted: {input:?}");
             }
-            if let Ok(node) = parse_input(&input, &no_vars()) {
-                for cmd in all_commands(&node) {
-                    for arg in &cmd.argv {
-                        prop_assert!(!arg.text.contains('`'), "backtick in arg for {input:?}");
-                        prop_assert!(!arg.text.contains("$("), "unresolved $( in arg for {input:?}");
-                    }
+        }
+
+        /// Tout texte entre quotes simples revient tel quel, sans glob.
+        #[test]
+        fn single_quotes_are_literal(s in any::<String>()) {
+            let input = format!("echo {}", single_quoted(&s));
+            let node = parse_input(&input).unwrap();
+            let cmds = all_commands(&node);
+            prop_assert_eq!(&cmds[0].argv[1].text, &s);
+            prop_assert!(!cmds[0].argv[1].glob);
+        }
+
+        /// Entre quotes doubles, `\\` rend littéraux `"`, `\\`, `$`, `` ` ``.
+        #[test]
+        fn double_quotes_with_escapes_are_literal(s in any::<String>()) {
+            let mut escaped = String::new();
+            for c in s.chars() {
+                if matches!(c, '"' | '\\' | '$' | '`') {
+                    escaped.push('\\');
                 }
+                escaped.push(c);
             }
+            let node = parse_input(&format!("echo \"{escaped}\"")).unwrap();
+            let cmds = all_commands(&node);
+            prop_assert_eq!(&cmds[0].argv[1].text, &s);
+            prop_assert!(!cmds[0].argv[1].glob);
+        }
+
+        /// Hors quotes, `\\` rend littéral tout caractère sauf la fin de ligne.
+        #[test]
+        fn backslash_escapes_any_char(s in any::<String>().prop_filter("non vide, sans fin de ligne", |s| !s.is_empty() && !s.contains('\n'))) {
+            let escaped: String = s.chars().flat_map(|c| ['\\', c]).collect();
+            let node = parse_input(&format!("echo {escaped}")).unwrap();
+            let cmds = all_commands(&node);
+            prop_assert_eq!(&cmds[0].argv[1].text, &s);
+            prop_assert!(!cmds[0].argv[1].glob);
         }
 
         #[test]
         fn parser_never_panics(input in any::<String>()) {
-            let _ = parse_input(&input, &no_vars());
-        }
-
-        #[test]
-        fn glob_args_are_flagged(input in any::<String>()) {
-            if let Ok(node) = parse_input(&input, &no_vars()) {
-                for cmd in all_commands(&node) {
-                    for arg in &cmd.argv {
-                        prop_assert_eq!(arg.glob, has_glob(&arg.text));
-                    }
-                }
-            }
+            let _ = parse_input(&input);
         }
     }
 }
 
 #[test]
 fn fuzz_crash_escaped_backtick_in_double_quotes() {
-    // Cas minimal : un backtick échappé dans des doubles quotes ne doit jamais
-    // produire un arg contenant un backtick.
-    assert!(matches!(
-        parse_input("echo \"a\\`b\"", &no_vars()),
-        Err(ParseError::Backticks)
-    ));
-    // Cas exact trouvé par le fuzzer (run nightly 42305933996) :
-    // bytes [103,6,34,43,77,1,63,37,101,1,1,92,92,91,92,97,92,91,92,96,92,91,92,92,0,34]
+    // Cas trouvé par le fuzzer (run nightly 42305933996), quand un backtick
+    // était toujours refusé. Avec D5.1, un backtick échappé est littéral.
+    assert_eq!(words("echo \"a\\`b\""), ["echo", "a`b"]);
     let bytes: &[u8] = &[
         103, 6, 34, 43, 77, 1, 63, 37, 101, 1, 1, 92, 92, 91, 92, 97, 92, 91, 92, 96, 92, 91, 92,
         92, 0, 34,
     ];
     let input: String = bytes.iter().map(|&b| b as char).collect();
-    match parse_input(&input, &no_vars()) {
-        Err(_) => {}
-        Ok(node) => {
-            for cmd in all_commands(&node) {
-                for arg in &cmd.argv {
-                    assert!(
-                        !arg.text.contains('`') && !arg.text.contains("$("),
-                        "sub-execution marker in arg for input {input:?}"
-                    );
-                }
-            }
-        }
-    }
+    assert!(parse_input(&input).is_ok());
 }
 
 #[test]
 fn stray_paren_close_is_rejected() {
     assert!(matches!(
-        parse_input("echo a)b", &no_vars()),
+        parse_input("echo a)b"),
         Err(ParseError::SubshellParens)
     ));
 }
@@ -188,14 +192,14 @@ fn stray_paren_close_is_rejected() {
 #[test]
 fn stray_brace_close_is_rejected() {
     assert!(matches!(
-        parse_input("echo a}b", &no_vars()),
+        parse_input("echo a}b"),
         Err(ParseError::UnexpectedOperator(_))
     ));
 }
 
 #[test]
 fn backslash_outside_quotes_escapes_next_char() {
-    let node = parse_input("echo a\\b c", &no_vars()).unwrap();
+    let node = parse_input("echo a\\b c").unwrap();
     let cmds = all_commands(&node);
     assert_eq!(cmds[0].argv.len(), 3);
     assert_eq!(cmds[0].argv[1].text, "ab");
@@ -204,23 +208,75 @@ fn backslash_outside_quotes_escapes_next_char() {
 
 #[test]
 fn backslash_is_literal_in_single_quotes() {
-    let node = parse_input("echo 'a\\b'", &no_vars()).unwrap();
+    let node = parse_input("echo 'a\\b'").unwrap();
     let cmds = all_commands(&node);
     assert_eq!(cmds[0].argv[1].text, "a\\b");
 }
 
+/// Les formes de l'état des lieux 05, comme sous bash (D5.1).
 #[test]
-fn var_expands_inside_double_quotes() {
-    let mut vars = no_vars();
-    vars.insert("X".to_string(), "hello world".to_string());
-    let node = parse_input("echo \"$X\"", &vars).unwrap();
-    let cmds = all_commands(&node);
-    assert_eq!(cmds[0].argv[1].text, "hello world");
+fn posix_quoting_like_bash() {
+    assert_eq!(words(r"echo 'it'\''s'"), ["echo", "it's"]);
+    assert_eq!(words(r"echo a\ b"), ["echo", "a b"]);
+    assert_eq!(words("grep -F '$x' f"), ["grep", "-F", "$x", "f"]);
+    assert_eq!(words(r#"echo "a\$b" \$c"#), ["echo", "a$b", "$c"]);
+    assert_eq!(
+        words(r#"echo "a\b" "\\" "\"""#),
+        ["echo", r"a\b", r"\", "\""]
+    );
+    assert_eq!(words(r#"echo "a"'b'c '' """#), ["echo", "abc", "", ""]);
+    assert_eq!(words("echo a\\\nb"), ["echo", "ab"]);
+    assert_eq!(words("echo '(a){b}<c>|d;e&f'"), ["echo", "(a){b}<c>|d;e&f"]);
+    assert_eq!(parse_input("echo a\\"), Err(ParseError::TrailingBackslash));
+    assert_eq!(parse_input("echo \"$x\""), Err(ParseError::Dollar));
+    assert_eq!(parse_input("echo 'a"), Err(ParseError::UnterminatedQuote));
+    assert_eq!(parse_input("echo \"a"), Err(ParseError::UnterminatedQuote));
+}
+
+/// Un métacaractère de glob entre quotes ou échappé est littéral ; hors
+/// quotes, il rend le mot glob et les parties littérales sont échappées pour
+/// `wax`.
+#[test]
+fn quoted_glob_characters_are_literal() {
+    let arg = |input: &str| {
+        let node = parse_input(input).unwrap();
+        let arg = all_commands(&node)[0].argv[1].clone();
+        (arg.text, arg.glob)
+    };
+    assert_eq!(arg("cat 'src/*.txt'"), ("src/*.txt".into(), false));
+    assert_eq!(arg(r"cat src/\*.txt"), ("src/*.txt".into(), false));
+    assert_eq!(arg("cat \"w[1].txt\""), ("w[1].txt".into(), false));
+    assert_eq!(arg("cat src/*.txt"), ("src/*.txt".into(), true));
+    assert_eq!(arg("cat 'a [b]'/*.txt"), (r"a \[b\]/*.txt".into(), true));
+    assert_eq!(arg("cat '{x,y}'*"), (r"\{x\,y\}*".into(), true));
+    assert_eq!(arg("cat a,b*"), (r"a\,b*".into(), true));
+    assert!(matches!(
+        parse_input(r"cat 'a\b'*"),
+        Err(ParseError::InvalidGlob(_))
+    ));
+    assert!(parse_input("echo x > 'out*'").is_ok());
+    assert!(matches!(
+        parse_input("echo x > out*"),
+        Err(ParseError::InvalidGlob(_))
+    ));
+}
+
+/// `2>` n'est une redirection que si `2` est un mot nu, collé à `>`.
+#[test]
+fn only_a_bare_2_is_a_file_descriptor() {
+    for input in ["echo '2'> f", "echo \\2> f", "echo a2> f", "echo 2 > f"] {
+        let node = parse_input(input).unwrap();
+        let cmd = all_commands(&node)[0];
+        assert!(
+            cmd.argv.iter().any(|arg| arg.text.ends_with('2')),
+            "{input}"
+        );
+    }
 }
 
 #[test]
 fn all_commands_collects_seq_and_pipe() {
-    let node = parse_input("ls && cat a | grep b; echo done", &no_vars()).unwrap();
+    let node = parse_input("ls && cat a | grep b; echo done").unwrap();
     let names: Vec<&str> = all_commands(&node)
         .iter()
         .map(|c| c.argv[0].text.as_str())

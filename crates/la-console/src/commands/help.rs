@@ -93,7 +93,6 @@ mod tests {
     use crate::commands::Limits;
     use crate::parse::parse_input;
     use crate::resolve::Resolver;
-    use std::collections::HashMap;
 
     /// Session réelle sur un repo sans manifeste : `trusted` indisponible,
     /// avec sa raison.
@@ -126,7 +125,7 @@ mod tests {
         with_session: bool,
     ) -> Result<RawOutput, ExecError> {
         let ctx = ctx_with(dir, with_session);
-        let node = parse_input(cmd, &HashMap::new()).unwrap();
+        let node = parse_input(cmd).unwrap();
         let crate::parse::Node::Simple(simple) = node else {
             panic!("expected simple command");
         };

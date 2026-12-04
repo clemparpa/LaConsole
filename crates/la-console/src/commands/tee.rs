@@ -50,7 +50,6 @@ mod tests {
     use super::super::{execute, Ctx, ExecError, ExecOutcome, Limits};
     use crate::parse::parse_input;
     use crate::resolve::Resolver;
-    use std::collections::HashMap;
     use std::fs;
 
     fn ctx_with(dir: &tempfile::TempDir, limits: Limits) -> Ctx {
@@ -72,7 +71,7 @@ mod tests {
         cmd: &str,
         limits: Limits,
     ) -> Result<ExecOutcome, ExecError> {
-        let node = parse_input(cmd, &HashMap::new()).unwrap();
+        let node = parse_input(cmd).unwrap();
         execute(&node, &ctx_with(dir, limits))
     }
 
@@ -174,7 +173,7 @@ mod tests {
             limits: Limits::default(),
             trusted: None,
         };
-        let node = parse_input("cat a.txt | tee .env", &HashMap::new()).unwrap();
+        let node = parse_input("cat a.txt | tee .env").unwrap();
         assert!(matches!(execute(&node, &ctx), Err(ExecError::Denied(_))));
         assert_eq!(
             fs::read_to_string(dir.path().join(".env")).unwrap(),
@@ -253,7 +252,7 @@ mod tests {
         for cmd in ["tee out.txt", "tee out.txt | grep x", "ls && tee out.txt"] {
             assert!(
                 matches!(
-                    parse_input(cmd, &HashMap::new()),
+                    parse_input(cmd),
                     Err(crate::parse::ParseError::TeeNeedsPipe)
                 ),
                 "{cmd}"

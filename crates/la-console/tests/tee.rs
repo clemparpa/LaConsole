@@ -11,7 +11,6 @@ use la_console::commands::{execute, Ctx, ExecError, Limits};
 use la_console::parse::parse_input;
 use la_console::resolve::Resolver;
 use proptest::prelude::*;
-use std::collections::HashMap;
 
 fn ctx_for(dir: &tempfile::TempDir) -> Ctx {
     Ctx {
@@ -27,7 +26,7 @@ fn exec(
     dir: &tempfile::TempDir,
     line: &str,
 ) -> Result<la_console::commands::ExecOutcome, ExecError> {
-    let node = parse_input(line, &HashMap::new()).unwrap();
+    let node = parse_input(line).unwrap();
     execute(&node, &ctx_for(dir))
 }
 

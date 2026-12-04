@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::path::Path;
 use std::sync::Arc;
@@ -138,27 +137,24 @@ fn handle_line(line: &str, ctx: &Ctx) -> Response {
         ));
     }
     match serde_json::from_str::<Request>(line) {
-        Ok(req) if req.op == "exec" => {
-            let vars = HashMap::new();
-            match crate::parse::parse_input(&req.cmd, &vars) {
-                Err(err) => denied(err.to_string()),
-                Ok(node) => match check_available(&node).and_then(|()| execute(&node, ctx)) {
-                    Ok(outcome) => Response {
-                        ok: outcome.code == 0,
-                        code: outcome.code,
-                        kind: match (outcome.code, outcome.exit) {
-                            (0, _) => None,
-                            (_, true) => Some(ErrorKind::Exit),
-                            (_, false) => Some(ErrorKind::Fail),
-                        },
-                        stdout: outcome.stdout,
-                        stderr: outcome.stderr,
-                        truncated: outcome.truncated,
+        Ok(req) if req.op == "exec" => match crate::parse::parse_input(&req.cmd) {
+            Err(err) => denied(err.to_string()),
+            Ok(node) => match check_available(&node).and_then(|()| execute(&node, ctx)) {
+                Ok(outcome) => Response {
+                    ok: outcome.code == 0,
+                    code: outcome.code,
+                    kind: match (outcome.code, outcome.exit) {
+                        (0, _) => None,
+                        (_, true) => Some(ErrorKind::Exit),
+                        (_, false) => Some(ErrorKind::Fail),
                     },
-                    Err(err) => error_response(err.kind(), err.to_string()),
+                    stdout: outcome.stdout,
+                    stderr: outcome.stderr,
+                    truncated: outcome.truncated,
                 },
-            }
-        }
+                Err(err) => error_response(err.kind(), err.to_string()),
+            },
+        },
         Ok(_) => denied("unknown op".to_string()),
         Err(_) => denied("invalid JSON request".to_string()),
     }

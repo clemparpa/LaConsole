@@ -27,7 +27,6 @@ mod tests {
     use super::super::{execute, Ctx, ExecError, ExecOutcome, Limits};
     use crate::parse::parse_input;
     use crate::resolve::Resolver;
-    use std::collections::HashMap;
     use std::fs;
 
     fn make_ctx(
@@ -54,7 +53,7 @@ mod tests {
             Default::default(),
             crate::commands::DEFAULT_MAX_REQUEST_WRITE_BYTES,
         );
-        let node = parse_input(cmd, &HashMap::new()).unwrap();
+        let node = parse_input(cmd).unwrap();
         execute(&node, &ctx)
     }
 
@@ -134,7 +133,7 @@ mod tests {
             sensibles,
             crate::commands::DEFAULT_MAX_REQUEST_WRITE_BYTES,
         );
-        let node = parse_input(r#"echo "KEY=1" > .env"#, &HashMap::new()).unwrap();
+        let node = parse_input(r#"echo "KEY=1" > .env"#).unwrap();
         let err = execute(&node, &ctx).unwrap_err();
         assert!(matches!(err, ExecError::Denied(_)));
         assert!(!dir.path().join(".env").exists());
@@ -145,7 +144,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
         let ctx = make_ctx(resolver, Default::default(), 3);
-        let node = parse_input("echo too-long > out.txt", &HashMap::new()).unwrap();
+        let node = parse_input("echo too-long > out.txt").unwrap();
         let err = execute(&node, &ctx).unwrap_err();
         assert!(matches!(err, ExecError::Limit(m) if m.contains("write quota")));
         assert!(!dir.path().join("out.txt").exists());

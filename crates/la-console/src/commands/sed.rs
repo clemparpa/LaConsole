@@ -224,7 +224,6 @@ mod tests {
     use super::super::{execute, Ctx, ExecError, ExecOutcome, Limits};
     use crate::parse::parse_input;
     use crate::resolve::Resolver;
-    use std::collections::HashMap;
     use std::fs;
 
     fn run_cmd(dir: &tempfile::TempDir, cmd: &str) -> Result<ExecOutcome, ExecError> {
@@ -236,7 +235,7 @@ mod tests {
             limits: Limits::default(),
             trusted: None,
         };
-        let node = parse_input(cmd, &HashMap::new()).unwrap();
+        let node = parse_input(cmd).unwrap();
         execute(&node, &ctx)
     }
 
@@ -381,7 +380,7 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    parse_input(cmd, &HashMap::new()),
+                    parse_input(cmd),
                     Err(crate::parse::ParseError::SedStreamNeedsPipe)
                 ),
                 "{cmd}"
@@ -392,15 +391,15 @@ mod tests {
     #[test]
     fn sed_dash_i_and_sub_in_stream_position_are_rejected_at_parse() {
         assert!(matches!(
-            parse_input(r#"cat a.txt | sed -i "s/a/b/" a.txt"#, &HashMap::new()),
+            parse_input(r#"cat a.txt | sed -i "s/a/b/" a.txt"#),
             Err(crate::parse::ParseError::SedInPlaceInPipe)
         ));
         assert!(matches!(
-            parse_input(r#"cat a.txt | sed -i "s/a/b/""#, &HashMap::new()),
+            parse_input(r#"cat a.txt | sed -i "s/a/b/""#),
             Err(crate::parse::ParseError::SedInPlaceInPipe)
         ));
-        assert!(parse_input(r#"cat a.txt | sed "s/a/b/""#, &HashMap::new()).is_ok());
-        assert!(parse_input(r#"sed -i "s/a/b/" a.txt"#, &HashMap::new()).is_ok());
+        assert!(parse_input(r#"cat a.txt | sed "s/a/b/""#).is_ok());
+        assert!(parse_input(r#"sed -i "s/a/b/" a.txt"#).is_ok());
     }
 
     #[test]
@@ -513,7 +512,7 @@ mod tests {
             limits: Limits::default(),
             trusted: None,
         };
-        let node = parse_input(r#"cat a.txt | sed "s/A/B/" > .env"#, &HashMap::new()).unwrap();
+        let node = parse_input(r#"cat a.txt | sed "s/A/B/" > .env"#).unwrap();
         assert!(matches!(execute(&node, &ctx), Err(ExecError::Denied(_))));
         assert_eq!(
             fs::read_to_string(dir.path().join(".env")).unwrap(),
@@ -553,7 +552,7 @@ mod tests {
             limits: Limits::default(),
             trusted: None,
         };
-        let node = parse_input(r#"sed -i "s/A/B/" .env"#, &HashMap::new()).unwrap();
+        let node = parse_input(r#"sed -i "s/A/B/" .env"#).unwrap();
         assert!(matches!(
             execute(&node, &ctx).unwrap_err(),
             ExecError::Denied(_)
@@ -579,7 +578,7 @@ mod tests {
             },
             trusted: None,
         };
-        let node = parse_input(r#"sed "s/a/b/g" big.txt"#, &HashMap::new()).unwrap();
+        let node = parse_input(r#"sed "s/a/b/g" big.txt"#).unwrap();
         assert!(matches!(
             execute(&node, &ctx).unwrap_err(),
             ExecError::Limit(_)

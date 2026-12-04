@@ -813,7 +813,6 @@ pub(crate) fn write_file(
 mod tests {
     use super::*;
     use crate::parse::parse_input;
-    use std::collections::HashMap;
     use std::fs;
 
     fn make_ctx(
@@ -836,7 +835,7 @@ mod tests {
     fn run_cmd(dir: &tempfile::TempDir, cmd: &str) -> Result<ExecOutcome, ExecError> {
         let resolver = Resolver::new(dir.path()).unwrap();
         let ctx = make_ctx(resolver, Default::default(), DEFAULT_MAX_READ_BYTES);
-        let node = parse_input(cmd, &HashMap::new()).unwrap();
+        let node = parse_input(cmd).unwrap();
         execute(&node, &ctx)
     }
 
@@ -895,7 +894,7 @@ mod tests {
         let resolver = Resolver::new(dir.path()).unwrap();
         let sensibles = crate::config::Sensibles::new(&["*.env"]).unwrap();
         let ctx = make_ctx(resolver, sensibles, DEFAULT_MAX_READ_BYTES);
-        let node = parse_input("cat < .env", &HashMap::new()).unwrap();
+        let node = parse_input("cat < .env").unwrap();
         let err = execute(&node, &ctx).unwrap_err();
         assert!(matches!(err, ExecError::Denied(_)));
     }
@@ -906,7 +905,7 @@ mod tests {
         fs::write(dir.path().join("big.txt"), vec![b'x'; 2048]).unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
         let ctx = make_ctx(resolver, Default::default(), 1024);
-        let node = parse_input("cat < big.txt", &HashMap::new()).unwrap();
+        let node = parse_input("cat < big.txt").unwrap();
         let err = execute(&node, &ctx).unwrap_err();
         assert!(matches!(err, ExecError::Limit(_)));
     }
@@ -928,7 +927,7 @@ mod tests {
         let resolver = Resolver::new(dir.path()).unwrap();
         let sensibles = crate::config::Sensibles::new(&["*.env"]).unwrap();
         let ctx = make_ctx(resolver, sensibles, DEFAULT_MAX_READ_BYTES);
-        let node = parse_input("cat .env", &HashMap::new()).unwrap();
+        let node = parse_input("cat .env").unwrap();
         let err = execute(&node, &ctx).unwrap_err();
         assert!(matches!(err, ExecError::Denied(_)));
     }
@@ -939,7 +938,7 @@ mod tests {
         fs::write(dir.path().join("big.txt"), b"0123456789").unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
         let ctx = make_ctx(resolver, Default::default(), 4);
-        let node = parse_input("cat big.txt", &HashMap::new()).unwrap();
+        let node = parse_input("cat big.txt").unwrap();
         let err = execute(&node, &ctx).unwrap_err();
         assert!(matches!(err, ExecError::Limit(_)));
     }
@@ -1008,7 +1007,7 @@ mod tests {
         fs::write(dir.path().join("in.txt"), b"token=tok-abc123\n").unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
         let ctx = make_ctx(resolver, Default::default(), DEFAULT_MAX_READ_BYTES);
-        let node = parse_input("cat in.txt > out.txt", &HashMap::new()).unwrap();
+        let node = parse_input("cat in.txt > out.txt").unwrap();
         let out = execute(&node, &ctx).unwrap();
         assert_eq!(out.code, 0);
         assert_eq!(out.stdout, "");
@@ -1030,7 +1029,6 @@ mod tests {
 mod bound_tests {
     use super::*;
     use crate::parse::parse_input;
-    use std::collections::HashMap;
     use std::fs;
 
     fn ctx_with(dir: &tempfile::TempDir, limits: Limits) -> Ctx {
@@ -1059,11 +1057,7 @@ mod bound_tests {
             ..Limits::default()
         };
         let ctx = ctx_with(&dir, limits);
-        let node = parse_input(
-            &format!("http GET http://127.0.0.1:{port}/"),
-            &HashMap::new(),
-        )
-        .unwrap();
+        let node = parse_input(&format!("http GET http://127.0.0.1:{port}/")).unwrap();
         let err = execute(&node, &ctx).unwrap_err();
         assert!(
             matches!(err, ExecError::Limit(ref m) if m.contains("timed out")),
@@ -1080,7 +1074,7 @@ mod bound_tests {
             ..Limits::default()
         };
         let ctx = ctx_with(&dir, limits);
-        let node = parse_input("cat a.txt", &HashMap::new()).unwrap();
+        let node = parse_input("cat a.txt").unwrap();
         let out = execute(&node, &ctx).unwrap();
         assert_eq!(out.code, 0);
         assert_eq!(out.stdout, "fast");
@@ -1094,7 +1088,7 @@ mod bound_tests {
             ..Limits::default()
         };
         let ctx = ctx_with(&dir, limits);
-        let node = parse_input("echo hello > out.txt", &HashMap::new()).unwrap();
+        let node = parse_input("echo hello > out.txt").unwrap();
         let err = execute(&node, &ctx).unwrap_err();
         assert!(
             matches!(err, ExecError::Limit(ref m) if m.contains("write quota")),
@@ -1111,7 +1105,7 @@ mod bound_tests {
             ..Limits::default()
         };
         let ctx = ctx_with(&dir, limits);
-        let node = parse_input("cat in.txt > out.txt", &HashMap::new()).unwrap();
+        let node = parse_input("cat in.txt > out.txt").unwrap();
         let out = execute(&node, &ctx).unwrap();
         assert_eq!(out.code, 0);
         assert_eq!(
@@ -1128,7 +1122,7 @@ mod bound_tests {
             ..Limits::default()
         };
         let ctx = ctx_with(&dir, limits);
-        let node = parse_input("echo ab > a.txt && echo cd > b.txt", &HashMap::new()).unwrap();
+        let node = parse_input("echo ab > a.txt && echo cd > b.txt").unwrap();
         let err = execute(&node, &ctx).unwrap_err();
         assert!(matches!(err, ExecError::Limit(_)), "{err:?}");
         assert_eq!(
@@ -1137,7 +1131,7 @@ mod bound_tests {
         );
         assert!(!dir.path().join("b.txt").exists());
         // Le quota vaut pour une requête : la suivante repart de zéro.
-        let node = parse_input("echo cd > b.txt", &HashMap::new()).unwrap();
+        let node = parse_input("echo cd > b.txt").unwrap();
         assert_eq!(execute(&node, &ctx).unwrap().code, 0);
     }
 }
@@ -1146,7 +1140,6 @@ mod bound_tests {
 mod helper_tests {
     use super::*;
     use crate::parse::parse_input;
-    use std::collections::HashMap;
     use std::fs;
 
     fn make_ctx(resolver: Resolver, sensibles: crate::config::Sensibles, limits: Limits) -> Ctx {
@@ -1164,7 +1157,7 @@ mod helper_tests {
     }
 
     fn args(input: &str) -> Vec<Arg> {
-        let node = parse_input(input, &HashMap::new()).unwrap();
+        let node = parse_input(input).unwrap();
         let Node::Simple(cmd) = node else {
             panic!("expected Simple");
         };

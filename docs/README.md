@@ -90,6 +90,15 @@ macOS, Linux et Windows natif.
   `-r`) ;
 - opérateurs : `|`, `&&`, `;`, redirection d'entrée `<`, `2>&1`, globs.
 
+Quotes et échappements suivent le shell POSIX (D5.1) : entre quotes
+simples tout est littéral (`'it'\''s'`, `'$x'`) ; entre quotes doubles, `\`
+n'échappe que `"`, `\`, `$` et `` ` `` ; hors quotes, `\` rend littéral le
+caractère suivant (`a\ b`). Un glob entre quotes ou échappé est un nom
+littéral (`cat 'w[1].txt'`). Il n'existe aucune variable : `$` et `` ` `` hors
+quotes simples (et non échappés) sont refusés, comme les parenthèses et les
+accolades nues. Une affectation (`NOM=valeur`) n'est refusée qu'avant le nom
+de la commande.
+
 `trusted <nom> [--arg valeur…]` lance une commande du projet (section
 suivante) ; `help trusted` les liste.
 

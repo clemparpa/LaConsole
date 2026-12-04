@@ -117,7 +117,6 @@ mod tests {
     use crate::commands::{execute, Limits};
     use crate::parse::parse_input;
     use crate::resolve::Resolver;
-    use std::collections::HashMap;
     use std::fs;
 
     fn run_cmd(dir: &tempfile::TempDir, cmd: &str) -> Result<super::super::ExecOutcome, ExecError> {
@@ -129,7 +128,7 @@ mod tests {
             limits: Limits::default(),
             trusted: None,
         };
-        let node = parse_input(cmd, &HashMap::new()).unwrap();
+        let node = parse_input(cmd).unwrap();
         execute(&node, &ctx)
     }
 
@@ -208,9 +207,9 @@ mod tests {
             limits: Limits::default(),
             trusted: None,
         };
-        let node = parse_input("ls .env", &HashMap::new()).unwrap();
+        let node = parse_input("ls .env").unwrap();
         assert_eq!(execute(&node, &ctx).unwrap().stdout, ".env\n");
-        let node = parse_input("ls .aws", &HashMap::new()).unwrap();
+        let node = parse_input("ls .aws").unwrap();
         let err = execute(&node, &ctx).unwrap_err();
         assert!(matches!(err, ExecError::Denied(_)));
     }
