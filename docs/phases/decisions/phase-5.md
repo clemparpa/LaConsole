@@ -3,7 +3,8 @@
 Référence : [état des lieux 05](../etat-des-lieux/05-avant-phase-5.md),
 [spec des phases](../README.md#phase-5--confort).
 
-Statut : décisions tranchées le 2026-12-04, implémentation en cours.
+Statut : décisions tranchées le 2026-12-04, implémentées et démo de sortie
+faite le 2026-12-04 (voir [Clôture](#clôture)).
 
 | # | Sujet | Statut |
 |---|---|---|
@@ -317,3 +318,46 @@ Statut : décisions tranchées le 2026-12-04, implémentation en cours.
 - **D5.4** (suite, démo D5.10) : `trusted git-show --commit <id>`, avec un
   nouveau type d'argument `commit` (4 à 40 caractères `0-9a-f`) : aucun
   texte libre n'arrive à `git`.
+
+## Clôture
+
+### Implémentation
+
+Commits sur `refondation`, de `a0a7f2f` à `58918d4`, chacun vérifié avant le
+commit (fmt, clippy `-D warnings`, tests du workspace ; tests réels du
+conteneur sur Docker Desktop pour `trusted`). Décisions D5.1 à D5.27
+implémentées, sauf D5.17 (reportée) et D5.20 (fusion quand l'humain le
+dira) ; D5.7 et D5.11 sont des décisions de périmètre.
+
+### Démo de sortie (D5.10, 2026-12-04, macOS, Docker Desktop)
+
+Tâche réelle sur ce dépôt : rédiger l'état des lieux 06
+([06-avant-phase-6.md](../etat-des-lieux/06-avant-phase-6.md)), par un agent
+qui n'a eu accès au dépôt **que par la console** ; chaque requête est
+journalisée, les refus sont relus avec l'humain.
+
+- **Première partie** (72 requêtes, sans `trusted` : approbation périmée).
+  Refus « à tort » relevés : `\|` dans `grep` (4 fois), here-document
+  absent, `wc` sans une ligne par fichier, limite de `grep --all` sans
+  piste, et trois écarts du README. Tous corrigés : `aa47e75`, `23b4935`,
+  `487318a` (D5.19 révisée), `5a4fc9a`, `0565516` (D5.27).
+- **Seconde partie** (43 requêtes, avec `trusted` après approbation et
+  `la-console install`) : `git-status`, `git-log`, `git-diff`, `test`
+  dans le conteneur ; l'état des lieux réécrit par here-documents. Refus
+  « à tort » relevés : `"^$"` refusé, une seule plage par `sed -n`, pas de
+  contenu de commit ; un test instable dans le conteneur. Tous corrigés :
+  `40980ec`, `93b00c4`, `58918d4` (`git-show`, nouvelle approbation de
+  `trusted.toml` requise).
+- **Refus légitimes** gardés : `trusted` sans approbation, chemins absents,
+  `..`, fichiers sensibles.
+
+### Critères de sortie
+
+| Critère | État |
+|---|---|
+| Session agent complète sur un vrai projet sans commande refusée à tort | Fait sur macOS : chaque refus à tort de la démo est corrigé et couvert par un test |
+| Docs à jour | Fait : `docs/` fait foi (D5.8), README, sécurité, tests, décisions |
+| Démo sur Windows | Non faite : tests de la CI sur Windows seulement (reportée avec Rancher Desktop et Windows avec moteur) |
+| CI de la PR #48 sur le dernier commit | À vérifier après le push |
+
+La phase 6 commence par l'état des lieux 06, rédigé pendant la démo.
