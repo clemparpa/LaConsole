@@ -10,7 +10,7 @@ teste sans infrastructure.
 | Format | `cargo fmt --all -- --check` |
 | Lint | `cargo clippy --workspace --all-targets -- -D warnings` |
 | Tests | `cargo test --workspace` |
-| Conteneur (moteur démarré) | `LA_CONSOLE_DOCKER_TESTS=1 cargo test -p la-console --test phase2_trusted` |
+| Conteneur (moteur démarré) | `LA_CONSOLE_DOCKER_TESTS=1 cargo test -p la-console --test conteneur` |
 
 Les essais à la main se font sur un dépôt jetable, avec un dossier de
 configuration jetable (`LA_CONSOLE_CONFIG_DIR`).
@@ -25,7 +25,7 @@ configuration jetable (`LA_CONSOLE_CONFIG_DIR`).
   absolus, Unicode, `//`, `/` final, NUL, liens durs, formes Windows.
 - **Bout en bout** : le vrai binaire (`CARGO_BIN_EXE_la-console`) sur un
   root temporaire, lignes JSON sur stdin, réponse contrôlée.
-- **Conteneur** : tests réels de `trusted` (`tests/phase2_trusted.rs`),
+- **Conteneur** : tests réels de `trusted` (`tests/conteneur.rs`),
   sautés sans moteur, lancés par la CI sur Linux.
 - **Fuzz** (`cargo fuzz`, dossier `fuzz/`) : cibles `parse_input` et
   `resolve_path`. Un plantage trouvé devient un test de régression.

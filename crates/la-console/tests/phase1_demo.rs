@@ -274,3 +274,31 @@ fn dogfooding_session_scriptee_sur_laconsole() {
     }
     s.close();
 }
+
+/// Le `trusted.toml` du dépôt est valide, et `test-suite` propose exactement
+/// les fichiers `tests/*.rs` : un renommage oublié casse ce test (D5.16).
+#[test]
+fn trusted_toml_du_depot_suit_les_fichiers_de_tests() {
+    use la_console::container::arguments::Kind;
+    use la_console::container::manifest::Manifest;
+
+    let root = depot_laconsole();
+    let text = std::fs::read_to_string(root.join("trusted.toml")).unwrap();
+    let manifest = Manifest::parse(&text).unwrap();
+    let suite = &manifest.command("test-suite").unwrap().arguments["suite"];
+    let Kind::Choice(values) = &suite.kind else {
+        panic!("test-suite : --suite doit être un choix");
+    };
+    let mut declared = values.clone();
+    declared.sort();
+    let tests_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut files: Vec<String> = std::fs::read_dir(tests_dir)
+        .unwrap()
+        .filter_map(|e| {
+            let name = e.unwrap().file_name().into_string().unwrap();
+            name.strip_suffix(".rs").map(str::to_string)
+        })
+        .collect();
+    files.sort();
+    assert_eq!(declared, files);
+}

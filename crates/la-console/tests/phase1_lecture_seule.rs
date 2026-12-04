@@ -1,7 +1,7 @@
 //! Phase 1, décision D1.5 : `http` est indisponible, sans option pour le
 //! réactiver. L'écriture, indisponible en phase 1, revient en phase 4
 //! (`phase4_ecriture.rs`) ; `trusted` revient en phase 2, dans un conteneur
-//! (`phase2_trusted.rs`).
+//! (`conteneur.rs`).
 
 // Les tests créent et relisent leurs fichiers directement.
 #![allow(clippy::disallowed_methods)]

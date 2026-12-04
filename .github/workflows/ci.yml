@@ -68,7 +68,7 @@ jobs:
         with:
           toolchain: stable
       - run: docker version
-      - run: cargo test -p la-console --test phase2_trusted
+      - run: cargo test -p la-console --test conteneur
         env:
           LA_CONSOLE_DOCKER_TESTS: "1"
 

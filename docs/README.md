@@ -363,7 +363,7 @@ Gate « prêt pour PR » : `cargo fmt --all -- --check`, `cargo clippy --workspa
 
 Tests réels du conteneur (moteur démarré, réseau pour les images et la
 démo pnpm) :
-`LA_CONSOLE_DOCKER_TESTS=1 cargo test -p la-console --test phase2_trusted`
+`LA_CONSOLE_DOCKER_TESTS=1 cargo test -p la-console --test conteneur`
 (lancés par la CI sur Linux).
 
 ## Licence

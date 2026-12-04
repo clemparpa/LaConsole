@@ -184,7 +184,7 @@ fn escapes_are_denied() {
 
 /// Démo de sortie (D4.8), partie sans moteur : sur les trois systèmes,
 /// l'agent trouve le bug, le lit, le corrige et vérifie sa correction. La
-/// relance du test par `trusted` est dans `phase2_trusted.rs`.
+/// relance du test par `trusted` est dans `conteneur.rs`.
 #[test]
 fn demo_fix_a_red_test_without_engine() {
     let dir = tempfile::tempdir().unwrap();

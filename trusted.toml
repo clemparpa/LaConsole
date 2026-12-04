@@ -44,9 +44,9 @@ args = ["test", "-p", "la-console", "--frozen", "--test", "{suite}"]
 timeout_secs = 1800
 env = { RUST_BACKTRACE = "1" }
 arguments.suite = { type = "choice", description = "Nom du fichier, sans .rs", required = true, values = [
-  "commands", "e2e", "evasion", "json", "parse", "phase1_acces", "phase1_config",
-  "phase1_demo", "phase1_lecture_seule", "phase1_masquage", "phase1_parcours",
-  "phase1_robustesse", "phase2_trusted", "phase4_ecriture", "stream_filters", "tee",
+  "commands", "conteneur", "e2e", "evasion", "json", "parse", "phase1_acces",
+  "phase1_config", "phase1_demo", "phase1_lecture_seule", "phase1_masquage",
+  "phase1_parcours", "phase1_robustesse", "phase4_ecriture", "stream_filters", "tee",
 ] }
 
 [container]
