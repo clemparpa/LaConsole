@@ -53,10 +53,14 @@ fn globs_hors_de_la_racine_refuses_avant_expansion() {
     }
     // D5.26 : un glob en `/` est cherché depuis la racine du repo ; la
     // réponse ne dépend pas de ce qui existe à l'extérieur.
+    // Sous Windows, le chemin de l'hôte n'est pas en `/` (`C:\…`) : il est
+    // refusé ; seule l'égalité des deux réponses compte alors.
     let a = s.exec(&format!("cat {}/pres*", outside.path().display()));
     let b = s.exec(&format!("cat {}/absent*", outside.path().display()));
-    assert_eq!(a["code"], 1, "{a}");
-    assert!(stderr(&a).contains("aucun fichier ne correspond"), "{a}");
+    if cfg!(unix) {
+        assert_eq!(a["code"], 1, "{a}");
+        assert!(stderr(&a).contains("aucun fichier ne correspond"), "{a}");
+    }
     assert_eq!(
         stderr(&a).replace("pres*", "X"),
         stderr(&b).replace("absent*", "X")

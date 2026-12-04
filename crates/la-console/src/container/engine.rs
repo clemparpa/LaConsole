@@ -260,12 +260,24 @@ mod tests {
     #[cfg(unix)]
     mod fake {
         use super::*;
-        use std::os::unix::fs::PermissionsExt;
 
+        /// Le script est écrit par un processus à part : si ce processus-ci
+        /// tenait le fichier ouvert en écriture, un `fork` d'un autre test
+        /// pourrait hériter du descripteur, et le lancement échouerait sur
+        /// « Text file busy » (ETXTBSY).
         fn script(dir: &tempfile::TempDir, body: &str) -> Engine {
             let path = dir.path().join("docker");
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let status = std::process::Command::new("/bin/sh")
+                .args([
+                    "-c",
+                    "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"",
+                    "sh",
+                ])
+                .arg(format!("#!/bin/sh\n{body}\n"))
+                .arg(&path)
+                .status()
+                .unwrap();
+            assert!(status.success());
             Engine::new(path)
         }
 
