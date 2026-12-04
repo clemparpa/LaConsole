@@ -260,3 +260,6 @@ Statut : décisions tranchées le 2026-12-04, implémentation en cours.
   sans `--all` ; `-print` est refusé comme les autres actions (la sortie
   affiche déjà les chemins) ; `-a` est accepté (« et » implicite) ; sorties
   triées par nom pour être stables.
+- **D5.24** : deux défauts voisins corrigés en même temps, comme sous bash :
+  `**/*` ne renvoie plus le root lui-même, et `./*.txt` trouve `./a.txt`
+  (le préfixe `./` faisait échouer l'expansion).

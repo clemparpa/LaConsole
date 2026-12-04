@@ -640,6 +640,23 @@ pub fn expand_globs(
     pattern: &str,
     max_matches: usize,
 ) -> Result<Vec<String>, ParseError> {
+    // `./*.txt` : `wax` ne comprend pas le préfixe `./` ; il est retiré pour
+    // l'expansion et remis sur chaque résultat, comme bash (`./a.txt`).
+    let mut bare = pattern;
+    while let Some(rest) = bare.strip_prefix("./") {
+        bare = rest.trim_start_matches('/');
+    }
+    if bare.len() == pattern.len() {
+        return expand_bare(root, pattern, max_matches);
+    }
+    let prefix = &pattern[..pattern.len() - bare.len()];
+    Ok(expand_bare(root, bare, max_matches)?
+        .into_iter()
+        .map(|rel| format!("{prefix}{rel}"))
+        .collect())
+}
+
+fn expand_bare(root: &Path, pattern: &str, max_matches: usize) -> Result<Vec<String>, ParseError> {
     use wax::walk::Entry as _;
     // Refus avant toute expansion, avec une réponse qui ne dépend pas du
     // contenu du disque : motif absolu, remontée `..`, chemin Windows, `:`,
@@ -666,6 +683,10 @@ pub fn expand_globs(
         let prefix = crate::platform::path_to_slash(&prefix);
         resolver.resolve_read(&prefix).map_err(|_| outside())?;
     }
+    let pattern_parts: Vec<&str> = pattern
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect();
     let mut matches = Vec::new();
     for entry in glob.walk(resolver.root()) {
         let entry = match entry {
@@ -701,6 +722,14 @@ pub fn expand_globs(
         // Slash-normalized relative path: stable across OS and re-feedable to
         // `resolve()` (accepts `/` everywhere, unlike a native `\` on macOS/Linux).
         let rel_str = crate::platform::path_to_slash(rel);
+        // Le root lui-même (`**` peut le donner) n'est jamais un résultat,
+        // comme sous bash.
+        if rel_str.is_empty() {
+            continue;
+        }
+        if !hidden_allowed(&pattern_parts, &rel_str.split('/').collect::<Vec<_>>()) {
+            continue;
+        }
         resolver
             .resolve_read(&rel_str)
             .map_err(|e| ParseError::GlobDenied(e.to_string()))?;
@@ -711,6 +740,25 @@ pub fn expand_globs(
     }
     matches.sort();
     Ok(matches)
+}
+
+/// Comme bash (D5.24) : un élément caché du chemin (`.git`) n'est trouvé
+/// que par un élément du motif qui commence lui-même par `.` ; `**` ne
+/// traverse pas les dossiers cachés. Le motif a déjà été vérifié par `wax` :
+/// il ne reste qu'à aligner ses éléments sur ceux du chemin.
+fn hidden_allowed(pattern: &[&str], path: &[&str]) -> bool {
+    match pattern.split_first() {
+        None => path.is_empty(),
+        Some((&"**", rest)) => (0..=path.len()).any(|k| {
+            path[..k].iter().all(|part| !part.starts_with('.')) && hidden_allowed(rest, &path[k..])
+        }),
+        Some((part, rest)) => match path.split_first() {
+            None => false,
+            Some((name, tail)) => {
+                (!name.starts_with('.') || part.starts_with('.')) && hidden_allowed(rest, tail)
+            }
+        },
+    }
 }
 
 #[cfg(test)]
@@ -1220,6 +1268,38 @@ mod tests {
                 assert_eq!(found.unwrap(), vec!["src/a.rs".to_string()]);
             }
         }
+    }
+
+    /// D5.24 : comme bash, `*` et `**` ne trouvent pas les noms cachés.
+    #[test]
+    fn expand_globs_skips_hidden_names_like_bash() {
+        let dir = tempfile::tempdir().unwrap();
+        for dir_name in [".git", "src", "src/.cache"] {
+            std::fs::create_dir_all(dir.path().join(dir_name)).unwrap();
+        }
+        for file in [
+            ".env",
+            "a.txt",
+            ".git/config",
+            "src/.hidden",
+            "src/b.rs",
+            "src/.cache/c",
+        ] {
+            std::fs::write(dir.path().join(file), b"x").unwrap();
+        }
+        let glob =
+            |pattern: &str| expand_globs(dir.path(), pattern, DEFAULT_MAX_GLOB_MATCHES).unwrap();
+        assert_eq!(glob("*"), ["a.txt", "src"]);
+        assert_eq!(glob("*/*"), ["src/b.rs"]);
+        assert_eq!(glob("**/*"), ["a.txt", "src", "src/b.rs"]);
+        assert_eq!(glob(".*"), [".env", ".git"]);
+        assert_eq!(glob(".git/*"), [".git/config"]);
+        assert_eq!(glob("src/.*"), ["src/.cache", "src/.hidden"]);
+        assert_eq!(glob("src/.cache/*"), ["src/.cache/c"]);
+        assert_eq!(glob("**/.hidden"), ["src/.hidden"]);
+        assert_eq!(glob("./*.txt"), ["./a.txt"]);
+        assert_eq!(glob(".//src/*.rs"), [".//src/b.rs"]);
+        assert_eq!(glob("./.git/*"), ["./.git/config"]);
     }
 
     #[test]

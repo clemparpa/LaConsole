@@ -1233,6 +1233,36 @@ mod tests {
         }
     }
 
+    /// Un glob préfixé `./` (D5.24) ne contourne pas les fichiers sensibles.
+    #[test]
+    fn dot_slash_globs_keep_sensitive_files_out() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("cfg")).unwrap();
+        fs::write(dir.path().join(".env"), b"SECRET=1\n").unwrap();
+        fs::write(dir.path().join("cfg/.env.local"), b"SECRET=2\n").unwrap();
+        fs::write(dir.path().join("a.txt"), b"A\n").unwrap();
+        let ctx = make_ctx(
+            Resolver::new(dir.path()).unwrap(),
+            crate::config::Sensibles::new(&[".env*"]).unwrap(),
+            DEFAULT_MAX_READ_BYTES,
+        );
+        let run = |cmd: &str| execute(&parse_input(cmd).unwrap(), &ctx);
+        for cmd in [
+            "cat ./.e*",
+            "cat ./cfg/.e*",
+            "cat .//.e*",
+            "grep -r SECRET ./",
+            "cat ./*",
+        ] {
+            let out = run(cmd).unwrap();
+            assert!(!out.stdout.contains("SECRET"), "{cmd}: {}", out.stdout);
+        }
+        for cmd in ["cat ./.env", "cat ./cfg/.env.local", "cat .//.env"] {
+            assert!(matches!(run(cmd), Err(ExecError::Denied(_))), "{cmd}");
+        }
+        assert_eq!(run("cat ./*").unwrap().stdout, "A\n");
+    }
+
     /// D5.23 : comme bash, un pipe continue après l'échec d'un élément ;
     /// le code est celui du dernier ; un refus arrête tout.
     #[test]
