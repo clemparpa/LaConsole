@@ -827,8 +827,14 @@ fn search_target(
         }
         if files.len() > ctx.limits.max_grep_files {
             return Err(ExecError::Limit(format!(
-                "grep: too many files (max {})",
-                ctx.limits.max_grep_files
+                "grep: too many files (max {}): narrow the search with a \
+                 directory, --include or --exclude-dir (e.g. --exclude-dir target){}",
+                ctx.limits.max_grep_files,
+                if all {
+                    "; --all also searches ignored directories"
+                } else {
+                    ""
+                }
             )));
         }
         let Ok(rel) = entry.path().strip_prefix(ctx.resolver.root()) else {
@@ -1507,6 +1513,34 @@ mod tests {
             assert!(
                 matches!(execute(&node, &ctx).unwrap_err(), ExecError::Limit(_)),
                 "cmd {cmd:?} should hit the match limit"
+            );
+        }
+    }
+
+    /// Démo D5.10 : la limite de fichiers dit comment réduire la recherche.
+    #[test]
+    fn grep_file_limit_suggests_how_to_narrow() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..5 {
+            fs::write(dir.path().join(format!("f{i}.txt")), "x\n").unwrap();
+        }
+        let ctx = Ctx {
+            resolver: Resolver::new(dir.path()).unwrap(),
+            sensibles: Default::default(),
+            protected: Default::default(),
+            limits: Limits {
+                max_grep_files: 2,
+                ..Limits::default()
+            },
+            trusted: None,
+        };
+        for (cmd, all) in [("grep -r x .", false), ("grep -r x . --all", true)] {
+            let node = parse_input(cmd).unwrap();
+            let err = execute(&node, &ctx).unwrap_err();
+            assert!(
+                matches!(&err, ExecError::Limit(m) if m.contains("--exclude-dir")
+                    && m.contains("--all also") == all),
+                "{cmd}: {err:?}"
             );
         }
     }
