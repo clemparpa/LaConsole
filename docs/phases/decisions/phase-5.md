@@ -3,7 +3,7 @@
 Référence : [état des lieux 05](../etat-des-lieux/05-avant-phase-5.md),
 [spec des phases](../README.md#phase-5--confort).
 
-Statut : décisions tranchées le 2026-12-04, implémentation non commencée.
+Statut : décisions tranchées le 2026-12-04, implémentation en cours.
 
 | # | Sujet | Statut |
 |---|---|---|
@@ -27,6 +27,8 @@ Statut : décisions tranchées le 2026-12-04, implémentation non commencée.
 | D5.18 | Phase 6 dans le plan | ✅ tranchée |
 | D5.19 | `\|` dans un motif `grep` | ✅ tranchée |
 | D5.20 | Fusion de la PR #48 | ✅ tranchée |
+| D5.21 | `#` (commentaire) | ✅ tranchée |
+| D5.22 | Fin de ligne | ✅ tranchée |
 
 ## D5.1 — Quotes et variables
 
@@ -182,3 +184,31 @@ Statut : décisions tranchées le 2026-12-04, implémentation non commencée.
 
 - **Décision (2026-12-04)** : la PR #48 sera fusionnée dans `main` quand
   l'humain le dira. D'ici là, tout le travail reste sur `refondation`.
+
+## D5.21 — `#` (commentaire)
+
+- **Contexte** : révélé par D5.1. Sous bash, `#` en début de mot ouvre un
+  commentaire ; la console le gardait comme un caractère ordinaire
+  (`echo a # note` affichait `a # note`).
+- **Décision (2026-12-04)** : comme bash. Un `#` en début de mot, hors
+  quotes, ignore la fin de la ligne ; `'#x'`, `\#x` et `a#b` restent
+  littéraux.
+
+## D5.22 — Fin de ligne
+
+- **Contexte** : révélé par D5.1. La console traitait une fin de ligne
+  comme une espace (`ls`, puis `cat a` à la ligne, devenait `ls cat a`).
+- **Décision (2026-12-04)** : comme bash. Une fin de ligne hors quotes
+  sépare deux commandes avec la sémantique de `;` (D5.2) ; entre quotes, elle
+  reste dans le texte. Lignes vides permises, et fin de ligne permise après
+  `&&`, `||`, `|`.
+
+## Précisions d'application
+
+- **D5.1** : comme en POSIX, `\`` est littéral entre quotes doubles ; une
+  affectation (`NOM=valeur`) n'est refusée qu'avant le nom de la commande
+  (`grep key=value f` est permis) ; accolades et parenthèses nues restent
+  refusées.
+- **D5.2** : dans une ligne enchaînée, un `fail` ou une `limit` est un échec
+  ordinaire ; un refus arrête la ligne et la réponse garde les sorties déjà
+  produites, suivies de `denied: …`.

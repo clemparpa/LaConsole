@@ -3,7 +3,7 @@
 
 use la_console::parse::{
     all_commands, parse_input, pipe_has_misplaced_trusted, pipe_has_stream_forbidden,
-    pipe_has_trusted, ParseError,
+    pipe_has_trusted, Link, Node, ParseError,
 };
 use proptest::prelude::*;
 
@@ -274,6 +274,47 @@ fn only_a_bare_2_is_a_file_descriptor() {
     }
 }
 
+/// Liens d'une ligne enchaînée (D5.2, D5.22).
+fn links(input: &str) -> Vec<Link> {
+    match parse_input(input).unwrap_or_else(|err| panic!("{input:?}: {err}")) {
+        Node::Seq(nodes) => nodes.into_iter().map(|(link, _)| link).collect(),
+        _ => vec![Link::Then],
+    }
+}
+
+#[test]
+fn seq_operators_and_line_ends_like_bash() {
+    use Link::{And, Or, Then};
+    assert_eq!(links("ls ; ls && ls || ls"), [Then, Then, And, Or]);
+    assert_eq!(links("ls\nls"), [Then, Then]);
+    // Fins de ligne permises en tête, en fin, après `;`, `&&`, `||`, `|`.
+    assert_eq!(links("\n\nls ;\n\n ls\n"), [Then, Then]);
+    assert_eq!(links("ls &&\n ls ||\n ls"), [Then, And, Or]);
+    assert_eq!(links("ls;"), [Then]);
+    assert!(matches!(
+        parse_input("cat a |\n grep x").unwrap(),
+        Node::Pipe(_)
+    ));
+    // Une fin de ligne entre quotes reste dans le texte.
+    assert_eq!(words("echo 'a\nb'"), ["echo", "a\nb"]);
+    for bad in [
+        "", "\n", ";", "; ls", "ls ;; ls", "ls ||", "ls &&\n", "ls |\n",
+    ] {
+        assert_eq!(parse_input(bad), Err(ParseError::MissingCommand), "{bad:?}");
+    }
+}
+
+/// `#` en début de mot ouvre un commentaire jusqu'à la fin de la ligne
+/// (D5.21).
+#[test]
+fn comments_like_bash() {
+    assert_eq!(words("echo a # b c"), ["echo", "a"]);
+    assert_eq!(words("echo a#b '#c' \\#d"), ["echo", "a#b", "#c", "#d"]);
+    assert_eq!(links("echo a # x ; rm f\necho b"), [Link::Then, Link::Then]);
+    assert_eq!(words("echo a;#x"), ["echo", "a"]);
+    assert_eq!(parse_input("# rien"), Err(ParseError::MissingCommand));
+}
+
 #[test]
 fn all_commands_collects_seq_and_pipe() {
     let node = parse_input("ls && cat a | grep b; echo done").unwrap();
@@ -286,7 +327,7 @@ fn all_commands_collects_seq_and_pipe() {
 
 #[test]
 fn pipe_has_trusted_flags_pipe_and_seq() {
-    use la_console::parse::{Arg, Node, SimpleCommand};
+    use la_console::parse::{Arg, SimpleCommand};
     let trusted = || SimpleCommand {
         argv: vec![Arg {
             text: "trusted".to_string(),
@@ -302,9 +343,10 @@ fn pipe_has_trusted_flags_pipe_and_seq() {
         redirects: vec![],
     };
     assert!(pipe_has_trusted(&Node::Pipe(vec![plain(), trusted()])));
-    assert!(pipe_has_trusted(&Node::Seq(vec![Node::Pipe(vec![
-        trusted()
-    ])])));
+    assert!(pipe_has_trusted(&Node::Seq(vec![(
+        Link::Then,
+        Node::Pipe(vec![trusted()])
+    )])));
     assert!(!pipe_has_trusted(&Node::Simple(trusted())));
     assert!(!pipe_has_trusted(&Node::Pipe(vec![plain(), plain()])));
 }

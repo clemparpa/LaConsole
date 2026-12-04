@@ -193,6 +193,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let out = run_cmd(&dir, "echo a && echo b").unwrap();
         assert_eq!(out.code, 0);
-        assert_eq!(out.stdout, "b\n");
+        assert_eq!(out.stdout, "a\nb\n");
     }
 }

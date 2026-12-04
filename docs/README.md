@@ -88,7 +88,16 @@ macOS, Linux et Windows natif.
   `… | tee <fichier>`, `mkdir [-p]`, `mv <src> <dst>` ou
   `mv <src…> <dossier>`, `rm [-f]` (fichiers, liens, dossiers vides ; pas de
   `-r`) ;
-- opérateurs : `|`, `&&`, `;`, redirection d'entrée `<`, `2>&1`, globs.
+- opérateurs : `|`, `&&`, `||`, `;` (ou une fin de ligne), redirection
+  d'entrée `<`, `2>&1`, globs ; `#` en début de mot ouvre un commentaire.
+
+Une ligne enchaînée se comporte comme sous bash (D5.2) : `;` continue après
+un échec, `&&` et `||` selon le code de la commande précédente
+(`a || b && c` se lit `(a || b) && c`). Les sorties de toutes les commandes
+lancées sont cumulées, dans la limite de sortie ; le code est celui de la
+dernière. Un `fail` ou une `limit` est un échec ordinaire ; un refus
+(`denied`, verrouillage compris) arrête la ligne, les sorties déjà produites
+restent dans la réponse.
 
 Quotes et échappements suivent le shell POSIX (D5.1) : entre quotes
 simples tout est littéral (`'it'\''s'`, `'$x'`) ; entre quotes doubles, `\`
@@ -189,7 +198,7 @@ trusted test 2>&1 | grep -i warning
 trusted lint && trusted test
 ```
 
-- `trusted` seule, en tête de pipe, ou dans une suite `&&` / `;` ; chaque
+- `trusted` seule, en tête de pipe, ou dans une suite `&&` / `||` / `;` ; chaque
   commande a son propre délai ;
 - en tête de pipe, sa sortie entre dans le pipe jusqu'à 16 Mio (début et fin
   gardés) ; si elle échoue, le pipe continue, et la réponse prend son code et

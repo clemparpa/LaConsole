@@ -12,8 +12,6 @@ pub enum ParseError {
     Backticks,
     #[error("background '&' is not allowed")]
     BackgroundAmpersand,
-    #[error("operator '||' is not allowed")]
-    OrOperator,
     #[error("appending stderr ('2>>' / '&>>') is not supported in v1")]
     AppendStderrUnsupported,
     #[error("parentheses (subshells) are not allowed")]
@@ -50,9 +48,22 @@ pub enum ParseError {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Node {
-    Seq(Vec<Node>),
+    /// Commandes enchaînées, chacune avec l'opérateur qui la précède (le
+    /// premier lien est [`Link::Then`]).
+    Seq(Vec<(Link, Node)>),
     Pipe(Vec<SimpleCommand>),
     Simple(SimpleCommand),
+}
+
+/// Opérateur entre deux commandes d'une ligne (D5.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Link {
+    /// `;` ou fin de ligne : la commande part toujours.
+    Then,
+    /// `&&` : seulement si la précédente a réussi.
+    And,
+    /// `||` : seulement si la précédente a échoué.
+    Or,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,7 +120,7 @@ fn sed_args_shape(argv: &[Arg]) -> (bool, bool) {
 /// proptest/fuzz assert the invariant on any input that parsed successfully.
 pub fn pipe_has_stream_forbidden(node: &Node) -> bool {
     match node {
-        Node::Seq(nodes) => nodes.iter().any(pipe_has_stream_forbidden),
+        Node::Seq(nodes) => nodes.iter().any(|(_, n)| pipe_has_stream_forbidden(n)),
         Node::Pipe(cmds) => cmds.iter().enumerate().any(|(idx, cmd)| {
             let stream = idx > 0;
             match cmd_name(cmd) {
@@ -137,7 +148,7 @@ pub fn all_commands(node: &Node) -> Vec<&SimpleCommand> {
 fn collect_commands<'a>(node: &'a Node, out: &mut Vec<&'a SimpleCommand>) {
     match node {
         Node::Seq(nodes) => {
-            for n in nodes {
+            for (_, n) in nodes {
                 collect_commands(n, out);
             }
         }
@@ -148,7 +159,7 @@ fn collect_commands<'a>(node: &'a Node, out: &mut Vec<&'a SimpleCommand>) {
 
 pub fn pipe_has_trusted(node: &Node) -> bool {
     match node {
-        Node::Seq(nodes) => nodes.iter().any(pipe_has_trusted),
+        Node::Seq(nodes) => nodes.iter().any(|(_, n)| pipe_has_trusted(n)),
         Node::Pipe(cmds) => cmds.iter().any(is_trusted),
         Node::Simple(_) => false,
     }
@@ -159,7 +170,7 @@ pub fn pipe_has_trusted(node: &Node) -> bool {
 /// closed to piped data (the shell child always runs with stdin null).
 pub fn pipe_has_misplaced_trusted(node: &Node) -> bool {
     match node {
-        Node::Seq(nodes) => nodes.iter().any(pipe_has_misplaced_trusted),
+        Node::Seq(nodes) => nodes.iter().any(|(_, n)| pipe_has_misplaced_trusted(n)),
         Node::Pipe(cmds) => cmds.iter().skip(1).any(is_trusted),
         Node::Simple(_) => false,
     }
@@ -183,7 +194,10 @@ pub fn parse_input(input: &str) -> Result<Node, ParseError> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Op {
     And,
+    Or,
     Semi,
+    /// Fin de ligne hors quotes : sépare deux commandes comme `;` (D5.22).
+    Newline,
     Pipe,
     In,
     Out,
@@ -351,6 +365,18 @@ fn lex(input: &str) -> Result<Vec<Tok>, ParseError> {
             }
             '`' => return Err(ParseError::Backticks),
             '$' => return Err(ParseError::Dollar),
+            // Commentaire (D5.21) : `#` en début de mot, jusqu'à la fin de
+            // la ligne.
+            '#' if !started => {
+                while i < chars.len() && chars[i] != '\n' {
+                    i += 1;
+                }
+            }
+            '\n' => {
+                flush!();
+                tokens.push(Tok::Op(Op::Newline));
+                i += 1;
+            }
             _ if c.is_whitespace() => {
                 flush!();
                 i += 1;
@@ -373,12 +399,14 @@ fn lex(input: &str) -> Result<Vec<Tok>, ParseError> {
                 }
             }
             '|' => {
-                if chars.get(i + 1) == Some(&'|') {
-                    return Err(ParseError::OrOperator);
-                }
                 flush!();
-                tokens.push(Tok::Op(Op::Pipe));
-                i += 1;
+                if chars.get(i + 1) == Some(&'|') {
+                    tokens.push(Tok::Op(Op::Or));
+                    i += 2;
+                } else {
+                    tokens.push(Tok::Op(Op::Pipe));
+                    i += 1;
+                }
             }
             ';' => {
                 flush!();
@@ -448,14 +476,35 @@ impl TokenParser {
         }
     }
 
-    fn parse_seq(&mut self) -> Result<Node, ParseError> {
-        let mut nodes = vec![self.parse_pipe()?];
-        while matches!(self.peek_op(), Some(Op::And) | Some(Op::Semi)) {
+    /// Saute les fins de ligne : permises en tête de ligne, entre deux
+    /// commandes et après `&&`, `||`, `|`, comme dans le shell.
+    fn skip_newlines(&mut self) {
+        while self.peek_op() == Some(Op::Newline) {
             self.pos += 1;
-            nodes.push(self.parse_pipe()?);
+        }
+    }
+
+    fn parse_seq(&mut self) -> Result<Node, ParseError> {
+        let mut nodes = Vec::new();
+        let mut link = Link::Then;
+        self.skip_newlines();
+        loop {
+            nodes.push((link, self.parse_pipe()?));
+            link = match self.peek_op() {
+                Some(Op::And) => Link::And,
+                Some(Op::Or) => Link::Or,
+                Some(Op::Semi | Op::Newline) => Link::Then,
+                _ => break,
+            };
+            self.pos += 1;
+            self.skip_newlines();
+            // `ls;` ou `ls` suivi d'une fin de ligne : la ligne est finie.
+            if link == Link::Then && self.peek().is_none() {
+                break;
+            }
         }
         if nodes.len() == 1 {
-            Ok(nodes.pop().expect("one node was just pushed"))
+            Ok(nodes.pop().expect("one node was just pushed").1)
         } else {
             Ok(Node::Seq(nodes))
         }
@@ -465,6 +514,7 @@ impl TokenParser {
         let mut cmds = vec![self.parse_simple()?];
         while self.peek_op() == Some(Op::Pipe) {
             self.pos += 1;
+            self.skip_newlines();
             cmds.push(self.parse_simple()?);
         }
         for (idx, cmd) in cmds.iter().enumerate() {
@@ -856,7 +906,6 @@ mod tests {
 
     #[test]
     fn rejects_unsupported_operators() {
-        assert!(matches!(parse("ls || cat"), Err(ParseError::OrOperator)));
         assert!(matches!(
             parse("ls &"),
             Err(ParseError::BackgroundAmpersand)
@@ -884,7 +933,7 @@ mod tests {
         let Node::Seq(nodes) = node else {
             panic!("expected Seq");
         };
-        let Node::Pipe(cmds) = &nodes[1] else {
+        let (Link::And, Node::Pipe(cmds)) = &nodes[1] else {
             panic!("expected Pipe");
         };
         assert!(is_trusted(&cmds[0]));
@@ -909,7 +958,7 @@ mod tests {
             panic!("expected Seq");
         };
         assert!(is_trusted(match &nodes[1] {
-            Node::Simple(cmd) => cmd,
+            (Link::And, Node::Simple(cmd)) => cmd,
             _ => panic!("expected Simple"),
         }));
     }
@@ -990,12 +1039,15 @@ mod tests {
         assert!(forbidden(Node::Simple(cmd(&["sed", "s/a/b/"]))));
         assert!(!forbidden(Node::Simple(cmd(&["sed", "s/a/b/", "f"]))));
         assert!(forbidden(Node::Seq(vec![
-            Node::Simple(cmd(&["ls"])),
-            pipe_of(&[&["cat", "a"], &["sed", "-i", "s/a/b/", "f"]]),
+            (Link::Then, Node::Simple(cmd(&["ls"]))),
+            (
+                Link::Then,
+                pipe_of(&[&["cat", "a"], &["sed", "-i", "s/a/b/", "f"]])
+            ),
         ])));
         assert!(!forbidden(Node::Seq(vec![
-            Node::Simple(cmd(&["ls"])),
-            pipe_of(&[&["cat", "a"], &["tee", "f"]]),
+            (Link::Then, Node::Simple(cmd(&["ls"]))),
+            (Link::Then, pipe_of(&[&["cat", "a"], &["tee", "f"]])),
         ])));
     }
 
@@ -1006,12 +1058,12 @@ mod tests {
         assert!(!misplaced(pipe_of(&[&["trusted", "test"], &["cat"]])));
         assert!(misplaced(pipe_of(&[&["cat", "a"], &["trusted", "test"]])));
         assert!(misplaced(Node::Seq(vec![
-            Node::Simple(cmd(&["ls"])),
-            pipe_of(&[&["cat", "a"], &["trusted", "test"]]),
+            (Link::Then, Node::Simple(cmd(&["ls"]))),
+            (Link::Then, pipe_of(&[&["cat", "a"], &["trusted", "test"]])),
         ])));
         assert!(!misplaced(Node::Seq(vec![
-            Node::Simple(cmd(&["trusted", "test"])),
-            pipe_of(&[&["trusted", "test"], &["cat"]]),
+            (Link::Then, Node::Simple(cmd(&["trusted", "test"]))),
+            (Link::Then, pipe_of(&[&["trusted", "test"], &["cat"]])),
         ])));
     }
 

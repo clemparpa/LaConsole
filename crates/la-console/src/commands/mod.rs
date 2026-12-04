@@ -22,7 +22,7 @@ use std::io::Read;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::parse::{expand_globs, Arg, Node, Redirect, SimpleCommand};
+use crate::parse::{expand_globs, Arg, Link, Node, Redirect, SimpleCommand};
 use crate::resolve::Resolver;
 use crate::sink::{CallerSink, DiskQuota, PipeSink, Sink, SinkError};
 use crate::write::{WriteError, Writer};
@@ -127,6 +127,15 @@ pub enum ErrorKind {
 }
 
 impl ErrorKind {
+    /// Préfixe du message d'erreur dans `stderr`.
+    pub fn prefix(self) -> &'static str {
+        match self {
+            ErrorKind::Denied => "denied",
+            ErrorKind::Limit => "limit",
+            ErrorKind::Fail | ErrorKind::Exit => "fail",
+        }
+    }
+
     /// Exit-style code carried in the JSON response: 2 denied, 3 limit, 1 fail.
     pub fn code(self) -> u16 {
         match self {
@@ -163,9 +172,10 @@ pub struct ExecOutcome {
     pub stdout: String,
     pub stderr: String,
     pub truncated: bool,
-    /// Le code vient d'une commande `trusted` qui a échoué (`kind = "exit"`,
-    /// D2.12, D3.3).
-    pub exit: bool,
+    /// Type de l'échec quand ce n'est pas un simple `fail` : `exit` pour une
+    /// commande `trusted` qui a échoué (D2.12, D3.3) ; dans une ligne
+    /// enchaînée, celui de la dernière commande (D5.2).
+    pub kind: Option<ErrorKind>,
 }
 
 #[derive(Debug)]
@@ -193,18 +203,10 @@ fn exec_node(
     quota: &Arc<DiskQuota>,
 ) -> Result<SimpleResult, ExecError> {
     match node {
-        Node::Seq(nodes) => {
-            let mut last = None;
-            for child in nodes {
-                let result = exec_node(child, &[], ctx, quota)?;
-                let failed = result.outcome.code != 0;
-                last = Some(result);
-                if failed {
-                    break;
-                }
-            }
-            Ok(last.expect("parser guarantees at least one node in a Seq"))
-        }
+        Node::Seq(nodes) => Ok(SimpleResult {
+            outcome: exec_seq(nodes, ctx, quota),
+            pipe_data: Vec::new(),
+        }),
         Node::Pipe(cmds) => {
             let mut data = input.to_vec();
             // `trusted` en tête (D3.3) : le pipe continue même si elle
@@ -218,9 +220,9 @@ fn exec_node(
                         let outcome = &mut result.outcome;
                         outcome.stderr = head.stderr + &outcome.stderr;
                         outcome.truncated |= head.truncated;
-                        if head.exit {
+                        if head.kind == Some(ErrorKind::Exit) {
                             outcome.code = head.code;
-                            outcome.exit = true;
+                            outcome.kind = head.kind;
                         }
                     }
                     return Ok(result);
@@ -336,10 +338,65 @@ fn exec_simple(
             stdout: out_string,
             stderr: err_string,
             truncated,
-            exit: false,
+            kind: None,
         },
         pipe_data,
     })
+}
+
+/// Ligne enchaînée (D5.2) : `;` continue après un échec, `&&` et `||`
+/// selon le code de la commande précédente. Sorties cumulées dans la limite
+/// de sortie, code de la dernière commande lancée. Un `fail` ou une `limit`
+/// est un échec ordinaire ; un refus (`denied`, verrouillage D4.7 compris)
+/// arrête la ligne.
+fn exec_seq(nodes: &[(Link, Node)], ctx: &Ctx, quota: &Arc<DiskQuota>) -> ExecOutcome {
+    let max = ctx.limits.max_output_bytes;
+    let mut stdout = CallerSink::new(max);
+    let mut stderr = CallerSink::new(max);
+    let mut code = 0;
+    let mut kind = None;
+    let mut truncated = false;
+    for (link, child) in nodes {
+        let run = match link {
+            Link::Then => true,
+            Link::And => code == 0,
+            Link::Or => code != 0,
+        };
+        if !run {
+            continue;
+        }
+        let (outcome, stop) = match exec_node(child, &[], ctx, quota) {
+            Ok(result) => (result.outcome, false),
+            Err(err) => (
+                ExecOutcome {
+                    code: err.kind().code(),
+                    stdout: String::new(),
+                    stderr: format!("{}: {err}\n", err.kind().prefix()),
+                    truncated: false,
+                    kind: Some(err.kind()),
+                },
+                err.kind() == ErrorKind::Denied,
+            ),
+        };
+        // Écrire dans un `CallerSink` n'échoue jamais : il tronque.
+        let _ = stdout.write(outcome.stdout.as_bytes());
+        let _ = stderr.write(outcome.stderr.as_bytes());
+        truncated |= outcome.truncated;
+        code = outcome.code;
+        kind = outcome.kind;
+        if stop {
+            break;
+        }
+    }
+    let (stdout, cut_out) = stdout.finish();
+    let (stderr, cut_err) = stderr.finish();
+    ExecOutcome {
+        code,
+        stdout,
+        stderr,
+        truncated: truncated || cut_out || cut_err,
+        kind,
+    }
 }
 
 /// One entry of the command registry: the single source of truth shared by
@@ -541,7 +598,7 @@ pub fn check_available(node: &Node) -> Result<(), ExecError> {
         Node::Simple(cmd) => vec![cmd],
         Node::Pipe(cmds) => cmds.iter().collect(),
         Node::Seq(nodes) => {
-            for child in nodes {
+            for (_, child) in nodes {
                 check_available(child)?;
             }
             return Ok(());
@@ -973,13 +1030,77 @@ mod tests {
     }
 
     #[test]
-    fn seq_returns_last_command_output() {
+    fn seq_accumulates_every_output() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("a.txt"), b"A").unwrap();
         fs::write(dir.path().join("b.txt"), b"B").unwrap();
         let out = run_cmd(&dir, "cat a.txt && cat b.txt").unwrap();
         assert_eq!(out.code, 0);
-        assert_eq!(out.stdout, "B");
+        assert_eq!(out.stdout, "AB");
+    }
+
+    /// D5.2 : `;` continue, `&&` et `||` selon le code précédent, sorties
+    /// cumulées, code de la dernière commande lancée.
+    #[test]
+    fn seq_follows_the_shell_operators() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |cmd: &str| run_cmd(&dir, cmd).unwrap();
+        let out = run("echo un ; echo deux");
+        assert_eq!((out.code, out.stdout.as_str()), (0, "un\ndeux\n"));
+        let out = run("cat absent ; echo suite");
+        assert_eq!((out.code, out.stdout.as_str()), (0, "suite\n"));
+        assert!(out.stderr.contains("absent"), "{}", out.stderr);
+        let out = run("echo a ; cat absent");
+        assert_eq!((out.code, out.stdout.as_str()), (1, "a\n"));
+        let out = run("cat absent || echo secours");
+        assert_eq!((out.code, out.stdout.as_str()), (0, "secours\n"));
+        let out = run("echo ok || echo jamais");
+        assert_eq!((out.code, out.stdout.as_str()), (0, "ok\n"));
+        // Comme bash : `a || b && c` se lit `(a || b) && c`.
+        let out = run("echo a || echo b && echo c");
+        assert_eq!(out.stdout, "a\nc\n");
+        let out = run("cat absent && echo b || echo c");
+        assert_eq!((out.code, out.stdout.as_str()), (0, "c\n"));
+        let out = run("cat absent && echo b");
+        assert_eq!((out.code, out.stdout.as_str()), (1, ""));
+        let out = run("echo a\necho b # commentaire\n\n");
+        assert_eq!(out.stdout, "a\nb\n");
+    }
+
+    /// Un `fail` (usage) est un échec ordinaire ; un refus arrête la ligne
+    /// et garde les sorties déjà produites.
+    #[test]
+    fn seq_continues_after_fail_and_stops_on_denied() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = run_cmd(&dir, "head -z ; echo suite").unwrap();
+        assert_eq!((out.code, out.stdout.as_str()), (0, "suite\n"));
+        assert!(out.stderr.starts_with("fail: "), "{}", out.stderr);
+        let out = run_cmd(&dir, "head -z || echo secours").unwrap();
+        assert_eq!(out.stdout, "secours\n");
+        let out = run_cmd(&dir, "echo avant ; cat ../x ; echo jamais").unwrap();
+        assert_eq!(out.code, 2);
+        assert_eq!(out.kind, Some(ErrorKind::Denied));
+        assert_eq!(out.stdout, "avant\n");
+        assert!(out.stderr.starts_with("denied: "), "{}", out.stderr);
+        let out = run_cmd(&dir, "cat ../x || echo jamais").unwrap();
+        assert_eq!((out.code, out.stdout.as_str()), (2, ""));
+    }
+
+    /// Sorties cumulées : la limite de sortie vaut pour toute la ligne.
+    #[test]
+    fn seq_output_stays_within_the_output_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = make_ctx(
+            Resolver::new(dir.path()).unwrap(),
+            Default::default(),
+            DEFAULT_MAX_READ_BYTES,
+        );
+        ctx.limits.max_output_bytes = 8;
+        let node = parse_input("echo 12345 ; echo 67890").unwrap();
+        let out = execute(&node, &ctx).unwrap();
+        // Début et fin gardés, comme pour une commande seule.
+        assert!(out.truncated);
+        assert_eq!(out.stdout, "1234890\n");
     }
 
     #[test]
@@ -1123,8 +1244,9 @@ mod bound_tests {
         };
         let ctx = ctx_with(&dir, limits);
         let node = parse_input("echo ab > a.txt && echo cd > b.txt").unwrap();
-        let err = execute(&node, &ctx).unwrap_err();
-        assert!(matches!(err, ExecError::Limit(_)), "{err:?}");
+        let out = execute(&node, &ctx).unwrap();
+        assert_eq!((out.code, out.kind), (3, Some(ErrorKind::Limit)));
+        assert!(out.stderr.starts_with("limit: "), "{}", out.stderr);
         assert_eq!(
             fs::read_to_string(dir.path().join("a.txt")).unwrap(),
             "ab\n"

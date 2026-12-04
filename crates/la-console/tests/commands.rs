@@ -105,10 +105,20 @@ fn e2e_seq_chains_cat_commands() {
     let mut session = Session::spawn(dir.path());
     let resp = session.send("cat a.txt && cat b.txt");
     assert_eq!(resp["ok"], true);
-    assert_eq!(resp["stdout"], "B");
+    assert_eq!(resp["stdout"], "AB");
     let resp = session.send("cat missing.txt && cat b.txt");
     assert_eq!(resp["ok"], false);
     assert_eq!(resp["code"], 1);
+    assert_eq!(resp["kind"], "fail");
+    let resp = session.send("cat missing.txt ; cat b.txt");
+    assert_eq!(resp["ok"], true);
+    assert_eq!(resp["stdout"], "B");
+    // D5.2 : un refus arrête la ligne, les sorties déjà produites restent.
+    let resp = session.send("cat a.txt ; cat ../x ; cat b.txt");
+    assert_eq!(resp["ok"], false);
+    assert_eq!(resp["code"], 2);
+    assert_eq!(resp["kind"], "denied");
+    assert_eq!(resp["stdout"], "A");
 }
 
 #[test]

@@ -108,11 +108,7 @@ fn mask_response(response: &mut Response, formats: &crate::mask::SecretFormats) 
 }
 
 fn error_response(kind: ErrorKind, message: String) -> Response {
-    let prefix = match kind {
-        ErrorKind::Denied => "denied",
-        ErrorKind::Limit => "limit",
-        ErrorKind::Fail | ErrorKind::Exit => "fail",
-    };
+    let prefix = kind.prefix();
     Response {
         ok: false,
         code: kind.code(),
@@ -143,10 +139,9 @@ fn handle_line(line: &str, ctx: &Ctx) -> Response {
                 Ok(outcome) => Response {
                     ok: outcome.code == 0,
                     code: outcome.code,
-                    kind: match (outcome.code, outcome.exit) {
-                        (0, _) => None,
-                        (_, true) => Some(ErrorKind::Exit),
-                        (_, false) => Some(ErrorKind::Fail),
+                    kind: match outcome.code {
+                        0 => None,
+                        _ => Some(outcome.kind.unwrap_or(ErrorKind::Fail)),
                     },
                     stdout: outcome.stdout,
                     stderr: outcome.stderr,

@@ -7,6 +7,7 @@
 //! voie le milieu d'une longue sortie. Seule la redirection `2>&1` est
 //! acceptée.
 
+use super::ErrorKind;
 use crate::parse::{Redirect, SimpleCommand};
 use crate::sink::{CallerSink, PipeSink, Sink};
 
@@ -82,7 +83,7 @@ pub(super) fn exec(
             stdout: text,
             stderr,
             truncated,
-            exit: code != 0,
+            kind: (code != 0).then_some(ErrorKind::Exit),
         },
         pipe_data,
     })
@@ -113,6 +114,14 @@ mod tests {
     fn denial(cmd: &str) -> String {
         match run(cmd) {
             Err(ExecError::Denied(message)) => message,
+            // Ligne enchaînée (D5.2) : le refus arrive dans la réponse.
+            Ok(out) if out.kind == Some(ErrorKind::Denied) => out
+                .stderr
+                .lines()
+                .last()
+                .and_then(|line| line.strip_prefix("denied: "))
+                .unwrap_or_default()
+                .to_string(),
             other => panic!("{cmd} : refus attendu, reçu {other:?}"),
         }
     }
