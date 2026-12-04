@@ -212,3 +212,8 @@ Statut : décisions tranchées le 2026-12-04, implémentation en cours.
 - **D5.2** : dans une ligne enchaînée, un `fail` ou une `limit` est un échec
   ordinaire ; un refus arrête la ligne et la réponse garde les sorties déjà
   produites, suivies de `denied: …`.
+- **D5.3** : `ls -l` affiche `type taille date nom` ; la date est en UTC
+  (`AAAA-MM-JJ HH:MM`, comme `--time-style=long-iso`) pour ne dépendre
+  d'aucun fuseau ; la cible d'un lien n'est jamais affichée ; la taille et
+  la date d'un fichier sensible sont remplacées par `?`. `sed -n` n'accepte
+  que `Np` et `N,Mp` (`$` permis) ; `sed -i -n` est refusé.

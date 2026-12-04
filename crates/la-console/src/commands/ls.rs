@@ -1,6 +1,15 @@
+use std::fs::Metadata;
+use std::time::UNIX_EPOCH;
+
 use super::{collect_names, open_read, Ctx, ExecError, RawOutput};
 use crate::access::Opened;
 use crate::parse::{Arg, SimpleCommand};
+
+#[derive(Debug, Default, Clone, Copy)]
+struct Opts {
+    all: bool,
+    long: bool,
+}
 
 pub(crate) fn run(
     cmd: &SimpleCommand,
@@ -8,18 +17,30 @@ pub(crate) fn run(
     ctx: &Ctx,
     _quota: &std::sync::Arc<crate::sink::DiskQuota>,
 ) -> Result<RawOutput, ExecError> {
-    let mut all = false;
+    let mut opts = Opts::default();
     let mut positional: Vec<&Arg> = Vec::new();
+    let mut opts_done = false;
     for arg in &cmd.argv[1..] {
-        if !arg.glob && (arg.text == "--all" || arg.text == "-a") {
-            all = true;
-        } else if !arg.glob && arg.text.starts_with('-') && arg.text.len() > 1 {
-            return Err(ExecError::Fail(format!(
-                "ls: unrecognized option '{}'",
-                arg.text
-            )));
-        } else {
+        let text = arg.text.as_str();
+        let is_opt = !opts_done && !arg.glob && text.starts_with('-') && text.len() > 1;
+        if !is_opt {
             positional.push(arg);
+        } else if text == "--" {
+            opts_done = true;
+        } else if text == "--all" {
+            opts.all = true;
+        } else if text.starts_with("--") {
+            return Err(unrecognized(text));
+        } else {
+            for c in text[1..].chars() {
+                match c {
+                    'a' => opts.all = true,
+                    'l' => opts.long = true,
+                    // Une entrée par ligne : déjà le cas.
+                    '1' => {}
+                    _ => return Err(unrecognized(&format!("-{c}"))),
+                }
+            }
         }
     }
     let names = collect_names(ctx, positional.iter().copied())?;
@@ -32,7 +53,7 @@ pub(crate) fn run(
 
     let mut stdout = Vec::new();
     for path in &paths {
-        match list_one(ctx, path, all, &mut stdout) {
+        match list_one(ctx, path, opts, &mut stdout) {
             Ok(()) => {}
             Err(ExecError::Denied(msg)) => return Err(ExecError::Denied(msg)),
             Err(ExecError::Limit(msg)) => return Err(ExecError::Limit(msg)),
@@ -49,7 +70,91 @@ pub(crate) fn run(
     })
 }
 
-fn list_one(ctx: &Ctx, rel: &str, all: bool, out: &mut Vec<u8>) -> Result<(), ExecError> {
+fn unrecognized(opt: &str) -> ExecError {
+    ExecError::Fail(format!("ls: unrecognized option '{opt}'"))
+}
+
+/// One line of `ls -l`: what is shown of an entry. Never the owner, never
+/// the target of a link (it may name a path of the host).
+#[derive(Debug)]
+struct Long {
+    kind: char,
+    /// `None` for a sensitive entry: its size and date stay hidden.
+    detail: Option<(u64, String)>,
+}
+
+fn long_of(meta: &Metadata, sensitive: bool) -> Long {
+    let kind = if meta.is_symlink() {
+        'l'
+    } else if meta.is_dir() {
+        'd'
+    } else {
+        '-'
+    };
+    let detail = (!sensitive).then(|| (meta.len(), mtime(meta)));
+    Long { kind, detail }
+}
+
+/// Modification date, UTC, `YYYY-MM-DD HH:MM` (like
+/// `ls -l --time-style=long-iso`, without depending on a time zone).
+fn mtime(meta: &Metadata) -> String {
+    let Some(secs) = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+    else {
+        return "????-??-?? ??:??".to_string();
+    };
+    let (y, m, d) = civil_from_days((secs / 86_400) as i64);
+    let rem = secs % 86_400;
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}",
+        rem / 3600,
+        rem % 3600 / 60
+    )
+}
+
+/// Date of the proleptic Gregorian calendar from a day count since
+/// 1970-01-01 (algorithm of Howard Hinnant, `civil_from_days`).
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    (y, m, d)
+}
+
+/// Writes the entries, one per line; with `-l`, sizes are right-aligned on
+/// the widest one.
+fn write_entries(out: &mut Vec<u8>, entries: &[(String, Option<Long>)]) {
+    let width = entries
+        .iter()
+        .filter_map(|(_, long)| long.as_ref()?.detail.as_ref())
+        .map(|(size, _)| size.to_string().len())
+        .max()
+        .unwrap_or(1);
+    for (name, long) in entries {
+        let line = match long {
+            None => format!("{name}\n"),
+            Some(Long {
+                kind,
+                detail: Some((size, date)),
+            }) => format!("{kind} {size:>width$} {date} {name}\n"),
+            Some(Long { kind, detail: None }) => {
+                format!("{kind} {:>width$} {:16} {name}\n", "?", "?")
+            }
+        };
+        out.extend_from_slice(line.as_bytes());
+    }
+}
+
+fn list_one(ctx: &Ctx, rel: &str, opts: Opts, out: &mut Vec<u8>) -> Result<(), ExecError> {
     // `ls` n'affiche que des noms, jamais de contenu : un fichier, même
     // sensible, est affiché sans être ouvert (D1.4). Un dossier passe par le
     // point d'accès unique ; entrer dans un dossier sensible est refusé.
@@ -59,17 +164,24 @@ fn list_one(ctx: &Ctx, rel: &str, all: bool, out: &mut Vec<u8>) -> Result<(), Ex
         .map_err(|err| ExecError::Denied(format!("{rel}: {err}")))?;
     let meta = std::fs::symlink_metadata(&resolved)
         .map_err(|err| ExecError::Fail(format!("{rel}: {err}")))?;
+    let single = |meta: &Metadata| {
+        let long = opts
+            .long
+            .then(|| long_of(meta, ctx.sensibles.is_sensitive(rel, meta.is_dir())));
+        vec![(rel.to_string(), long)]
+    };
     if !meta.is_dir() {
-        out.extend_from_slice(format!("{rel}\n").as_bytes());
+        write_entries(out, &single(&meta));
         return Ok(());
     }
     let target = match open_read(ctx, rel)? {
         Opened::Dir(target) => target,
         Opened::File(_) => {
-            out.extend_from_slice(format!("{rel}\n").as_bytes());
+            write_entries(out, &single(&meta));
             return Ok(());
         }
     };
+    let all = opts.all;
     let mut walker = ignore::WalkBuilder::new(&target);
     walker
         .max_depth(Some(1))
@@ -81,7 +193,7 @@ fn list_one(ctx: &Ctx, rel: &str, all: bool, out: &mut Vec<u8>) -> Result<(), Ex
         .git_ignore(!all)
         .git_global(!all)
         .git_exclude(!all);
-    let mut names: Vec<String> = Vec::new();
+    let mut entries: Vec<(String, Option<Long>)> = Vec::new();
     for entry in walker.build() {
         let entry = entry.map_err(|err| ExecError::Fail(format!("{rel}: {err}")))?;
         if entry.depth() == 0 {
@@ -90,24 +202,32 @@ fn list_one(ctx: &Ctx, rel: &str, all: bool, out: &mut Vec<u8>) -> Result<(), Ex
         let Some(name) = entry.file_name().to_str() else {
             continue;
         };
-        if let Ok(rel) = entry.path().strip_prefix(ctx.resolver.root()) {
-            let entry_rel = crate::platform::path_to_slash(rel);
-            if ctx.resolver.resolve_read(&entry_rel).is_err() {
-                continue;
-            }
+        let Ok(entry_rel) = entry.path().strip_prefix(ctx.resolver.root()) else {
+            continue;
+        };
+        let entry_rel = crate::platform::path_to_slash(entry_rel);
+        if ctx.resolver.resolve_read(&entry_rel).is_err() {
+            continue;
         }
-        names.push(name.to_string());
-        if names.len() > ctx.limits.max_ls_entries {
+        let long = if opts.long {
+            let meta = entry
+                .metadata()
+                .map_err(|err| ExecError::Fail(format!("{rel}/{name}: {err}")))?;
+            let sensitive = ctx.sensibles.is_sensitive(&entry_rel, meta.is_dir());
+            Some(long_of(&meta, sensitive))
+        } else {
+            None
+        };
+        entries.push((name.to_string(), long));
+        if entries.len() > ctx.limits.max_ls_entries {
             return Err(ExecError::Limit(format!(
                 "ls: too many entries (max {})",
                 ctx.limits.max_ls_entries
             )));
         }
     }
-    names.sort();
-    for name in names {
-        out.extend_from_slice(format!("{name}\n").as_bytes());
-    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    write_entries(out, &entries);
     Ok(())
 }
 
@@ -239,5 +359,83 @@ mod tests {
         let out = run_cmd(&dir, "ls src/*.rs").unwrap();
         assert_eq!(out.code, 0);
         assert_eq!(out.stdout, "src/a.rs\nsrc/b.rs\n");
+    }
+
+    #[test]
+    fn long_listing_shows_kind_size_and_date_never_the_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), b"12345").unwrap();
+        fs::write(dir.path().join("big.txt"), vec![b'x'; 1234]).unwrap();
+        fs::create_dir(dir.path().join("src")).unwrap();
+        for cmd in ["ls -l", "ls -l .", "ls -1l"] {
+            let out = run_cmd(&dir, cmd).unwrap();
+            let lines: Vec<&str> = out.stdout.lines().collect();
+            assert_eq!(lines.len(), 3, "{cmd}: {}", out.stdout);
+            assert!(lines[0].starts_with("-    5 "), "{}", lines[0]);
+            assert!(lines[0].ends_with(" a.txt"), "{}", lines[0]);
+            assert!(lines[1].starts_with("- 1234 "), "{}", lines[1]);
+            assert!(lines[2].starts_with("d "), "{}", lines[2]);
+            assert!(lines[2].ends_with(" src"), "{}", lines[2]);
+            // `- 1234 2026-12-04 10:31 big.txt`
+            let date = &lines[1][7..23];
+            assert_eq!(date.len(), 16);
+            assert_eq!(&date[4..5], "-");
+            assert_eq!(&date[10..11], " ");
+            assert_eq!(&date[13..14], ":");
+        }
+        let out = run_cmd(&dir, "ls -l a.txt").unwrap();
+        assert!(out.stdout.starts_with("- 5 "), "{}", out.stdout);
+        assert!(out.stdout.ends_with(" a.txt\n"), "{}", out.stdout);
+        let out = run_cmd(&dir, "ls -la").unwrap();
+        assert_eq!(out.stdout.lines().count(), 3);
+        let out = run_cmd(&dir, "ls -al --all").unwrap();
+        assert_eq!(out.stdout.lines().count(), 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn long_listing_never_shows_a_link_target_nor_a_sensitive_size() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(".env"), b"SECRET=1").unwrap();
+        fs::write(dir.path().join("cible.txt"), b"x").unwrap();
+        std::os::unix::fs::symlink("cible.txt", dir.path().join("lien")).unwrap();
+        // Un lien vers l'extérieur n'est pas listé du tout.
+        std::os::unix::fs::symlink("/etc/hosts", dir.path().join("dehors")).unwrap();
+        let ctx = Ctx {
+            resolver: Resolver::new(dir.path()).unwrap(),
+            sensibles: crate::config::Sensibles::new(&["*.env"]).unwrap(),
+            protected: Default::default(),
+            limits: Limits::default(),
+            trusted: None,
+        };
+        let out = execute(&parse_input("ls -la").unwrap(), &ctx).unwrap();
+        assert!(!out.stdout.contains("dehors"), "{}", out.stdout);
+        assert!(!out.stdout.contains("->"), "{}", out.stdout);
+        let lines: Vec<&str> = out.stdout.lines().collect();
+        assert_eq!(lines.len(), 3, "{}", out.stdout);
+        assert_eq!(lines[0], format!("- ? {:16} .env", "?"));
+        assert!(lines[1].starts_with("- 1 "), "{}", lines[1]);
+        assert!(lines[2].starts_with("l 9 "), "{}", lines[2]);
+        assert!(lines[2].ends_with(" lien"), "{}", lines[2]);
+        let out = execute(&parse_input("ls -l .env").unwrap(), &ctx).unwrap();
+        assert_eq!(out.stdout, format!("- ? {:16} .env\n", "?"));
+    }
+
+    #[test]
+    fn civil_dates_are_exact() {
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(-1), (1969, 12, 31));
+        assert_eq!(civil_from_days(11_016), (2000, 2, 29));
+        assert_eq!(civil_from_days(20_791), (2026, 12, 4));
+    }
+
+    #[test]
+    fn options_end_with_double_dash() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("-l"), b"").unwrap();
+        let out = run_cmd(&dir, "ls -- -l").unwrap();
+        assert_eq!(out.stdout, "-l\n");
+        let err = run_cmd(&dir, "ls -lR").unwrap_err();
+        assert!(matches!(err, ExecError::Fail(m) if m.contains("'-R'")));
     }
 }

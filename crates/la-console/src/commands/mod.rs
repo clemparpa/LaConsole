@@ -462,8 +462,9 @@ pub static COMMANDS: &[CommandSpec] = &[
         syntaxes: &[
             "ls [path...]",
             "ls [path...] --all",
+            "ls [-l] [-a] [path...]",
         ],
-        summary: "list directory entries (.gitignore respected unless --all)",
+        summary: "list directory entries (.gitignore respected unless --all/-a); -l adds kind, size and UTC date (no owner, no link target)",
         run: ls::run,
     },
     CommandSpec {
