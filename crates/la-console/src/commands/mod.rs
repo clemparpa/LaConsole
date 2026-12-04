@@ -416,10 +416,10 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "cat",
         syntaxes: &[
-            "cat <path...>",
-            "cat < <path>",
+            "cat [-n] <path...>",
+            "cat [-n] < <path>",
         ],
-        summary: "print file contents (bounded read, globs allowed)",
+        summary: "print file contents (bounded read, globs allowed); -n numbers the lines",
         run: cat::run,
     },
     CommandSpec {

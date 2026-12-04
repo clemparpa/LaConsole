@@ -348,17 +348,17 @@ fn e2e_help_lists_every_command_with_all_its_syntaxes() {
     assert_eq!(resp["code"], 0);
     let stdout = resp["stdout"].as_str().unwrap();
     for expected in [
-        "cat <path...>",
+        "cat [-n] <path...>",
         "echo <text>",
         "ls [path...]",
         "ls [path...] --all",
         "grep <pattern> <path...>",
         "grep <pattern> <path...> --all",
         "sed s/<pat>/<repl>/[g] <path...>",
-        "head [-n N] [path...]",
-        "tail [-n N] [path...]",
+        "head [-n N|-N] [path...]",
+        "tail [-n N|-N] [path...]",
         "wc [-l|-w|-c] [path...]",
-        "sort [-r] [path...]",
+        "sort [-r] [-n] [-u] [path...]",
         "uniq [-c] [path...]",
         "cut -d <sep> -f <n[,m...]> [path...]",
         "tr <from> <to> [path...]",
