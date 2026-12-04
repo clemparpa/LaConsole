@@ -4,7 +4,8 @@ Référence : [état des lieux 05](../etat-des-lieux/05-avant-phase-5.md),
 [spec des phases](../README.md#phase-5--confort).
 
 Statut : décisions tranchées le 2026-12-04, implémentées et démo de sortie
-faite le 2026-12-04 (voir [Clôture](#clôture)).
+faite le 2026-12-04 ; phase close par l'humain le 2026-12-05 (voir
+[Clôture](#clôture)).
 
 | # | Sujet | Statut |
 |---|---|---|
@@ -360,4 +361,6 @@ journalisée, les refus sont relus avec l'humain.
 | Démo sur Windows | Non faite : tests de la CI sur Windows seulement (reportée avec Rancher Desktop et Windows avec moteur) |
 | CI de la PR #48 sur le dernier commit | À vérifier après le push |
 
-La phase 6 commence par l'état des lieux 06, rédigé pendant la démo.
+Phase close par l'humain le 2026-12-05, la démo sur Windows restant
+reportée. La phase 6 commence par l'état des lieux 06, rédigé pendant la
+démo.
