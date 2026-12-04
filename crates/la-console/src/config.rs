@@ -51,6 +51,33 @@ struct RawConfig {
     protected_files: RawProtectedFiles,
     #[serde(default)]
     write_limits: WriteLimits,
+    #[serde(default)]
+    http: RawHttp,
+}
+
+/// `[http]` (D5.6) : ports de l'hôte que `http` peut joindre sur
+/// `localhost`. Sans ports, `http` est indisponible.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawHttp {
+    #[serde(default)]
+    ports: Vec<u16>,
+}
+
+/// Nombre maximal de ports déclarés dans `[http]`.
+pub const MAX_HTTP_PORTS: usize = 64;
+
+impl RawHttp {
+    fn check(&self) -> Result<(), ConfigError> {
+        let bad = |what: &str| Err(ConfigError::Invalid(format!("[http] : {what}")));
+        if self.ports.len() > MAX_HTTP_PORTS {
+            return bad(&format!("au plus {MAX_HTTP_PORTS} ports"));
+        }
+        if self.ports.contains(&0) {
+            return bad("le port 0 n'est pas un port joignable");
+        }
+        Ok(())
+    }
 }
 
 /// Quota d'écriture d'une requête (décision D4.6 de la phase 4).
@@ -177,6 +204,8 @@ pub struct Config {
     pub protected_patterns: Vec<String>,
     /// Quota d'écriture d'une requête (D4.6).
     pub write_limits: WriteLimits,
+    /// Ports joignables par `http` (D5.6), triés, sans doublon.
+    pub http_ports: Vec<u16>,
 }
 
 impl Config {
@@ -201,12 +230,17 @@ impl Config {
             limits.check()?;
         }
         raw.write_limits.check()?;
+        raw.http.check()?;
+        let mut http_ports = raw.http.ports;
+        http_ports.sort_unstable();
+        http_ports.dedup();
         let protected_patterns = raw.protected_files.patterns;
         crate::protected::Protected::new(&protected_patterns, &[])?;
         Ok(Self {
             container_limits: raw.container_limits.clone(),
             protected_patterns,
             write_limits: raw.write_limits,
+            http_ports,
             sensibles: Sensibles::new(&patterns)?,
             secret_formats: crate::mask::SecretFormats::new(formats)
                 .map_err(ConfigError::Invalid)?,
@@ -344,6 +378,23 @@ mod tests {
             assert!(quota(&with(bad)).is_err(), "{bad}");
         }
         assert!(quota(&format!("{base}[write_limits]\nother = 1\n")).is_err());
+    }
+
+    /// D5.6 : `[http] ports`, facultatif ; vide par défaut.
+    #[test]
+    fn http_ports_default_and_bounds() {
+        let base = "[sensitive_files]\npatterns = []\n";
+        let ports = |text: &str| Config::parse(text).map(|c| c.http_ports);
+        assert_eq!(ports(base).unwrap(), Vec::<u16>::new());
+        assert_eq!(ports(DEFAULT_CONFIG).unwrap(), Vec::<u16>::new());
+        let with = |list: &str| format!("{base}[http]\nports = {list}\n");
+        assert_eq!(ports(&with("[8080, 3000, 3000]")).unwrap(), [3000, 8080]);
+        for bad in ["[0]", "[65536]", "[-1]", "[\"80\"]", "3000"] {
+            assert!(ports(&with(bad)).is_err(), "{bad}");
+        }
+        let many: Vec<String> = (1..=65).map(|p| p.to_string()).collect();
+        assert!(ports(&with(&format!("[{}]", many.join(", ")))).is_err());
+        assert!(ports(&format!("{base}[http]\nhosts = []\n")).is_err());
     }
 
     #[test]

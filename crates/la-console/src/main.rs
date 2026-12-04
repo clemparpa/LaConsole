@@ -171,6 +171,7 @@ fn main() {
         max_request_write_bytes: config.write_limits.max_bytes_per_request(),
         // D1.9 : masquage par format ; la console ne détient aucun secret.
         secret_formats: config.secret_formats,
+        http_ports: config.http_ports,
         container: Some(container),
     };
     let stdin = std::io::stdin();

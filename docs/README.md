@@ -131,8 +131,21 @@ qui n'est pas un motif valide (`[`) est un nom littéral (D5.25).
 `trusted <nom> [--arg valeur…]` lance une commande du projet (section
 suivante) ; `help trusted` les liste.
 
-`http` répond `denied: commande indisponible` (décision D1.5) ; il revient en
-phase 5. `sub` a été supprimé (D4.5) : `sed -i` le remplace.
+`http <MÉTHODE> http://localhost:<port>/… [--data <corps>] [--header k:v]`
+(D5.6) joint un serveur de l'hôte (serveur de développement, par exemple),
+seulement sur un port déclaré dans `la-console.toml` :
+
+```toml
+[http]
+ports = [3000, 8080]
+```
+
+Sans port déclaré, `http` est indisponible. Hôtes : `localhost`,
+`127.0.0.1`, `[::1]` ; `http://` seulement (la console n'embarque aucun
+certificat) ; le proxy du système est toujours ignoré ; une redirection
+n'est suivie que vers le même hôte et le même port. Les tests de `trusted`
+tournent dans un conteneur et ne voient pas ces ports. `sub` a été supprimé
+(D4.5) : `sed -i` le remplace.
 
 ## `trusted` : les commandes du projet, dans un conteneur
 

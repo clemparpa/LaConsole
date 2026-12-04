@@ -63,6 +63,12 @@ patterns = []
 # Octets que l'agent peut écrire en une requête, tous fichiers confondus.
 max_mib_per_request = 16
 
+[http]
+# Ports de l'hôte que la commande `http` peut joindre, sur localhost,
+# 127.0.0.1 ou [::1] seulement (par exemple un serveur de développement).
+# Liste vide : `http` est indisponible. Exemple : ports = [3000, 8080]
+ports = []
+
 [secret_masking]
 # Masquage par format : la console remplace dans toutes ses sorties, messages
 # d'erreur compris, les chaînes qui ont la forme d'un jeton connu par

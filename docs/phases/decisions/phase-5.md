@@ -263,3 +263,8 @@ Statut : décisions tranchées le 2026-12-04, implémentation en cours.
 - **D5.24** : deux défauts voisins corrigés en même temps, comme sous bash :
   `**/*` ne renvoie plus le root lui-même, et `./*.txt` trouve `./a.txt`
   (le préfixe `./` faisait échouer l'expansion).
+- **D5.6** : `https://` est refusé avec un message clair : l'ancien client
+  n'embarquait aucun certificat racine, donc aucune requête `https` ne
+  pouvait aboutir ; `ureq` est compilé sans TLS (122 crates au lieu de 212).
+  Une URL avec identifiants (`user@`) est refusée. `localhost` et
+  `127.0.0.1` sont deux hôtes distincts pour la règle des redirections.

@@ -26,10 +26,9 @@ pub(crate) fn run(
                 return Err(ExecError::Fail("help: glob is not allowed".to_string()));
             }
             match COMMANDS.iter().find(|spec| spec.name == arg.text) {
-                Some(spec) if !is_available(spec.name) => Err(ExecError::Fail(format!(
-                    "help: commande indisponible: '{}'",
-                    arg.text
-                ))),
+                Some(spec) if !is_available(spec.name, &ctx.limits) => Err(ExecError::Fail(
+                    format!("help: commande indisponible: '{}'", arg.text),
+                )),
                 Some(spec) => Ok(RawOutput {
                     code: 0,
                     stdout: render_one(spec).into_bytes(),
@@ -46,7 +45,10 @@ pub(crate) fn run(
 
 pub(crate) fn render_all(ctx: &Ctx) -> String {
     let mut out = String::from("available commands:\n");
-    for spec in COMMANDS.iter().filter(|spec| is_available(spec.name)) {
+    for spec in COMMANDS
+        .iter()
+        .filter(|spec| is_available(spec.name, &ctx.limits))
+    {
         out.push_str(&format!("  {} - {}\n", spec.name, spec.summary));
         for syntax in spec.syntaxes {
             out.push_str(&format!("    {syntax}\n"));
@@ -164,7 +166,7 @@ mod tests {
         let text = String::from_utf8(out.stdout).unwrap();
         for spec in COMMANDS {
             let header = format!("  {} - ", spec.name);
-            if !is_available(spec.name) {
+            if !is_available(spec.name, &crate::commands::Limits::default()) {
                 assert!(!text.contains(&header), "{} listed", spec.name);
                 continue;
             }
@@ -181,6 +183,34 @@ mod tests {
         for name in crate::commands::AVAILABLE_COMMANDS {
             assert!(COMMANDS.iter().any(|spec| spec.name == *name), "{name}");
         }
+    }
+
+    /// D5.6 : `http` est disponible, et listé, seulement avec des ports.
+    #[test]
+    fn http_is_available_only_with_declared_ports() {
+        use crate::commands::{check_available, is_available, Limits};
+        let none = Limits::default();
+        let some = Limits {
+            http_ports: vec![3000],
+            ..Limits::default()
+        };
+        assert!(!is_available("http", &none));
+        assert!(is_available("http", &some));
+        let line = crate::parse::parse_input("echo a; http GET http://localhost:3000/").unwrap();
+        let err = check_available(&line, &none).unwrap_err();
+        assert!(matches!(err, ExecError::Denied(m) if m.contains("[http] ports")));
+        assert!(check_available(&line, &some).is_ok());
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = Ctx {
+            resolver: crate::resolve::Resolver::new(dir.path()).unwrap(),
+            sensibles: Default::default(),
+            protected: Default::default(),
+            limits: none,
+            trusted: None,
+        };
+        assert!(!render_all(&ctx).contains("  http - "));
+        ctx.limits = some;
+        assert!(render_all(&ctx).contains("  http - "));
     }
 
     #[test]

@@ -36,6 +36,8 @@ pub struct Options {
     pub max_request_write_bytes: u64,
     /// Formats de secrets masqués dans toutes les réponses (D1.9).
     pub secret_formats: crate::mask::SecretFormats,
+    /// Ports joignables par `http` (D5.6) ; vide : `http` indisponible.
+    pub http_ports: Vec<u16>,
     /// Session `trusted` v2 (phase 2) ; `None` : `trusted` indisponible.
     pub container: Option<Arc<crate::container::session::Session>>,
 }
@@ -49,6 +51,7 @@ impl Default for Options {
             protected: crate::protected::Protected::default(),
             max_request_write_bytes: crate::commands::DEFAULT_MAX_REQUEST_WRITE_BYTES,
             secret_formats: crate::mask::SecretFormats::none(),
+            http_ports: Vec::new(),
             container: None,
         }
     }
@@ -69,6 +72,7 @@ pub fn run<R: BufRead, W: Write>(
             .max_output_bytes
             .unwrap_or(crate::sink::DEFAULT_MAX_OUTPUT_BYTES),
         max_request_write_bytes: opts.max_request_write_bytes,
+        http_ports: opts.http_ports.clone(),
         ..Limits::default()
     };
     let ctx = Ctx {
@@ -179,20 +183,22 @@ fn handle_line(line: &str, ctx: &Ctx) -> Response {
     match serde_json::from_str::<Request>(line) {
         Ok(req) if req.op == "exec" => match crate::parse::parse_input(&req.cmd) {
             Err(err) => denied(err.to_string()),
-            Ok(node) => match check_available(&node).and_then(|()| execute(&node, ctx)) {
-                Ok(outcome) => Response {
-                    ok: outcome.code == 0,
-                    code: outcome.code,
-                    kind: match outcome.code {
-                        0 => None,
-                        _ => Some(outcome.kind.unwrap_or(ErrorKind::Fail)),
+            Ok(node) => {
+                match check_available(&node, &ctx.limits).and_then(|()| execute(&node, ctx)) {
+                    Ok(outcome) => Response {
+                        ok: outcome.code == 0,
+                        code: outcome.code,
+                        kind: match outcome.code {
+                            0 => None,
+                            _ => Some(outcome.kind.unwrap_or(ErrorKind::Fail)),
+                        },
+                        stdout: outcome.stdout,
+                        stderr: outcome.stderr,
+                        truncated: outcome.truncated,
                     },
-                    stdout: outcome.stdout,
-                    stderr: outcome.stderr,
-                    truncated: outcome.truncated,
-                },
-                Err(err) => error_response(err.kind(), err.to_string()),
-            },
+                    Err(err) => error_response(err.kind(), err.to_string()),
+                }
+            }
         },
         Ok(_) => denied("unknown op".to_string()),
         Err(_) => denied("invalid JSON request".to_string()),

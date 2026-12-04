@@ -57,6 +57,9 @@ pub struct Limits {
     pub max_http_body_bytes: usize,
     pub max_http_response_bytes: usize,
     pub max_http_redirects: usize,
+    /// Ports joignables par `http` (D5.6), déclarés dans `la-console.toml` ;
+    /// vide : `http` indisponible.
+    pub http_ports: Vec<u16>,
     pub http_timeout_secs: u64,
     pub command_timeout_secs: u64,
     pub max_request_write_bytes: u64,
@@ -79,6 +82,7 @@ impl Default for Limits {
             max_http_body_bytes: http::DEFAULT_MAX_HTTP_BODY_BYTES,
             max_http_response_bytes: http::DEFAULT_MAX_HTTP_RESPONSE_BYTES,
             max_http_redirects: http::MAX_REDIRECTS,
+            http_ports: Vec::new(),
             http_timeout_secs: http::DEFAULT_HTTP_TIMEOUT_SECS,
             command_timeout_secs: DEFAULT_COMMAND_TIMEOUT_SECS,
             max_request_write_bytes: DEFAULT_MAX_REQUEST_WRITE_BYTES,
@@ -488,8 +492,8 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "http",
-        syntaxes: &["http <METHOD> <url> [--data <body>] [--header <k:v>]"],
-        summary: "HTTP request, localhost only in v1",
+        syntaxes: &["http <METHOD> http://localhost:<port>/<path> [--data <body>] [--header <k:v>]"],
+        summary: "HTTP request to a port of the host declared in la-console.toml ([http] ports), on localhost/127.0.0.1/[::1] only; http:// only; proxy ignored; redirects followed on the same host and port only",
         run: http::run,
     },
     CommandSpec {
@@ -628,8 +632,8 @@ pub static COMMANDS: &[CommandSpec] = &[
 ];
 
 /// Commandes offertes à l'agent. Liste d'autorisation : toute commande
-/// absente est refusée. `http` reste dans [`COMMANDS`] pour la phase 5, mais
-/// l'agent ne peut pas l'atteindre, et aucune option ne la réactive.
+/// absente est refusée. `http` s'y ajoute seulement si `la-console.toml`
+/// déclare des ports (D5.6, [`is_available`]).
 /// `trusted` est traitée par la console avant ces commandes (`container`).
 /// Depuis la phase 4, l'écriture est disponible : elle passe toujours par
 /// [`crate::write`].
@@ -638,28 +642,35 @@ pub const AVAILABLE_COMMANDS: &[&str] = &[
     "sed", "sort", "tail", "tee", "tr", "uniq", "wc",
 ];
 
-pub fn is_available(name: &str) -> bool {
-    AVAILABLE_COMMANDS.contains(&name)
+pub fn is_available(name: &str, limits: &Limits) -> bool {
+    AVAILABLE_COMMANDS.contains(&name) || (name == "http" && !limits.http_ports.is_empty())
 }
 
 /// Vérifie, avant toute exécution, qu'une ligne n'utilise que des commandes
 /// de [`AVAILABLE_COMMANDS`]. Appelée par la console sur l'arbre complet,
 /// avant que la moindre commande de la ligne ne s'exécute.
-pub fn check_available(node: &Node) -> Result<(), ExecError> {
+pub fn check_available(node: &Node, limits: &Limits) -> Result<(), ExecError> {
     let cmds: Vec<&SimpleCommand> = match node {
         Node::Simple(cmd) => vec![cmd],
         Node::Pipe(cmds) => cmds.iter().collect(),
         Node::Seq(nodes) => {
             for (_, child) in nodes {
-                check_available(child)?;
+                check_available(child, limits)?;
             }
             return Ok(());
         }
     };
     for cmd in cmds {
         let name = cmd.argv[0].text.as_str();
-        if COMMANDS.iter().any(|spec| spec.name == name) && !is_available(name) {
-            return Err(ExecError::Denied(format!("commande indisponible: {name}")));
+        if COMMANDS.iter().any(|spec| spec.name == name) && !is_available(name, limits) {
+            let why = if name == "http" {
+                " (aucun port déclaré : [http] ports dans la-console.toml)"
+            } else {
+                ""
+            };
+            return Err(ExecError::Denied(format!(
+                "commande indisponible: {name}{why}"
+            )));
         }
     }
     Ok(())
@@ -1387,6 +1398,7 @@ mod bound_tests {
         let dir = tempfile::tempdir().unwrap();
         let limits = Limits {
             command_timeout_secs: 1,
+            http_ports: vec![port],
             ..Limits::default()
         };
         let ctx = ctx_with(&dir, limits);
