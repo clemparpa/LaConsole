@@ -221,3 +221,8 @@ Statut : décisions tranchées le 2026-12-04, implémentation en cours.
   devant un `|` (stdout reste au pipe) ; `< /dev/null` donne une entrée vide.
   Comme pour les autres redirections, leur ordre n'est pas suivi :
   `2>&1 >/dev/null` jette les deux flux, alors que bash garderait stderr.
+- **D5.12** : corrigé à la source (erreurs de parcours des globs, de `ls` et
+  de `grep -r` réécrites avec le chemin relatif), avec un filet dans la
+  réponse : le root de l'hôte devient `/` dans stderr. Pendant l'expansion
+  d'un glob, un dossier absent ou illisible ne correspond à rien, comme sous
+  bash, au lieu d'arrêter la commande.

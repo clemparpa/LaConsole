@@ -111,6 +111,11 @@ quotes simples (et non échappés) sont refusés, comme les parenthèses et les
 accolades nues. Une affectation (`NOM=valeur`) n'est refusée qu'avant le nom
 de la commande.
 
+Aucun message ne montre le chemin du dépôt sur l'hôte (D5.12) : les erreurs
+citent des chemins relatifs, et le root y apparaît comme `/`, comme pour
+`pwd`. Comme sous bash, un glob qui traverse un dossier absent ou illisible
+n'y trouve simplement rien.
+
 `trusted <nom> [--arg valeur…]` lance une commande du projet (section
 suivante) ; `help trusted` les liste.
 

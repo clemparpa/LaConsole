@@ -820,6 +820,36 @@ fn collect<'a>(
     Ok(paths)
 }
 
+/// Erreur d'un parcours de dossier (`ls`, `grep -r`), sans chemin de l'hôte
+/// (D5.12) : le chemin relatif au root (`rel` à défaut) et le type
+/// d'erreur.
+pub(crate) fn walk_error(ctx: &Ctx, rel: &str, err: &ignore::Error) -> String {
+    fn parts(err: &ignore::Error) -> (Option<&std::path::Path>, String) {
+        match err {
+            ignore::Error::WithPath { path, err } => {
+                let (inner, what) = parts(err);
+                (inner.or(Some(path)), what)
+            }
+            ignore::Error::WithDepth { err, .. } | ignore::Error::WithLineNumber { err, .. } => {
+                parts(err)
+            }
+            ignore::Error::Loop { child, .. } => (Some(child), "symbolic link loop".to_string()),
+            ignore::Error::Io(io) => (None, io.kind().to_string()),
+            ignore::Error::Partial(errs) => {
+                errs.first().map_or((None, "walk error".to_string()), parts)
+            }
+            _ => (None, "walk error".to_string()),
+        }
+    }
+    let (path, what) = parts(err);
+    let place = path
+        .and_then(|path| path.strip_prefix(ctx.resolver.root()).ok())
+        .map(crate::platform::path_to_slash)
+        .filter(|place| !place.is_empty())
+        .unwrap_or_else(|| rel.to_string());
+    format!("{place}: {what}")
+}
+
 impl From<crate::access::AccessError> for ExecError {
     fn from(err: crate::access::AccessError) -> Self {
         match err {
@@ -1371,6 +1401,46 @@ mod helper_tests {
         let argv = args("cmd plain.txt *.txt");
         let paths = collect_paths(&ctx, &argv[1..]).unwrap();
         assert_eq!(paths.list, vec!["plain.txt", "a.txt", "b.txt"]);
+    }
+
+    /// D5.12 : l'erreur d'un parcours ne montre que le chemin relatif.
+    #[test]
+    fn walk_error_never_shows_the_host_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = make_ctx(
+            Resolver::new(dir.path()).unwrap(),
+            Default::default(),
+            Limits::default(),
+        );
+        let io = |kind| ignore::Error::Io(std::io::Error::from(kind));
+        let err = ignore::Error::WithDepth {
+            depth: 2,
+            err: Box::new(ignore::Error::WithPath {
+                path: ctx.resolver.root().join("src/locked"),
+                err: Box::new(io(std::io::ErrorKind::PermissionDenied)),
+            }),
+        };
+        assert_eq!(
+            super::walk_error(&ctx, "src", &err),
+            "src/locked: permission denied"
+        );
+        let err = ignore::Error::Loop {
+            ancestor: ctx.resolver.root().join("a"),
+            child: ctx.resolver.root().join("a/b"),
+        };
+        assert_eq!(
+            super::walk_error(&ctx, ".", &err),
+            "a/b: symbolic link loop"
+        );
+        // Un chemin hors du root n'est jamais affiché.
+        let err = ignore::Error::WithPath {
+            path: "/ailleurs/x".into(),
+            err: Box::new(io(std::io::ErrorKind::NotFound)),
+        };
+        assert_eq!(
+            super::walk_error(&ctx, "src", &err),
+            "src: entity not found"
+        );
     }
 
     #[test]

@@ -195,7 +195,7 @@ fn list_one(ctx: &Ctx, rel: &str, opts: Opts, out: &mut Vec<u8>) -> Result<(), E
         .git_exclude(!all);
     let mut entries: Vec<(String, Option<Long>)> = Vec::new();
     for entry in walker.build() {
-        let entry = entry.map_err(|err| ExecError::Fail(format!("{rel}: {err}")))?;
+        let entry = entry.map_err(|err| ExecError::Fail(super::walk_error(ctx, rel, &err)))?;
         if entry.depth() == 0 {
             continue;
         }
@@ -212,7 +212,7 @@ fn list_one(ctx: &Ctx, rel: &str, opts: Opts, out: &mut Vec<u8>) -> Result<(), E
         let long = if opts.long {
             let meta = entry
                 .metadata()
-                .map_err(|err| ExecError::Fail(format!("{rel}/{name}: {err}")))?;
+                .map_err(|err| ExecError::Fail(super::walk_error(ctx, &entry_rel, &err)))?;
             let sensitive = ctx.sensibles.is_sensitive(&entry_rel, meta.is_dir());
             Some(long_of(&meta, sensitive))
         } else {

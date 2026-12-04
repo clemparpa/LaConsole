@@ -78,6 +78,13 @@ pub fn run<R: BufRead, W: Write>(
         limits,
         trusted: opts.container.clone(),
     };
+    // D5.12 : formes du root sur l'hôte, la plus longue d'abord.
+    let mut roots: Vec<String> = vec![ctx.resolver.root().display().to_string()];
+    if root.is_absolute() {
+        roots.push(root.display().to_string());
+    }
+    roots.sort_by_key(|root| std::cmp::Reverse(root.len()));
+    roots.dedup();
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -90,12 +97,49 @@ pub fn run<R: BufRead, W: Write>(
             Ok(text) => handle_line(text, &ctx),
             Err(_) => denied("request is not valid UTF-8".to_string()),
         };
+        hide_root(&mut response.stderr, &roots);
         // Masquage par format (D1.9), sur la réponse complète : sortie
         // normale et messages d'erreur.
         mask_response(&mut response, &opts.secret_formats);
         serde_json::to_writer(&mut output, &response)?;
         output.write_all(b"\n")?;
         output.flush()?;
+    }
+}
+
+/// Filet de D5.12 : aucun message ne montre le chemin du root sur l'hôte.
+/// Chaque erreur est déjà écrite avec des chemins relatifs ; si une
+/// bibliothèque en glisse un absolu, le root y devient `/`, comme le voit
+/// l'agent (`pwd`). Seul stderr est concerné : stdout est le contenu des
+/// fichiers, rendu tel quel.
+fn hide_root(text: &mut String, roots: &[String]) {
+    for root in roots {
+        if root.len() < 2 || !text.contains(root.as_str()) {
+            continue;
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text.as_str();
+        while let Some(at) = rest.find(root.as_str()) {
+            let after = &rest[at + root.len()..];
+            // `/repo` ne doit pas toucher `/repository` ni `/repo.bak`, mais
+            // une phrase peut finir par `/repo.`.
+            let mut next = after.chars();
+            let boundary = match next.next() {
+                None => true,
+                Some('.') => !next.next().is_some_and(char::is_alphanumeric),
+                Some(c) => !(c.is_alphanumeric() || matches!(c, '_' | '-')),
+            };
+            out.push_str(&rest[..at]);
+            if boundary {
+                out.push('/');
+                rest = after.strip_prefix(['/', '\\']).unwrap_or(after);
+            } else {
+                out.push_str(root);
+                rest = after;
+            }
+        }
+        out.push_str(rest);
+        *text = out;
     }
 }
 
@@ -199,5 +243,25 @@ mod tests {
     fn exit_kind_is_serialized() {
         let json = serde_json::to_string(&ErrorKind::Exit).unwrap();
         assert_eq!(json, "\"exit\"");
+    }
+
+    #[test]
+    fn host_root_never_shows_in_a_message() {
+        let roots = ["/private/var/x/repo".to_string(), "/var/x/repo".to_string()];
+        let hide = |text: &str| {
+            let mut text = text.to_string();
+            hide_root(&mut text, &roots);
+            text
+        };
+        assert_eq!(
+            hide("fail: `/private/var/x/repo/src/a`: e"),
+            "fail: `/src/a`: e"
+        );
+        assert_eq!(hide("a /var/x/repo/w.txt b"), "a /w.txt b");
+        assert_eq!(hide("root: /var/x/repo."), "root: /.");
+        assert_eq!(hide("/var/x/repo"), "/");
+        assert_eq!(hide("/var/x/repository/a"), "/var/x/repository/a");
+        assert_eq!(hide("/var/x/repo.bak/a"), "/var/x/repo.bak/a");
+        assert_eq!(hide("rien"), "rien");
     }
 }

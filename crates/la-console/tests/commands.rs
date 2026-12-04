@@ -691,3 +691,47 @@ fn e2e_stream_filters_invalid_utf8_is_fail() {
         );
     }
 }
+
+/// D5.12 : aucun message ne montre le chemin du dépôt sur l'hôte.
+#[test]
+fn e2e_no_message_shows_the_host_path() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("src")).unwrap();
+    std::fs::write(dir.path().join("src/a.rs"), "a\n").unwrap();
+    let host = [
+        dir.path().display().to_string(),
+        dir.path().canonicalize().unwrap().display().to_string(),
+    ];
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = dir.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    let mut session = Session::spawn(dir.path());
+    for cmd in [
+        "cat nope/*.rs",
+        "cat w[1].txt",
+        "cat */*.rs",
+        "grep -r a .",
+        "ls locked",
+        "ls -l",
+        "cat src",
+        "echo x > src",
+        "cat ../x",
+        "pwd",
+    ] {
+        let resp = session.send(cmd);
+        let text = format!("{}{}", resp["stdout"], resp["stderr"]);
+        for host in &host {
+            assert!(!text.contains(host.as_str()), "{cmd}: {text}");
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = dir.path().join("locked");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}

@@ -668,7 +668,28 @@ pub fn expand_globs(
     }
     let mut matches = Vec::new();
     for entry in glob.walk(resolver.root()) {
-        let entry = entry.map_err(|e| ParseError::GlobIo(e.to_string()))?;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(err) => {
+                // Message sans chemin de l'hôte (D5.12) : chemin relatif et
+                // type d'erreur seulement.
+                let rel = err
+                    .path()
+                    .and_then(|path| path.strip_prefix(resolver.root()).ok())
+                    .map(crate::platform::path_to_slash)
+                    .unwrap_or_else(|| pattern.to_string());
+                let kind = std::io::Error::from(err).kind();
+                // Comme bash : un dossier absent ou illisible ne donne
+                // simplement aucune correspondance.
+                if matches!(
+                    kind,
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                ) {
+                    continue;
+                }
+                return Err(ParseError::GlobIo(format!("{rel}: {kind}")));
+            }
+        };
         let path = entry.path();
         let Ok(rel) = path.strip_prefix(resolver.root()) else {
             continue;
@@ -1168,6 +1189,37 @@ mod tests {
             expand_globs(dir.path(), "*.txt", 3),
             Err(ParseError::TooManyGlobMatches(3))
         ));
+    }
+
+    /// Comme bash : un dossier absent ou illisible ne correspond à rien ;
+    /// jamais d'erreur qui montre le chemin de l'hôte (D5.12).
+    #[test]
+    fn expand_globs_skips_missing_and_unreadable_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/a.rs"), b"a").unwrap();
+        for pattern in ["nope/*.rs", "w[1].txt", "src/nope/**/*.rs"] {
+            assert_eq!(
+                expand_globs(dir.path(), pattern, DEFAULT_MAX_GLOB_MATCHES).unwrap(),
+                Vec::<String>::new(),
+                "{pattern}"
+            );
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked = dir.path().join("locked");
+            std::fs::create_dir(&locked).unwrap();
+            std::fs::write(locked.join("x.rs"), b"x").unwrap();
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+            // Sous root, le dossier reste lisible : rien à vérifier.
+            let readable = std::fs::read_dir(&locked).is_ok();
+            let found = expand_globs(dir.path(), "*/*.rs", DEFAULT_MAX_GLOB_MATCHES);
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+            if !readable {
+                assert_eq!(found.unwrap(), vec!["src/a.rs".to_string()]);
+            }
+        }
     }
 
     #[test]

@@ -724,7 +724,7 @@ fn search_target(
     });
     let mut files: Vec<String> = Vec::new();
     for entry in walker.build() {
-        let entry = entry.map_err(|err| ExecError::Fail(format!("{rel}: {err}")))?;
+        let entry = entry.map_err(|err| ExecError::Fail(super::walk_error(ctx, rel, &err)))?;
         if entry.depth() == 0 || !entry.file_type().is_some_and(|ft| ft.is_file()) {
             continue;
         }
