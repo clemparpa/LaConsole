@@ -268,3 +268,13 @@ Statut : décisions tranchées le 2026-12-04, implémentation en cours.
   pouvait aboutir ; `ureq` est compilé sans TLS (122 crates au lieu de 212).
   Une URL avec identifiants (`user@`) est refusée. `localhost` et
   `127.0.0.1` sont deux hôtes distincts pour la règle des redirections.
+- **D5.12** (suite) : les consignes de `trusted` pour l'humain disent
+  `la-console approve --root <dépôt>` ; elles contenaient le chemin de
+  l'hôte, que le filet de stderr changeait en `--root /` et que
+  `help trusted` montrait dans stdout.
+- **D5.16** : un test vérifie que les valeurs de `test-suite` sont
+  exactement les fichiers `tests/*.rs`.
+- **D5.4** : `git-status`, `git-diff` (`--staged`, `--path`) et `git-log`
+  (`--path`, 50 commits) ; variables fixes `GIT_OPTIONAL_LOCKS=0` (pas
+  d'écriture de l'index) et `safe.directory=/work`. Limite documentée :
+  `.git` garde le contenu de tout fichier suivi, sensibles compris.

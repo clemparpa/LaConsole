@@ -73,5 +73,8 @@ avec un message clair. Il n'y a pas d'autre bac à sable (D5.7).
 - Pour une commande `writes = true`, la création ou le déplacement d'une
   zone protégée est détecté après coup, pas empêché ; la console se
   verrouille alors (D4.7).
+- Une commande `trusted` lit tout le dépôt monté, `.git` compris : un
+  fichier sensible déjà suivi par git y reste lisible dans l'historique
+  (D5.4, voir README.md).
 - Les autres risques acceptés sont listés dans le dernier état des lieux
   ([phases/etat-des-lieux/](phases/etat-des-lieux/)).

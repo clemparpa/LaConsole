@@ -282,7 +282,40 @@ trusted lint && trusted test
 - les conteneurs d'une console arrêtée brutalement sont supprimés au
   démarrage suivant.
 
+**`git` en lecture seule** (D5.4) : la console n'a pas de `git` intégré ;
+le dépôt le déclare en `trusted`, et `git` tourne dans le conteneur, `.git`
+en lecture seule (l'image doit contenir `git` ; c'est le cas de `rust:1.93`).
+Exemple tiré du `trusted.toml` de ce dépôt :
+
+```toml
+[commands.git-status]
+description = "État du dépôt git (fichiers modifiés, branche)"
+program = "git"
+args = ["status", "--short", "--branch"]
+timeout_secs = 60
+# pas d'écriture de l'index ; dépôt monté sur /work déclaré sûr
+env = { GIT_OPTIONAL_LOCKS = "0", GIT_CONFIG_COUNT = "1", GIT_CONFIG_KEY_0 = "safe.directory", GIT_CONFIG_VALUE_0 = "/work" }
+
+[commands.git-diff]
+description = "Différences non indexées (ou indexées avec --staged)"
+program = "git"
+args = ["diff", "{staged}", "--", "{path}"]
+timeout_secs = 60
+env = { GIT_OPTIONAL_LOCKS = "0", GIT_CONFIG_COUNT = "1", GIT_CONFIG_KEY_0 = "safe.directory", GIT_CONFIG_VALUE_0 = "/work" }
+arguments.staged = { type = "flag", description = "Changements indexés", args = ["--staged"] }
+arguments.path = { type = "path", description = "Limiter à un fichier ou un dossier" }
+```
+
+`git-log` (les 50 derniers commits, `--oneline`) suit le même modèle. Côté
+agent : `trusted git-status`, `trusted git-diff --staged --path src`.
+
 **À savoir** :
+
+- `.git` garde le contenu de tout fichier suivi, à toutes ses versions. Si
+  un fichier sensible a un jour été suivi, `git` peut le montrer (le
+  masquage par format n'est qu'un filet) : ne déclarez pas de commande
+  `git` dans ce cas. Un fichier sensible suivi apparaît aussi modifié dans
+  le conteneur, où il est recouvert par un fichier vide ;
 
 - les installeurs qui écrivent à la racine du projet échouent (lecture
   seule) : pnpm a besoin de `--store-dir=/home/la-console/.pnpm-store`
