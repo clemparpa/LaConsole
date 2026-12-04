@@ -231,3 +231,7 @@ Statut : décisions tranchées le 2026-12-04, implémentation en cours.
   correspondance compte comme un fichier pour décider d'afficher les noms
   (bash le passe tel quel). Le code de sortie ne change pas : un fichier
   absent ne donne pas 2, qui signifie `denied` dans la console.
+- **D5.5** : comme `ls` et `grep`, `find` masque aussi les fichiers cachés
+  sans `--all` ; `-print` est refusé comme les autres actions (la sortie
+  affiche déjà les chemins) ; `-a` est accepté (« et » implicite) ; sorties
+  triées par nom pour être stables.

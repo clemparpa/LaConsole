@@ -354,6 +354,7 @@ fn e2e_help_lists_every_command_with_all_its_syntaxes() {
         "ls [path...] --all",
         "ls [-l] [-a] [path...]",
         "pwd",
+        "find [path...] [-name P] [-iname P] [-path P] [-type f|d] [-maxdepth N] [-mindepth N] [--all]",
         "sed -n 'N[,M]p' <path...>",
         "grep <pattern> <path...>",
         "grep <pattern> <path...> --all",

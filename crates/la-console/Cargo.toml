@@ -7,6 +7,7 @@ description = "Confined fake console driven by an AI agent over a line-by-line J
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
+globset = "0.4"
 grep = "0.3"
 ignore = "0.4"
 regex = "1"

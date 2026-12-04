@@ -79,7 +79,11 @@ macOS, Linux et Windows natif.
 `help [commande]` liste les commandes et leurs syntaxes :
 
 - lecture : `cat [-n]`, `ls [-l] [-a|--all]` (plusieurs arguments : les fichiers,
-  puis un bloc `dossier:` par dossier), `pwd` (affiche `/`, le root), `head [-N]`, `tail [-N]`, `wc`, `json`, `grep` (flags
+  puis un bloc `dossier:` par dossier), `pwd` (affiche `/`, le root),
+  `find [chemin…] [-name|-iname|-path motif] [-type f|d] [-maxdepth N]
+  [-mindepth N] [--all]` (prédicats combinés par « et » ; `.gitignore` et
+  fichiers cachés respectés sauf `--all` ; fichiers sensibles omis et
+  comptés ; aucune action : `-exec`, `-delete`, `-print`… refusés), `head [-N]`, `tail [-N]`, `wc`, `json`, `grep` (flags
   usuels, `-r`, `--all`/`-a`, `--include`/`--exclude`/`--exclude-dir`,
   `-f`, `--exclude-from` ; sortie comme GNU grep : nom du fichier seulement
   s'il y en a plusieurs ou s'il vient d'un dossier, numéro de ligne avec

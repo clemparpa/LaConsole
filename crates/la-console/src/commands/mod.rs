@@ -2,6 +2,7 @@ pub mod cat;
 pub mod cut;
 pub mod echo;
 pub mod files;
+pub mod find;
 pub mod grep;
 pub mod head;
 pub mod help;
@@ -449,6 +450,14 @@ pub static COMMANDS: &[CommandSpec] = &[
         run: echo::run,
     },
     CommandSpec {
+        name: "find",
+        syntaxes: &[
+            "find [path...] [-name P] [-iname P] [-path P] [-type f|d] [-maxdepth N] [-mindepth N] [--all]",
+        ],
+        summary: "list the paths under each path (default .) that match every predicate; .gitignore and hidden files respected unless --all; sensitive entries omitted and counted; no actions (-exec, -delete, -print... refused)",
+        run: find::run,
+    },
+    CommandSpec {
         name: "grep",
         syntaxes: &[
             "grep <pattern> <path...>",
@@ -608,8 +617,8 @@ pub static COMMANDS: &[CommandSpec] = &[
 /// Depuis la phase 4, l'écriture est disponible : elle passe toujours par
 /// [`crate::write`].
 pub const AVAILABLE_COMMANDS: &[&str] = &[
-    "cat", "cut", "echo", "grep", "head", "help", "json", "ls", "mkdir", "mv", "pwd", "rm", "sed",
-    "sort", "tail", "tee", "tr", "uniq", "wc",
+    "cat", "cut", "echo", "find", "grep", "head", "help", "json", "ls", "mkdir", "mv", "pwd", "rm",
+    "sed", "sort", "tail", "tee", "tr", "uniq", "wc",
 ];
 
 pub fn is_available(name: &str) -> bool {

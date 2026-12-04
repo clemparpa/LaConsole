@@ -964,6 +964,7 @@ dependencies = [
  "cap-std",
  "clap",
  "dunce",
+ "globset",
  "grep",
  "ignore",
  "libc",
