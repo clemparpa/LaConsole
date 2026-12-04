@@ -256,9 +256,8 @@ trusted lint && trusted test
 - la préparation des volumes exige `chown` dans l'image ; la console crée
   elle-même le point de montage vide d'un volume absent du dépôt ;
 - une option facultative de la forme `--opt valeur` ne s'écrit pas encore :
-  `"--opt={x}"` est refusé, et `["--opt", "{x}"]` laisserait `--opt` seul ;
-- comme pour les autres commandes, `a; b` s'arrête au premier échec et ne
-  rend que la sortie de la dernière commande lancée.
+  `"--opt={x}"` est refusé, et `["--opt", "{x}"]` laisserait `--opt` seul
+  (D5.17, reportée).
 
 ## Règles d'écriture
 
