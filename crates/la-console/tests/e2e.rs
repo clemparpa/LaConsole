@@ -130,7 +130,6 @@ fn e2e_sed_on_stream_in_pipe() {
 }
 
 #[test]
-#[ignore = "phase 1 : écriture indisponible (D1.5), à réactiver en phase 4"]
 fn e2e_tee_copies_stream_to_file_in_pipe() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
@@ -253,7 +252,6 @@ fn e2e_max_output_bytes_truncates_stdout() {
 }
 
 #[test]
-#[ignore = "phase 1 : écriture indisponible (D1.5), à réactiver en phase 4"]
 fn e2e_help_lists_append_syntax() {
     let dir = tempfile::tempdir().unwrap();
     let mut child = common::console_command(dir.path())
@@ -264,7 +262,7 @@ fn e2e_help_lists_append_syntax() {
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = BufReader::new(child.stdout.take().unwrap());
 
-    writeln!(stdin, r#"{{"op": "exec", "cmd": "help echo"}}"#).unwrap();
+    writeln!(stdin, r#"{{"op": "exec", "cmd": "help"}}"#).unwrap();
     stdin.flush().unwrap();
 
     let mut line = String::new();
@@ -272,10 +270,9 @@ fn e2e_help_lists_append_syntax() {
     let resp: serde_json::Value = serde_json::from_str(&line).unwrap();
     assert_eq!(resp["ok"], true);
     let out = resp["stdout"].as_str().unwrap();
-    assert!(
-        out.contains("echo <text> >> <path>"),
-        "help echo missing >> syntax: {out}"
-    );
+    for syntax in ["<cmd> >> <path>", "/dev/null"] {
+        assert!(out.contains(syntax), "help missing {syntax}: {out}");
+    }
 
     drop(stdin);
     assert!(child.wait().unwrap().success());

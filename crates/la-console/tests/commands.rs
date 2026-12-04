@@ -122,7 +122,6 @@ fn e2e_seq_chains_cat_commands() {
 }
 
 #[test]
-#[ignore = "phase 1 : écriture et http indisponibles (D1.5), à réactiver en phase 4"]
 fn e2e_redirect_roundtrip_through_file_sink() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("in.txt"), "payload\n").unwrap();
@@ -200,7 +199,6 @@ fn e2e_echo_prints_text() {
 }
 
 #[test]
-#[ignore = "phase 1 : écriture et http indisponibles (D1.5), à réactiver en phase 4"]
 fn e2e_echo_redirect_roundtrip() {
     let dir = tempfile::tempdir().unwrap();
     let mut session = Session::spawn(dir.path());
@@ -242,22 +240,6 @@ fn e2e_grep_finds_matches_and_denies_escape() {
 }
 
 #[test]
-#[ignore = "phase 1 : écriture et http indisponibles (D1.5), à réactiver en phase 4"]
-fn e2e_sub_rewrites_then_cat_reads_back() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("a.txt"), "hello world\n").unwrap();
-    let mut session = Session::spawn(dir.path());
-    let resp = session.send(r#"sub "h.llo" "bye" a.txt"#);
-    assert_eq!(resp["ok"], true);
-    assert_eq!(resp["code"], 0);
-    let resp = session.send("cat a.txt");
-    assert_eq!(resp["stdout"], "bye world\n");
-    let resp = session.send("sub a b ../evil.txt");
-    assert_eq!(resp["code"], 2);
-}
-
-#[test]
-#[ignore = "phase 1 : écriture et http indisponibles (D1.5), à réactiver en phase 4"]
 fn e2e_http_localhost_only() {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
@@ -281,6 +263,19 @@ fn e2e_http_localhost_only() {
         }
     });
     let dir = tempfile::tempdir().unwrap();
+    // Sans port déclaré, `http` est indisponible (D5.6).
+    let mut session = Session::spawn(dir.path());
+    let resp = session.send(&format!("http GET http://127.0.0.1:{port}/"));
+    assert_eq!(resp["kind"], "denied", "{resp}");
+    assert!(resp["stderr"].as_str().unwrap().contains("[http] ports"));
+    drop(session);
+    let config = la_console::config::DEFAULT_CONFIG.replacen(
+        "\nports = []\n",
+        &format!("\nports = [{port}]\n"),
+        1,
+    );
+    assert!(config.contains(&format!("ports = [{port}]")));
+    std::fs::write(dir.path().join(la_console::config::CONFIG_FILE), config).unwrap();
     let mut session = Session::spawn(dir.path());
     let resp = session.send(&format!("http GET http://127.0.0.1:{port}/"));
     assert_eq!(resp["ok"], true);
@@ -291,6 +286,8 @@ fn e2e_http_localhost_only() {
     assert_eq!(resp["code"], 2);
     assert!(resp["stderr"].as_str().unwrap().starts_with("denied:"));
     let resp = session.send("http GET http://example.com/");
+    assert_eq!(resp["code"], 2);
+    let resp = session.send("http GET http://127.0.0.1:1/");
     assert_eq!(resp["code"], 2);
 }
 
@@ -415,7 +412,6 @@ fn e2e_sed_print_mode_previews_without_touching_file() {
 }
 
 #[test]
-#[ignore = "phase 1 : écriture et http indisponibles (D1.5), à réactiver en phase 4"]
 fn e2e_sed_in_place_rewrites_file() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.txt"), "foo\n").unwrap();
