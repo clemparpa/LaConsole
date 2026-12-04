@@ -290,9 +290,17 @@ fn exec_simple(
     let mut err_to_out = false;
     let mut all_to_out = false;
     let mut in_file: Option<&str> = None;
+    let mut here: Option<&str> = None;
     for redir in &cmd.redirects {
         match redir {
-            Redirect::In { path } => in_file = Some(path),
+            Redirect::In { path } => {
+                in_file = Some(path);
+                here = None;
+            }
+            Redirect::Here { body } => {
+                here = Some(body);
+                in_file = None;
+            }
             Redirect::Out { path, append } => {
                 out_file = Some((target(path)?, *append));
             }
@@ -307,10 +315,11 @@ fn exec_simple(
         }
     }
 
-    let effective_input: Vec<u8> = match in_file {
-        Some(path) if is_dev_null(path) => Vec::new(),
-        Some(path) => read_bounded(ctx, path)?,
-        None => input.to_vec(),
+    let effective_input: Vec<u8> = match (in_file, here) {
+        (_, Some(body)) => body.as_bytes().to_vec(),
+        (Some(path), None) if is_dev_null(path) => Vec::new(),
+        (Some(path), None) => read_bounded(ctx, path)?,
+        (None, None) => input.to_vec(),
     };
 
     let raw = run_with_timeout(cmd, &effective_input, ctx, quota.clone())?;
@@ -997,6 +1006,35 @@ mod tests {
         let ctx = make_ctx(resolver, Default::default(), DEFAULT_MAX_READ_BYTES);
         let node = parse_input(cmd).unwrap();
         execute(&node, &ctx)
+    }
+
+    /// D5.27 : le corps d'un here-document est l'entrée de la commande.
+    #[test]
+    fn heredoc_feeds_the_command_and_writes_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = run_cmd(&dir, "cat <<'EOF' > a.md\n# T\nl'a `b` $c\nEOF").unwrap();
+        assert_eq!(out.code, 0);
+        assert_eq!(
+            fs::read_to_string(dir.path().join("a.md")).unwrap(),
+            "# T\nl'a `b` $c\n"
+        );
+        let out = run_cmd(&dir, "cat <<'EOF' | sort | tee b.txt\nz\na\nEOF").unwrap();
+        assert_eq!(out.stdout, "a\nz\n");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("b.txt")).unwrap(),
+            "a\nz\n"
+        );
+        let out = run_cmd(&dir, "cat <<'EOF' >> a.md\nsuite\nEOF").unwrap();
+        assert_eq!(out.code, 0);
+        assert!(fs::read_to_string(dir.path().join("a.md"))
+            .unwrap()
+            .ends_with("$c\nsuite\n"));
+        // Comme bash : le here-document remplace l'entrée venue du pipe.
+        let out = run_cmd(&dir, "echo pipe | cat <<'EOF'\nhere\nEOF").unwrap();
+        assert_eq!(out.stdout, "here\n");
+        // Les règles d'écriture s'appliquent : rien hors du root.
+        let err = run_cmd(&dir, "cat <<'EOF' > ../x\nx\nEOF").unwrap_err();
+        assert!(matches!(err, ExecError::Denied(_)), "{err:?}");
     }
 
     #[test]

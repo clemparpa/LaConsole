@@ -762,3 +762,33 @@ fn e2e_trusted_messages_hide_the_host_path() {
     }
     session.close();
 }
+
+/// D5.27 : écrire un fichier Markdown par un here-document, sans jongler
+/// avec les quotes ; les fichiers sensibles, les zones protégées et
+/// `trusted` gardent leurs règles.
+#[test]
+fn e2e_heredoc_writes_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = Session::spawn(dir.path());
+    let doc = "# Titre\n\nL'apostrophe, `code`, \"quotes\", $PATH et \\n.\n";
+    let resp = session.send(&format!("cat <<'EOF' > notes.md\n{doc}EOF"));
+    assert_eq!(resp["code"], 0, "{resp}");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("notes.md")).unwrap(),
+        doc
+    );
+    for (cmd, needle) in [
+        ("cat <<'EOF' > .env\nX=1\nEOF", "sensitive"),
+        ("cat <<'EOF' > la-console.toml\nx\nEOF", "protected"),
+        ("trusted test <<'EOF'\nx\nEOF", "trusted"),
+        ("cat <<EOF > a.md\n$HOME\nEOF", "<<'EOF'"),
+    ] {
+        let resp = session.send(cmd);
+        assert_eq!(resp["kind"], "denied", "{cmd}: {resp}");
+        assert!(
+            resp["stderr"].as_str().unwrap().contains(needle),
+            "{cmd}: {resp}"
+        );
+    }
+    assert!(!dir.path().join(".env").exists());
+}

@@ -36,6 +36,16 @@ pub enum ParseError {
     UnexpectedOperator(String),
     #[error("redirection is missing a target path")]
     MissingRedirectTarget,
+    #[error("here-document: missing delimiter after '<<' (write <<'EOF', then the lines, then EOF alone on its line)")]
+    HereDocNoDelimiter,
+    #[error("here-document: no line '{0}' closes the body")]
+    HereDocUnterminated(String),
+    #[error("here-document: with an unquoted delimiter, bash would expand '$', '`' and '\\' in the body; quote the delimiter (<<'{0}') for a literal body")]
+    HereDocExpansion(String),
+    #[error("'<<-' (here-document with tab stripping) is not supported: write <<'EOF'")]
+    HereDocDash,
+    #[error("'<<<' (here-string) is not supported: write echo '...' | <cmd>")]
+    HereString,
     #[error("invalid glob pattern: {0}")]
     InvalidGlob(String),
     #[error("glob i/o error: {0}")]
@@ -80,11 +90,25 @@ pub struct Arg {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Redirect {
-    In { path: String },
-    Out { path: String, append: bool },
-    Err { path: String },
+    In {
+        path: String,
+    },
+    /// Here-document (`<<'EOF'`, D5.27) : le corps, littéral, est l'entrée.
+    Here {
+        body: String,
+    },
+    Out {
+        path: String,
+        append: bool,
+    },
+    Err {
+        path: String,
+    },
     ErrToOut,
-    All { path: String, append: bool },
+    All {
+        path: String,
+        append: bool,
+    },
 }
 
 /// Seul chemin absolu accepté dans une redirection (D5.3) : rien n'y est
@@ -215,6 +239,90 @@ enum Op {
 enum Tok {
     Word(Word),
     Op(Op),
+    /// Corps d'un here-document, rempli à la fin de la ligne qui l'ouvre.
+    HereDoc(String),
+}
+
+/// Here-document ouvert, dont le corps commence à la prochaine fin de ligne.
+struct PendingHereDoc {
+    token: usize,
+    delimiter: String,
+    quoted: bool,
+}
+
+/// Lit le délimiteur après `<<` : un mot sans espace ni opérateur. Des
+/// quotes ou un `\\` n'importe où le rendent « entre quotes » (corps
+/// littéral, comme bash) ; ils sont retirés du délimiteur.
+fn heredoc_delimiter(chars: &[char], mut i: usize) -> Result<(String, bool, usize), ParseError> {
+    while matches!(chars.get(i), Some(' ' | '\t')) {
+        i += 1;
+    }
+    let mut delimiter = String::new();
+    let mut quoted = false;
+    while let Some(&c) = chars.get(i) {
+        match c {
+            '\'' | '"' => {
+                quoted = true;
+                let len = chars[i + 1..]
+                    .iter()
+                    .position(|&q| q == c)
+                    .ok_or(ParseError::UnterminatedQuote)?;
+                delimiter.extend(&chars[i + 1..i + 1 + len]);
+                i += len + 2;
+            }
+            '\\' => {
+                quoted = true;
+                if let Some(&next) = chars.get(i + 1) {
+                    delimiter.push(next);
+                }
+                i += 2;
+            }
+            _ if c.is_whitespace() || ";|&<>()".contains(c) => break,
+            _ => {
+                delimiter.push(c);
+                i += 1;
+            }
+        }
+    }
+    if delimiter.is_empty() || delimiter.contains('\n') {
+        return Err(ParseError::HereDocNoDelimiter);
+    }
+    Ok((delimiter, quoted, i))
+}
+
+/// Lit les corps des here-documents ouverts, dans l'ordre, à partir de `i`
+/// (juste après la fin de ligne) ; rend la position après le dernier
+/// délimiteur.
+fn heredoc_bodies(
+    chars: &[char],
+    mut i: usize,
+    pending: &mut Vec<PendingHereDoc>,
+    tokens: &mut [Tok],
+) -> Result<usize, ParseError> {
+    for doc in pending.drain(..) {
+        let mut body = String::new();
+        loop {
+            if i >= chars.len() {
+                return Err(ParseError::HereDocUnterminated(doc.delimiter));
+            }
+            let end = chars[i..]
+                .iter()
+                .position(|&c| c == '\n')
+                .map_or(chars.len(), |n| i + n);
+            let line: String = chars[i..end].iter().collect();
+            i = (end + 1).min(chars.len());
+            if line == doc.delimiter {
+                break;
+            }
+            body.push_str(&line);
+            body.push('\n');
+        }
+        if !doc.quoted && body.contains(['$', '`', '\\']) {
+            return Err(ParseError::HereDocExpansion(doc.delimiter));
+        }
+        tokens[doc.token] = Tok::HereDoc(body);
+    }
+    Ok(i)
 }
 
 /// Un mot sorti du lexeur : chaque caractère avec son statut. Un caractère
@@ -306,6 +414,7 @@ fn lex(input: &str) -> Result<Vec<Tok>, ParseError> {
     // Une paire de quotes vide (`''`) forme quand même un mot.
     let mut started = false;
     let mut i = 0usize;
+    let mut pending: Vec<PendingHereDoc> = Vec::new();
     macro_rules! flush {
         () => {
             if started {
@@ -379,7 +488,7 @@ fn lex(input: &str) -> Result<Vec<Tok>, ParseError> {
             '\n' => {
                 flush!();
                 tokens.push(Tok::Op(Op::Newline));
-                i += 1;
+                i = heredoc_bodies(&chars, i + 1, &mut pending, &mut tokens)?;
             }
             _ if c.is_whitespace() => {
                 flush!();
@@ -445,8 +554,24 @@ fn lex(input: &str) -> Result<Vec<Tok>, ParseError> {
             }
             '<' => {
                 flush!();
-                tokens.push(Tok::Op(Op::In));
-                i += 1;
+                if chars.get(i + 1) == Some(&'<') {
+                    match chars.get(i + 2) {
+                        Some('<') => return Err(ParseError::HereString),
+                        Some('-') => return Err(ParseError::HereDocDash),
+                        _ => {}
+                    }
+                    let (delimiter, quoted, next) = heredoc_delimiter(&chars, i + 2)?;
+                    pending.push(PendingHereDoc {
+                        token: tokens.len(),
+                        delimiter,
+                        quoted,
+                    });
+                    tokens.push(Tok::HereDoc(String::new()));
+                    i = next;
+                } else {
+                    tokens.push(Tok::Op(Op::In));
+                    i += 1;
+                }
             }
             '{' | '}' => return Err(ParseError::UnexpectedOperator(c.to_string())),
             '(' | ')' => return Err(ParseError::SubshellParens),
@@ -459,6 +584,9 @@ fn lex(input: &str) -> Result<Vec<Tok>, ParseError> {
     }
     if started {
         tokens.push(Tok::Word(word));
+    }
+    if let Some(doc) = pending.first() {
+        return Err(ParseError::HereDocUnterminated(doc.delimiter.clone()));
     }
     Ok(tokens)
 }
@@ -529,6 +657,8 @@ impl TokenParser {
             // pipe : `2>/dev/null` (D5.3) et, pour `trusted`, `2>&1` (D3.3).
             let keeps_stdout = |r: &Redirect| match r {
                 Redirect::Err { path } => path == DEV_NULL,
+                // L'entrée de la tête du pipe (D5.27) : stdout reste au pipe.
+                Redirect::Here { .. } => idx == 0,
                 Redirect::ErrToOut => is_trusted(cmd),
                 _ => false,
             };
@@ -599,6 +729,10 @@ impl TokenParser {
                     }
                 }
                 _ => match self.peek() {
+                    Some(Tok::HereDoc(body)) => {
+                        redirects.push(Redirect::Here { body: body.clone() });
+                        self.pos += 1;
+                    }
                     Some(Tok::Word(word)) => {
                         // Comme le shell : une affectation n'existe qu'avant
                         // le nom de la commande.
@@ -1310,5 +1444,94 @@ mod tests {
             expand_globs(dir.path(), "[", DEFAULT_MAX_GLOB_MATCHES),
             Err(ParseError::InvalidGlob(_))
         ));
+    }
+
+    fn here_body(node: &Node) -> Option<String> {
+        let cmd = match node {
+            Node::Simple(cmd) => cmd,
+            Node::Pipe(cmds) => &cmds[0],
+            Node::Seq(nodes) => return here_body(&nodes[0].1),
+        };
+        cmd.redirects.iter().find_map(|r| match r {
+            Redirect::Here { body } => Some(body.clone()),
+            _ => None,
+        })
+    }
+
+    /// D5.27 : here-document littéral, comme bash avec un délimiteur entre
+    /// quotes.
+    #[test]
+    fn heredoc_body_is_literal() {
+        let node =
+            parse_input("cat <<'EOF' > a.md\n# Titre\nl'apostrophe, `code`, $x, \\n\nEOF").unwrap();
+        assert_eq!(
+            here_body(&node).unwrap(),
+            "# Titre\nl'apostrophe, `code`, $x, \\n\n"
+        );
+        let Node::Simple(cmd) = &node else { panic!() };
+        assert_eq!(cmd.argv[0].text, "cat");
+        assert!(matches!(&cmd.redirects[1], Redirect::Out { path, .. } if path == "a.md"));
+        // `"EOF"`, `\EOF` : aussi entre quotes ; espace après `<<` permis.
+        for line in ["cat << \"END\"\n$x\nEND\n", "cat <<\\END\n$x\nEND"] {
+            assert_eq!(
+                here_body(&parse_input(line).unwrap()).unwrap(),
+                "$x\n",
+                "{line:?}"
+            );
+        }
+        // Corps vide ; délimiteur sans quotes et sans caractère spécial.
+        assert_eq!(
+            here_body(&parse_input("cat <<'E'\nE").unwrap()).unwrap(),
+            ""
+        );
+        assert_eq!(
+            here_body(&parse_input("cat <<EOF\nsimple text\nEOF").unwrap()).unwrap(),
+            "simple text\n"
+        );
+    }
+
+    #[test]
+    fn heredoc_then_more_commands_and_pipes() {
+        let node = parse_input("cat <<'A' | grep x && echo ok\nx1\ny\nA\necho after").unwrap();
+        let Node::Seq(nodes) = &node else {
+            panic!("{node:?}")
+        };
+        assert_eq!(nodes.len(), 3);
+        assert_eq!(here_body(&nodes[0].1).unwrap(), "x1\ny\n");
+        let Node::Simple(last) = &nodes[2].1 else {
+            panic!()
+        };
+        assert_eq!(last.argv[1].text, "after");
+        // Une ligne qui contient le délimiteur avec autre chose ne ferme pas.
+        let node = parse_input("cat <<'A'\n A\nA \nA").unwrap();
+        assert_eq!(here_body(&node).unwrap(), " A\nA \n");
+    }
+
+    #[test]
+    fn heredoc_errors_are_clear() {
+        for (line, want) in [
+            ("cat <<'EOF'", ParseError::HereDocUnterminated("EOF".into())),
+            (
+                "cat <<'EOF'\nabc\n",
+                ParseError::HereDocUnterminated("EOF".into()),
+            ),
+            ("cat <<", ParseError::HereDocNoDelimiter),
+            ("cat << > f\nx", ParseError::HereDocNoDelimiter),
+            (
+                "cat <<EOF\n$HOME\nEOF",
+                ParseError::HereDocExpansion("EOF".into()),
+            ),
+            (
+                "cat <<EOF\na`b`\nEOF",
+                ParseError::HereDocExpansion("EOF".into()),
+            ),
+            ("cat <<-EOF\nx\nEOF", ParseError::HereDocDash),
+            ("cat <<< x", ParseError::HereString),
+        ] {
+            assert_eq!(parse_input(line), Err(want), "{line:?}");
+        }
+        // Le message dit quoi écrire.
+        let msg = ParseError::HereDocExpansion("EOF".into()).to_string();
+        assert!(msg.contains("<<'EOF'"), "{msg}");
     }
 }

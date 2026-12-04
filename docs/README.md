@@ -102,6 +102,11 @@ macOS, Linux et Windows natif.
   `-r`) ;
 - opérateurs : `|`, `&&`, `||`, `;` (ou une fin de ligne), redirection
   d'entrée `<`, `2>&1`, globs ; `#` en début de mot ouvre un commentaire ;
+- here-document (D5.27) : `cat <<'EOF' > notes.md`, puis les lignes, puis
+  `EOF` seul sur sa ligne ; le corps est littéral (ni `$`, ni `` ` ``, ni
+  `\` interprétés) et devient l'entrée de la commande (`> f`, `>> f`,
+  `| sort`…). Sans quotes (`<<EOF`), un corps qui contient `$`, `` ` `` ou
+  `\` est refusé, car bash le développerait ; `<<-` et `<<<` sont refusés ;
 - `/dev/null` : `>`, `>>`, `2>`, `&>` vers `/dev/null` jettent le flux sans
   rien écrire, `< /dev/null` donne une entrée vide ; `2>/dev/null` est permis
   devant un `|`. C'est le seul chemin de l'hôte hors du dépôt.

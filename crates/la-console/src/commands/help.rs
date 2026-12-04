@@ -67,6 +67,8 @@ writing files:
   <cmd> 2> <path>    replace the file with the errors
   <cmd> &> <path>    replace the file with output and errors
   <cmd> 2>/dev/null  drop the errors (also >, >>, &>): nothing is written
+  cat <<'EOF' > <path>   write the lines that follow, literally, up to a
+  line EOF alone (here-document; also | <cmd> or >>)
   each write is atomic: the file is replaced only once the content is complete.
   protected paths are never written: .git, la-console.toml, trusted.toml,
   .la-console/, sensitive files, declared lockfiles and [protected_files].

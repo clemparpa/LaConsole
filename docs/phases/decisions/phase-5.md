@@ -33,6 +33,7 @@ Statut : décisions tranchées le 2026-12-04, implémentation en cours.
 | D5.24 | `*` et noms cachés | ✅ tranchée |
 | D5.25 | Motif de glob invalide | ✅ tranchée |
 | D5.26 | Chemins qui commencent par `/` | ✅ tranchée |
+| D5.27 | Here-document | ✅ tranchée |
 
 ## D5.1 — Quotes et variables
 
@@ -243,6 +244,16 @@ Statut : décisions tranchées le 2026-12-04, implémentation en cours.
   `etc/passwd` du dépôt (« introuvable » s'il n'existe pas) ; un chemin
   absolu de l'hôte qui est sous le dépôt reste accepté tel quel. Les globs
   (`/src/*.rs`) et les arguments `path` de `trusted` suivent la même règle.
+
+## D5.27 — Here-document
+
+- **Contexte** : démo D5.10. Sans `<<`, écrire un long fichier Markdown
+  oblige à jongler avec les quotes ; le refus disait « redirection is
+  missing a target path ».
+- **Décision (2026-12-04)** : `<<'EOF'` accepté, corps littéral, vers un
+  fichier ou un `|`. Un délimiteur sans quotes n'est accepté que si le
+  corps ne contient ni `$`, ni `` ` ``, ni `\` (bash les développerait) ;
+  `<<-` et `<<<` reçoivent un message clair.
 
 ## Précisions d'application
 
