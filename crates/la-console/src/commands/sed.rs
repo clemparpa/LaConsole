@@ -1,9 +1,11 @@
+use super::stream::read_sources;
 use super::{collect_paths, read_bounded, write_file, Ctx, ExecError, RawOutput};
-use crate::parse::SimpleCommand;
+use crate::parse::{Arg, SimpleCommand};
 use std::sync::Arc;
 
-const USAGE: &str =
-    "sed: usage: sed [-i] s/<pat>/<repl>/[g] <path...> (without path: pipe stream only, after '|')";
+const USAGE: &str = "sed: usage: sed [-i] s/<pat>/<repl>/[g] <path...> or sed -n 'N[,M]p' <path...> (without path: pipe stream only, after '|')";
+
+const PRINT_USAGE: &str = "sed: with -n, only a line or a range of lines is supported: sed -n 'Np', sed -n 'N,Mp' (M may be $)";
 
 struct Sub {
     pattern: regex::Regex,
@@ -19,13 +21,17 @@ pub(crate) fn run(
 ) -> Result<RawOutput, ExecError> {
     let mut args = &cmd.argv[1..];
     let mut in_place = false;
+    let mut quiet = false;
     while let Some(first) = args.first() {
         if first.text == "-i" {
             in_place = true;
             args = &args[1..];
+        } else if first.text == "-n" {
+            quiet = true;
+            args = &args[1..];
         } else if first.text.starts_with('-') {
             return Err(ExecError::Fail(format!(
-                "sed: unsupported option '{}': only -i is supported",
+                "sed: unsupported option '{}': only -i and -n are supported",
                 first.text
             )));
         } else {
@@ -34,6 +40,14 @@ pub(crate) fn run(
     }
     if args.is_empty() {
         return Err(ExecError::Fail(USAGE.to_string()));
+    }
+    if quiet {
+        if in_place {
+            return Err(ExecError::Fail(
+                "sed: -i and -n cannot be combined".to_string(),
+            ));
+        }
+        return print_lines(&args[0].text, &args[1..], input, ctx);
     }
     let sub = parse_script(&args[0].text)?;
     let path_args = &args[1..];
@@ -65,6 +79,72 @@ pub(crate) fn run(
                 code = 1;
                 stderr.extend_from_slice(format!("sed: {msg}\n").as_bytes());
             }
+        }
+    }
+    Ok(RawOutput {
+        code,
+        stdout,
+        stderr,
+    })
+}
+
+/// Address of `sed -n 'N,Mp'`: a line number (from 1) or `$`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Addr {
+    Line(usize),
+    Last,
+}
+
+fn parse_addr(text: &str) -> Option<Addr> {
+    if text == "$" {
+        return Some(Addr::Last);
+    }
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    match text.parse::<usize>() {
+        Ok(0) | Err(_) => None,
+        Ok(n) => Some(Addr::Line(n)),
+    }
+}
+
+/// Parses `Np`, `N,Mp` (`N` or `M` may be `$`).
+fn parse_print(script: &str) -> Result<(Addr, Addr), ExecError> {
+    let usage = || ExecError::Fail(PRINT_USAGE.to_string());
+    let body = script.strip_suffix('p').ok_or_else(usage)?;
+    let (from, to) = match body.split_once(',') {
+        Some((from, to)) => (from, to),
+        None => (body, body),
+    };
+    Ok((
+        parse_addr(from).ok_or_else(usage)?,
+        parse_addr(to).ok_or_else(usage)?,
+    ))
+}
+
+/// `sed -n 'N,Mp' [path...]`: prints lines N to M of the input, numbered
+/// across files like GNU sed. As in GNU sed, `M < N` prints line N only.
+fn print_lines(
+    script: &str,
+    path_args: &[Arg],
+    input: &[u8],
+    ctx: &Ctx,
+) -> Result<RawOutput, ExecError> {
+    let (from, to) = parse_print(script)?;
+    let paths: Vec<&Arg> = path_args.iter().collect();
+    let (data, stderr, code) = read_sources("sed", ctx, &paths, input)?;
+    let lines: Vec<&[u8]> = data.split_inclusive(|&b| b == b'\n').collect();
+    let number = |addr: Addr| match addr {
+        Addr::Line(n) => n,
+        Addr::Last => lines.len(),
+    };
+    let first = number(from);
+    let last = number(to).max(first);
+    let mut stdout = Vec::new();
+    for line in lines.iter().take(last).skip(first.saturating_sub(1)) {
+        stdout.extend_from_slice(line);
+        if !line.ends_with(b"\n") {
+            stdout.push(b'\n');
         }
     }
     Ok(RawOutput {
@@ -360,13 +440,65 @@ mod tests {
     fn sed_unsupported_option_is_precise_fail() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("a.txt"), "x\n").unwrap();
-        for opt in ["-n", "-E", "-e", "--expression"] {
+        for opt in ["-E", "-e", "--expression", "-s"] {
             let err = run_cmd(&dir, &format!(r#"sed "{opt}" "s/a/b/" a.txt"#)).unwrap_err();
             assert!(
                 matches!(err, ExecError::Fail(ref m) if m.contains(&format!("unsupported option '{opt}'"))),
                 "opt {opt}: {err:?}"
             );
         }
+    }
+
+    #[test]
+    fn sed_n_prints_a_line_range_like_gnu_sed() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), "1\n2\n3\n").unwrap();
+        fs::write(dir.path().join("b.txt"), "4\n5").unwrap();
+        for (script, expected) in [
+            ("2p", "2\n"),
+            ("2,3p", "2\n3\n"),
+            ("3,4p", "3\n4\n"),
+            ("4,$p", "4\n5\n"),
+            ("$p", "5\n"),
+            ("$,$p", "5\n"),
+            ("3,1p", "3\n"),
+            ("9p", ""),
+            ("1,99p", "1\n2\n3\n4\n5\n"),
+        ] {
+            let out = run_cmd(&dir, &format!("sed -n '{script}' a.txt b.txt")).unwrap();
+            assert_eq!(out.stdout, expected, "{script}");
+            assert_eq!(out.code, 0);
+        }
+        let out = run_cmd(&dir, "cat a.txt | sed -n '2,$p'").unwrap();
+        assert_eq!(out.stdout, "2\n3\n");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "1\n2\n3\n"
+        );
+    }
+
+    #[test]
+    fn sed_n_rejects_other_scripts_and_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), "x\n").unwrap();
+        for script in [
+            "p", "0p", "2", "2,3", "1,p", "/x/p", "s/x/y/p", "2,3d", "1,2p;3p", "1 p",
+        ] {
+            let err = run_cmd(&dir, &format!("sed -n '{script}' a.txt")).unwrap_err();
+            assert!(
+                matches!(err, ExecError::Fail(ref m) if m.contains("with -n")),
+                "{script}: {err:?}"
+            );
+        }
+        let err = run_cmd(&dir, "sed -i -n 1p a.txt").unwrap_err();
+        assert!(matches!(err, ExecError::Fail(ref m) if m.contains("cannot be combined")));
+        assert_eq!(fs::read_to_string(dir.path().join("a.txt")).unwrap(), "x\n");
+        let out = run_cmd(&dir, "sed -n 1p nope.txt").unwrap();
+        assert_eq!(out.code, 1);
+        assert!(matches!(
+            run_cmd(&dir, "sed -n 1p ../x").unwrap_err(),
+            ExecError::Denied(_)
+        ));
     }
 
     #[test]
@@ -377,6 +509,8 @@ mod tests {
             "sed -i",
             r#"sed "s/a/b/" | grep x"#,
             r#"sed -i "s/a/b/""#,
+            "sed -n 2p",
+            "sed -n 2p | cat",
         ] {
             assert!(
                 matches!(
@@ -400,6 +534,8 @@ mod tests {
         ));
         assert!(parse_input(r#"cat a.txt | sed "s/a/b/""#).is_ok());
         assert!(parse_input(r#"sed -i "s/a/b/" a.txt"#).is_ok());
+        assert!(parse_input("cat a.txt | sed -n 2,3p").is_ok());
+        assert!(parse_input("cat a.txt | sed -n 2,3p | cat").is_ok());
     }
 
     #[test]

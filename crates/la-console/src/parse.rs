@@ -97,18 +97,18 @@ fn cmd_name(cmd: &SimpleCommand) -> Option<&str> {
 
 /// Shape of a `sed` argv relevant to the stream-position rule:
 /// `(in_place, has_path_operands)`. Mirrors the leading-flag skipping of
-/// `commands::sed::run`: only leading `-i` flags are consumed, the next word
-/// is the script, the rest are path operands.
+/// `commands::sed::run`: only leading `-i` and `-n` flags are consumed, the
+/// next word is the script, the rest are path operands.
 fn sed_args_shape(argv: &[Arg]) -> (bool, bool) {
     let mut in_place = false;
     let mut i = 1usize;
-    while i < argv.len() && argv[i].text.starts_with('-') {
-        if argv[i].text == "-i" {
-            in_place = true;
-            i += 1;
-        } else {
-            break;
+    while i < argv.len() {
+        match argv[i].text.as_str() {
+            "-i" => in_place = true,
+            "-n" => {}
+            _ => break,
         }
+        i += 1;
     }
     (in_place, argv.len() > i + 1)
 }

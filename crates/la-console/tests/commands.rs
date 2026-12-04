@@ -434,7 +434,8 @@ fn e2e_sed_unsupported_forms_are_precise_fail_errors() {
         (r#"sed "s/a/b/i" a.txt"#, "unsupported flag 'i'"),
         (r#"sed "2d" a.txt"#, "unsupported command '2'"),
         (r#"sed "s/a/b/;s/c/d/" a.txt"#, "multi-command"),
-        (r#"sed -n "s/a/b/" a.txt"#, "unsupported option '-n'"),
+        (r#"sed -n "s/a/b/" a.txt"#, "with -n, only a line"),
+        (r#"sed -E "s/a/b/" a.txt"#, "unsupported option '-E'"),
     ];
     for (cmd, expected) in cases {
         let resp = session.send(cmd);

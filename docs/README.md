@@ -82,7 +82,7 @@ macOS, Linux et Windows natif.
   usuels, `-r`, `--all`/`-a`, `--include`/`--exclude`/`--exclude-dir`,
   `-f`, `--exclude-from`) ;
 - filtres de flux : `sort [-rnu]`, `uniq`, `cut`, `tr`, `sed s///` (affiche le
-  résultat, ne modifie rien) ;
+  résultat, ne modifie rien), `sed -n 'N,Mp'` (plage de lignes) ;
 - `echo <texte>` ;
 - écriture (phase 4) : redirections `>`, `>>`, `2>`, `&>`, `sed -i s///`,
   `… | tee <fichier>`, `mkdir [-p]`, `mv <src> <dst>` ou
