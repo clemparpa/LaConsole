@@ -46,15 +46,23 @@ pub(crate) fn run(
     let names = collect_names(ctx, positional.iter().copied())?;
     let mut stderr = names.notice("ls");
     let mut code = u16::from(names.has_unmatched());
+    // Comme sous bash, un glob sans correspondance reste un argument : il
+    // compte pour décider d'afficher les en-têtes.
+    let operands = names.list.len() + names.unmatched.len();
     let mut paths = names.list;
     if positional.is_empty() {
         paths.push(".".to_string());
     }
+    // Comme GNU ls (D5.14) : les arguments sont triés, les fichiers d'abord,
+    // puis un bloc par dossier.
+    paths.sort();
 
-    let mut stdout = Vec::new();
+    let mut files: Vec<Entry> = Vec::new();
+    let mut dirs: Vec<(String, Vec<Entry>)> = Vec::new();
     for path in &paths {
-        match list_one(ctx, path, opts, &mut stdout) {
-            Ok(()) => {}
+        match classify(ctx, path, opts) {
+            Ok(Listed::File(entry)) => files.push(entry),
+            Ok(Listed::Dir(entries)) => dirs.push((path.clone(), entries)),
             Err(ExecError::Denied(msg)) => return Err(ExecError::Denied(msg)),
             Err(ExecError::Limit(msg)) => return Err(ExecError::Limit(msg)),
             Err(ExecError::Fail(msg)) => {
@@ -62,6 +70,18 @@ pub(crate) fn run(
                 stderr.extend_from_slice(format!("ls: {msg}\n").as_bytes());
             }
         }
+    }
+    let mut stdout = Vec::new();
+    write_entries(&mut stdout, &files);
+    let headers = operands > 1;
+    for (dir, entries) in &dirs {
+        if headers {
+            if !stdout.is_empty() {
+                stdout.push(b'\n');
+            }
+            stdout.extend_from_slice(format!("{dir}:\n").as_bytes());
+        }
+        write_entries(&mut stdout, entries);
     }
     Ok(RawOutput {
         code,
@@ -72,6 +92,16 @@ pub(crate) fn run(
 
 fn unrecognized(opt: &str) -> ExecError {
     ExecError::Fail(format!("ls: unrecognized option '{opt}'"))
+}
+
+/// A name, with its `-l` details when asked.
+type Entry = (String, Option<Long>);
+
+/// What an operand of `ls` gives: itself (a file), or its entries (a
+/// directory).
+enum Listed {
+    File(Entry),
+    Dir(Vec<Entry>),
 }
 
 /// One line of `ls -l`: what is shown of an entry. Never the owner, never
@@ -132,7 +162,7 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 
 /// Writes the entries, one per line; with `-l`, sizes are right-aligned on
 /// the widest one.
-fn write_entries(out: &mut Vec<u8>, entries: &[(String, Option<Long>)]) {
+fn write_entries(out: &mut Vec<u8>, entries: &[Entry]) {
     let width = entries
         .iter()
         .filter_map(|(_, long)| long.as_ref()?.detail.as_ref())
@@ -154,7 +184,7 @@ fn write_entries(out: &mut Vec<u8>, entries: &[(String, Option<Long>)]) {
     }
 }
 
-fn list_one(ctx: &Ctx, rel: &str, opts: Opts, out: &mut Vec<u8>) -> Result<(), ExecError> {
+fn classify(ctx: &Ctx, rel: &str, opts: Opts) -> Result<Listed, ExecError> {
     // `ls` n'affiche que des noms, jamais de contenu : un fichier, même
     // sensible, est affiché sans être ouvert (D1.4). Un dossier passe par le
     // point d'accès unique ; entrer dans un dossier sensible est refusé.
@@ -168,18 +198,14 @@ fn list_one(ctx: &Ctx, rel: &str, opts: Opts, out: &mut Vec<u8>) -> Result<(), E
         let long = opts
             .long
             .then(|| long_of(meta, ctx.sensibles.is_sensitive(rel, meta.is_dir())));
-        vec![(rel.to_string(), long)]
+        Listed::File((rel.to_string(), long))
     };
     if !meta.is_dir() {
-        write_entries(out, &single(&meta));
-        return Ok(());
+        return Ok(single(&meta));
     }
     let target = match open_read(ctx, rel)? {
         Opened::Dir(target) => target,
-        Opened::File(_) => {
-            write_entries(out, &single(&meta));
-            return Ok(());
-        }
+        Opened::File(_) => return Ok(single(&meta)),
     };
     let all = opts.all;
     let mut walker = ignore::WalkBuilder::new(&target);
@@ -193,7 +219,7 @@ fn list_one(ctx: &Ctx, rel: &str, opts: Opts, out: &mut Vec<u8>) -> Result<(), E
         .git_ignore(!all)
         .git_global(!all)
         .git_exclude(!all);
-    let mut entries: Vec<(String, Option<Long>)> = Vec::new();
+    let mut entries: Vec<Entry> = Vec::new();
     for entry in walker.build() {
         let entry = entry.map_err(|err| ExecError::Fail(super::walk_error(ctx, rel, &err)))?;
         if entry.depth() == 0 {
@@ -227,8 +253,7 @@ fn list_one(ctx: &Ctx, rel: &str, opts: Opts, out: &mut Vec<u8>) -> Result<(), E
         }
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
-    write_entries(out, &entries);
-    Ok(())
+    Ok(Listed::Dir(entries))
 }
 
 #[cfg(test)]
@@ -437,5 +462,44 @@ mod tests {
         assert_eq!(out.stdout, "-l\n");
         let err = run_cmd(&dir, "ls -lR").unwrap_err();
         assert!(matches!(err, ExecError::Fail(m) if m.contains("'-R'")));
+    }
+
+    /// D5.14 : comme un shell, les fichiers d'abord, puis un bloc par
+    /// dossier, précédé d'une ligne vide et de l'en-tête `dossier:`.
+    #[test]
+    fn several_operands_list_files_then_one_block_per_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("src/sub")).unwrap();
+        fs::create_dir(dir.path().join("docs")).unwrap();
+        fs::create_dir(dir.path().join("vide")).unwrap();
+        fs::write(dir.path().join("src/a.rs"), b"").unwrap();
+        fs::write(dir.path().join("src/sub/b.rs"), b"").unwrap();
+        fs::write(dir.path().join("docs/x.md"), b"").unwrap();
+        fs::write(dir.path().join("z.txt"), b"").unwrap();
+        for (cmd, expected) in [
+            ("ls src", "a.rs\nsub\n"),
+            ("ls src docs", "docs:\nx.md\n\nsrc:\na.rs\nsub\n"),
+            ("ls z.txt src", "z.txt\n\nsrc:\na.rs\nsub\n"),
+            ("ls src/*", "src/a.rs\n\nsrc/sub:\nb.rs\n"),
+            ("ls src vide", "src:\na.rs\nsub\n\nvide:\n"),
+            ("ls src src", "src:\na.rs\nsub\n\nsrc:\na.rs\nsub\n"),
+        ] {
+            let out = run_cmd(&dir, cmd).unwrap();
+            assert_eq!(out.stdout, expected, "{cmd}");
+            assert_eq!(out.code, 0, "{cmd}");
+        }
+        // Un argument absent compte, comme sous bash.
+        let out = run_cmd(&dir, "ls nope src").unwrap();
+        assert_eq!(out.code, 1);
+        assert_eq!(out.stdout, "src:\na.rs\nsub\n");
+        assert!(out.stderr.contains("nope"));
+        let out = run_cmd(&dir, "ls *.none src").unwrap();
+        assert_eq!(out.stdout, "src:\na.rs\nsub\n");
+        // `-l` : les fichiers alignés ensemble.
+        fs::write(dir.path().join("big.txt"), vec![b'x'; 100]).unwrap();
+        let out = run_cmd(&dir, "ls -l z.txt big.txt").unwrap();
+        let lines: Vec<&str> = out.stdout.lines().collect();
+        assert!(lines[0].starts_with("- 100 "), "{}", out.stdout);
+        assert!(lines[1].starts_with("-   0 "), "{}", out.stdout);
     }
 }
