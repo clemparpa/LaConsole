@@ -125,7 +125,8 @@ Aucun message ne montre le chemin du dépôt sur l'hôte (D5.12) : les erreurs
 citent des chemins relatifs, et le root y apparaît comme `/`, comme pour
 `pwd`. Comme sous bash, un glob qui traverse un dossier absent ou illisible
 n'y trouve simplement rien, et `*` ou `**` ne trouvent pas les noms cachés
-(il faut `.*` ou `.git/*`, D5.24) ; `./*.txt` donne `./a.txt`.
+(il faut `.*` ou `.git/*`, D5.24) ; `./*.txt` donne `./a.txt` ; un mot
+qui n'est pas un motif valide (`[`) est un nom littéral (D5.25).
 
 `trusted <nom> [--arg valeur…]` lance une commande du projet (section
 suivante) ; `help trusted` les liste.

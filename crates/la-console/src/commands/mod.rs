@@ -822,7 +822,17 @@ fn collect<'a>(
             paths.globbed.push(false);
             continue;
         }
-        let matches = expand_globs(ctx.resolver.root(), &arg.text, ctx.limits.max_glob_matches)
+        let matches =
+            match expand_globs(ctx.resolver.root(), &arg.text, ctx.limits.max_glob_matches) {
+                // Comme bash (D5.25) : un motif invalide (`[`) est un nom
+                // littéral, contrôlé à l'ouverture comme les autres.
+                Err(crate::parse::ParseError::InvalidGlob(_)) => {
+                    paths.list.push(arg.text.clone());
+                    paths.globbed.push(false);
+                    continue;
+                }
+                other => other,
+            }
             .map_err(|err| match err {
                 crate::parse::ParseError::TooManyGlobMatches(_) => {
                     ExecError::Limit(err.to_string())
@@ -1231,6 +1241,23 @@ mod tests {
                 "{cmd}"
             );
         }
+    }
+
+    /// D5.25 : un motif invalide est un nom littéral, comme sous bash.
+    #[test]
+    fn invalid_glob_is_a_literal_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = run_cmd(&dir, "cat [").unwrap();
+        assert_eq!(out.code, 1);
+        assert!(out.stderr.contains("cat: [:"), "{}", out.stderr);
+        fs::write(dir.path().join("["), b"crochet\n").unwrap();
+        assert_eq!(run_cmd(&dir, "cat [").unwrap().stdout, "crochet\n");
+        assert_eq!(run_cmd(&dir, "ls [").unwrap().stdout, "[\n");
+        assert_eq!(run_cmd(&dir, "grep -c c [").unwrap().stdout, "1\n");
+        assert!(matches!(
+            run_cmd(&dir, "cat ../["),
+            Err(ExecError::Denied(_))
+        ));
     }
 
     /// Un glob préfixé `./` (D5.24) ne contourne pas les fichiers sensibles.
