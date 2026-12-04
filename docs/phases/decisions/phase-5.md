@@ -1,0 +1,184 @@
+# Décisions — phase 5 (Confort)
+
+Référence : [état des lieux 05](../etat-des-lieux/05-avant-phase-5.md),
+[spec des phases](../README.md#phase-5--confort).
+
+Statut : décisions tranchées le 2026-12-04, implémentation non commencée.
+
+| # | Sujet | Statut |
+|---|---|---|
+| D5.1 | Quotes et variables | ✅ tranchée |
+| D5.2 | `;` et `\|\|` | ✅ tranchée |
+| D5.3 | Options usuelles | ✅ tranchée |
+| D5.4 | `git` en lecture seule | ✅ tranchée |
+| D5.5 | `find` | ✅ tranchée |
+| D5.6 | `http` : client et ports | ✅ tranchée |
+| D5.7 | Backend Seatbelt pour macOS | ✅ tranchée |
+| D5.8 | `spec/`, `ROADMAP.md`, `AGENTS.md` | ✅ tranchée |
+| D5.9 | Licence | ✅ tranchée |
+| D5.10 | Projet de la démo de sortie | ✅ tranchée |
+| D5.11 | Outils Read et Edit du harness (D4.2) | ✅ tranchée |
+| D5.12 | Chemin de l'hôte dans un message d'erreur | ✅ tranchée |
+| D5.13 | Sortie de `grep` sur l'entrée standard | ✅ tranchée |
+| D5.14 | `ls` sur plusieurs dossiers | ✅ tranchée |
+| D5.15 | Tests ignorés depuis la phase 1 | ✅ tranchée |
+| D5.16 | Nom du fichier de tests du conteneur | ✅ tranchée |
+| D5.17 | Option facultative dans `trusted.toml` (D3.11) | ✅ tranchée (reportée) |
+| D5.18 | Phase 6 dans le plan | ✅ tranchée |
+| D5.19 | `\|` dans un motif `grep` | ✅ tranchée |
+| D5.20 | Fusion de la PR #48 | ✅ tranchée |
+
+## D5.1 — Quotes et variables
+
+- **Contexte** : deux lexeurs (un maison pour les opérateurs, `shell-words`
+  pour les quotes) qui divergent ; `'it'\''s'` refusé ; `\` hors quotes
+  sans effet ; glob développé même entre quotes ; tout `$` refusé, même
+  entre quotes simples.
+- **Options** : POSIX avec `$` refusé ; POSIX avec quelques variables
+  fournies par la console ; garder l'existant.
+- **Décision (2026-12-04)** : un seul lexeur conforme au shell POSIX :
+  - quotes simples littérales (`'$x'` donne `$x`) ;
+  - `\` échappe hors quotes, et devant `"`, `\`, `$` entre quotes doubles ;
+  - glob entre quotes (ou échappé) littéral ;
+  - hors quotes simples, `$` reste refusé : aucune variable.
+
+## D5.2 — `;` et `||`
+
+- **Contexte** : `;` se comporte comme `&&` ; `||` refusé. Ni l'un ni
+  l'autre n'ajoute de capacité : tout est faisable en plusieurs requêtes,
+  chaque commande reste contrôlée, la ligne entière est vérifiée avant de
+  partir.
+- **Décision (2026-12-04)** :
+  - `;` continue après un échec ordinaire ; stdout et stderr de toutes les
+    commandes lancées sont cumulés (dans la limite de sortie), le code est
+    celui de la dernière ;
+  - `||` ajouté : la commande de droite ne part que si celle de gauche
+    échoue ;
+  - `&&` cumule aussi les sorties ;
+  - un refus de sécurité (`denied`) ou le verrouillage (D4.7) arrête toute
+    la ligne, quel que soit l'opérateur.
+
+## D5.3 — Options usuelles
+
+- **Décision (2026-12-04)** : ajouter
+  - `head -N`, `tail -N` ;
+  - `sort -u`, `-r`, `-n` (et leurs combinaisons) ;
+  - `sed -n 'a,bp'` (plage de lignes) ;
+  - `cat -n` ;
+  - `ls -l` : type, taille, date, sans propriétaire ;
+  - `pwd` : affiche `/` (le root), jamais le chemin de l'hôte ;
+  - `2>/dev/null` (et `>/dev/null`) : sortie jetée, rien n'est écrit.
+
+## D5.4 — `git` en lecture seule
+
+- **Options** : par `trusted` ; `git` intégré limité (gix, chemins
+  sensibles filtrés) ; pas de `git`.
+- **Décision (2026-12-04)** : par `trusted`. Pas de `git` intégré à la
+  console. Exemples (`git-status`, `git-diff`, `git-log`) dans
+  `trusted.toml` de ce dépôt et dans la doc ; la commande tourne dans le
+  conteneur, `.git` en lecture seule.
+
+## D5.5 — `find`
+
+- **Décision (2026-12-04)** : sous-ensemble.
+  - Prédicats : `-name`, `-iname`, `-path`, `-type f|d`, `-maxdepth`,
+    `-mindepth`.
+  - `.gitignore` respecté sauf `--all`, comme `ls` et `grep`.
+  - Fichiers sensibles omis, avec un compteur.
+  - Aucune action : `-exec`, `-delete` et les autres refusés.
+
+## D5.6 — `http` : client et ports
+
+- **Contexte** : `http` joint `localhost` sur l'hôte, pas les conteneurs.
+  Le client actuel suit le proxy système (défaut de l'état des lieux 05).
+- **Décision (2026-12-04)** :
+  - `http` disponible seulement si `la-console.toml` déclare des ports
+    (`[http] ports = [...]`) ; sans déclaration, indisponible ;
+  - hôtes : `localhost`, `127.0.0.1`, `[::1]` ; redirection vers un autre
+    port ou un autre hôte refusée ;
+  - proxy toujours ignoré ;
+  - `ureq` remplace `reqwest`.
+
+## D5.7 — Backend Seatbelt pour macOS
+
+- **Décision (2026-12-04)** : non. Un seul backend, le conteneur (phase 2).
+  Sans moteur, `trusted` reste refusé avec un message clair.
+
+## D5.8 — `spec/`, `ROADMAP.md`, `AGENTS.md`
+
+- **Décision (2026-12-04)** : `docs/` fait foi. `spec/` et `ROADMAP.md`
+  supprimés (l'historique git les garde) ; ce qui est encore vrai migre
+  dans `docs/` ; `AGENTS.md` réécrit, il renvoie à `docs/`.
+
+## D5.9 — Licence
+
+- **Décision (2026-12-04)** : `MIT OR Apache-2.0`, comme le déclare déjà
+  `Cargo.toml` : ajout de `LICENSE-MIT` et `LICENSE-APACHE`.
+
+## D5.10 — Projet de la démo de sortie
+
+- **Décision (2026-12-04)** : ce dépôt. Une tâche réelle sur LaConsole,
+  faite par un agent à travers la console seule ; le journal des refus est
+  relu avec l'humain.
+
+## D5.11 — Outils Read et Edit du harness (D4.2)
+
+- **Décision (2026-12-04)** : phase 6 dédiée, après la phase 5, avec son
+  propre état des lieux et ses décisions.
+
+## D5.12 — Chemin de l'hôte dans un message d'erreur
+
+- **Contexte** : un nom de fichier avec `[ ]` (`cat 'w[1].txt'`) donne une
+  erreur de glob qui contient le chemin absolu du repo sur l'hôte.
+- **Décision (2026-12-04)** : corriger ; aucun message ne montre un chemin
+  de l'hôte. Avec D5.1, ce nom entre quotes est de plus lu littéralement.
+
+## D5.13 — Sortie de `grep` sur l'entrée standard
+
+- **Contexte** : `cat f | grep x` donne `(stdin):1:x`, `grep -c` donne
+  `(stdin):1`.
+- **Décision (2026-12-04)** : même sortie que `grep` sous bash : la ligne
+  seule, le nombre seul. Le comportement exact (fichier unique, plusieurs
+  fichiers, `-n`) est aligné sur GNU grep et couvert par des tests.
+
+## D5.14 — `ls` sur plusieurs dossiers
+
+- **Décision (2026-12-04)** : comme un shell : fichiers d'abord, puis un
+  bloc par dossier, précédé d'une ligne vide et de l'en-tête `dossier:`.
+
+## D5.15 — Tests ignorés depuis la phase 1
+
+- **Décision (2026-12-04)** : réactiver ou réécrire ceux qui ont encore un
+  sens (`tee`, redirections, `sed -i`, `http` avec D5.6) ; supprimer ceux
+  de `sub`.
+
+## D5.16 — Nom du fichier de tests du conteneur
+
+- **Décision (2026-12-04)** : `tests/phase2_trusted.rs` devient
+  `tests/conteneur.rs`. Le nom est cité dans `trusted.toml`
+  (`test-suite`) : nouvelle approbation par l'humain.
+
+## D5.17 — Option facultative dans `trusted.toml` (D3.11)
+
+- **Décision (2026-12-04)** : reportée ; deux commandes (`test` et
+  `test-suite`) restent le contournement.
+
+## D5.18 — Phase 6 dans le plan
+
+- **Décision (2026-12-04)** : la phase 6 (outils Read et Edit du harness,
+  D5.11) est ajoutée à `docs/phases/README.md` ; l'état des lieux final
+  devient `07-final.md`, après la phase 6.
+
+## D5.19 — `\|` dans un motif `grep`
+
+- **Contexte** : sous bash, `grep 'a\|b'` (« ou » en syntaxe de base, BRE)
+  marche ; la console ne connaît que la syntaxe étendue (`grep -E 'a|b'`)
+  et ne trouve rien, sans prévenir.
+- **Décision (2026-12-04)** : on garde la syntaxe étendue seule. Un motif
+  qui contient `\|` reçoit un message clair qui indique la forme
+  `grep -E 'a|b'`.
+
+## D5.20 — Fusion de la PR #48
+
+- **Décision (2026-12-04)** : la PR #48 sera fusionnée dans `main` quand
+  l'humain le dira. D'ici là, tout le travail reste sur `refondation`.

@@ -3,8 +3,9 @@
 Référence : [état des lieux 04](../etat-des-lieux/04-avant-phase-4.md),
 [spec des phases](../README.md#phase-4--modifier).
 
-Statut : décisions tranchées le 2026-12-03, implémentées (voir la fin du
-document) ; démo de sortie automatisée, en attente de la CI.
+Statut : décisions tranchées et implémentées le 2026-12-03. **Phase close
+le 2026-12-03** (voir « Vérifications avant la clôture » à la fin du
+document).
 
 | # | Sujet | Statut |
 |---|---|---|
@@ -145,6 +146,10 @@ tests réels du conteneur sur Docker Desktop pour D4.7 et D4.8) :
 | D4.3 | `f6ad760` | `mkdir`, `mv`, `rm` ; `Resolver::resolve_entry` |
 | D4.7 | `0e25d59` | `writes = true` : montage et détection |
 | D4.8 | `b16e0fb` | démo de sortie (sans moteur, et avec moteur) |
+| D4.7 | `34614fe` | `writes = true` sous Windows (`platform::link_info`) |
+| — | `637d5bf` | `trusted.toml` : commande `fmt-fix` (`writes = true`) |
+| D4.7 | `ad61db6` | verrouillage de la console après une zone touchée |
+| D4.7 | `a41582c` | identité d'une zone : type et `ctime`, en plus de l'inode |
 
 ### Constats de l'implémentation
 
@@ -165,12 +170,15 @@ tests réels du conteneur sur Docker Desktop pour D4.7 et D4.8) :
   Six parcours du repo par lancement (zones protégées et sensibles avant
   et après, liens durs, recouvrement des sensibles) : à regrouper si un
   gros repo le rend lent.
-- **Windows** : l'écriture sera vérifiée par les tests de la CI (sans
-  moteur), pas encore lancée ; `writes = true` branché (liens durs et
-  identités par `platform::link_info`), à tester avec un moteur.
-- **Ce dépôt** : son `trusted.toml` n'a pas de commande `writes = true`.
-  En ajouter une (par exemple `fmt-fix`) changerait le manifeste approuvé,
-  donc demanderait une nouvelle approbation par l'humain.
+- **Windows** : l'écriture est vérifiée par les tests de la CI (sans
+  moteur) ; `writes = true` branché (liens durs et identités par
+  `platform::link_info`), à tester avec un moteur.
+- **Identité d'une zone** : l'inode seul ne suffit pas, Linux réutilise
+  aussitôt le numéro d'un fichier supprimé (vu dans la CI Ubuntu). S'y
+  ajoutent le type et, sous Unix, la `ctime` des fichiers et des liens ; pas
+  celle des dossiers, que Docker Desktop change en les montant.
+- **Ce dépôt** : `fmt-fix` (`writes = true`) ajouté à `trusted.toml` et
+  approuvé par l'humain.
 
 ### Démo de sortie
 
@@ -189,3 +197,22 @@ tests réels du conteneur sur Docker Desktop pour D4.7 et D4.8) :
   l'humain. Par le protocole : `sed -i` désformate `protected.rs` ;
   `trusted fmt` → `kind: exit` avec le diff ; `trusted fmt-fix` → ok ;
   `trusted fmt` → ok ; fichier identique au commit, aucune zone touchée.
+
+### Vérifications avant la clôture (2026-12-03)
+
+- CI de PR (#48, run `47207145317`, commit `a41582c`) verte : fmt, clippy,
+  deny + audit, tests sur Linux, macOS et Windows, job `container`. Le job
+  macOS a été relancé une fois (aucune machine GitHub disponible, sans
+  rapport avec le code).
+- En local (macOS) : 571 tests verts, 7 ignorés ; tests réels du conteneur
+  verts sur Docker Desktop.
+- Critères de sortie : correction d'un test rouge de bout en bout sur macOS
+  (avec moteur) et dans la CI Windows (sans moteur, D4.8) ; aucune
+  écriture sur une zone protégée n'aboutit, par aucune commande de la
+  console. Exception bornée : une commande `writes = true` peut créer ou
+  déplacer une zone ; c'est détecté, et la console se verrouille.
+- Test instable connu : `container_stops_by_itself_when_the_console_is_killed`
+  échoue parfois en local sous forte charge (délai), passe seul et en CI.
+- **Reporté par l'humain** : nightly (mutation), Rancher Desktop, tests
+  Windows avec un moteur, outils Read et Edit du harness (D4.2).
+- État des lieux suivant : `docs/phases/etat-des-lieux/05-avant-phase-5.md`.
