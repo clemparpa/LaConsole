@@ -305,3 +305,9 @@ Statut : décisions tranchées le 2026-12-04, implémentation en cours.
   (`--path`, 50 commits) ; variables fixes `GIT_OPTIONAL_LOCKS=0` (pas
   d'écriture de l'index) et `safe.directory=/work`. Limite documentée :
   `.git` garde le contenu de tout fichier suivi, sensibles compris.
+- **D5.1** (suite, démo D5.10) : comme bash, un `$` qui n'ouvre aucune
+  expansion est littéral (`grep -c "^$" f`, `grep ^$ f`) ; `$nom`, `${`,
+  `$(`, les paramètres spéciaux, `$'…'` et `$"…"` restent refusés.
+- **Démo D5.10** : un test (`own_process_is_alive`) échouait parfois dans le
+  conteneur : un pid hors de la plage `i32` était lu par `kill` comme un
+  groupe de processus. Un tel pid est désormais « absent » sans appel.

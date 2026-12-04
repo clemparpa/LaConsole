@@ -399,14 +399,28 @@ impl Word {
     }
 }
 
+/// Vrai si un `$` suivi de `next` ouvrirait une expansion sous bash (nom,
+/// paramètre spécial, `${`, `$(`, et hors quotes `$'…'` ou `$"…"`) : refusé.
+/// Sinon (`^$`, `"a$"`, `$ `), le `$` est littéral, comme sous bash.
+fn starts_expansion(next: Option<char>, in_double_quotes: bool) -> bool {
+    match next {
+        None => false,
+        Some(c) if c.is_ascii_alphanumeric() => true,
+        Some('_' | '{' | '(' | '@' | '*' | '#' | '?' | '$' | '!' | '-') => true,
+        Some('\'' | '"') => !in_double_quotes,
+        Some(_) => false,
+    }
+}
+
 /// Découpe la ligne en mots et opérateurs, comme le shell POSIX :
 ///
 /// - entre quotes simples, tout est littéral ;
 /// - entre quotes doubles, `\` n'échappe que `"`, `\`, `$`, `` ` `` et la
-///   fin de ligne ; `$` et `` ` `` non échappés sont refusés ;
+///   fin de ligne ; `` ` `` et un `$` qui ouvrirait une expansion sont
+///   refusés ;
 /// - hors quotes, `\` rend littéral le caractère suivant ;
-/// - `$` et `` ` `` hors quotes sont refusés : aucune variable, aucune
-///   substitution.
+/// - `` ` `` et un `$` qui ouvrirait une expansion sont refusés : aucune
+///   variable, aucune substitution ; un autre `$` (`^$`) est littéral.
 fn lex(input: &str) -> Result<Vec<Tok>, ParseError> {
     let chars: Vec<char> = input.chars().collect();
     let mut tokens = Vec::new();
@@ -467,7 +481,9 @@ fn lex(input: &str) -> Result<Vec<Tok>, ParseError> {
                                 i += 1;
                             }
                         },
-                        Some('$') => return Err(ParseError::Dollar),
+                        Some('$') if starts_expansion(chars.get(i + 1).copied(), true) => {
+                            return Err(ParseError::Dollar)
+                        }
                         Some('`') => return Err(ParseError::Backticks),
                         Some(&c) => {
                             word.chars.push((c, true));
@@ -477,7 +493,16 @@ fn lex(input: &str) -> Result<Vec<Tok>, ParseError> {
                 }
             }
             '`' => return Err(ParseError::Backticks),
-            '$' => return Err(ParseError::Dollar),
+            '$' if starts_expansion(chars.get(i + 1).copied(), false) => {
+                return Err(ParseError::Dollar)
+            }
+            // `$` qui n'ouvre aucune expansion (`^$`, `a$ b`) : littéral,
+            // comme bash.
+            '$' => {
+                started = true;
+                word.chars.push(('$', true));
+                i += 1;
+            }
             // Commentaire (D5.21) : `#` en début de mot, jusqu'à la fin de
             // la ligne.
             '#' if !started => {
@@ -1084,7 +1109,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_every_dollar_outside_single_quotes() {
+    fn rejects_every_expansion_outside_single_quotes() {
         for input in [
             "echo $?",
             "echo $0",
@@ -1092,12 +1117,32 @@ mod tests {
             "ls $ROOT",
             "ls ${ROOT}",
             "ls $(ROOT)",
+            "echo $_x",
+            "echo $'a'",
+            "echo $\"a\"",
             "echo \"$x\"",
-            "echo \"a$\"",
-            "echo a$",
+            "echo \"$(x)\"",
+            "echo \"a$-\"",
         ] {
             assert_eq!(parse(input), Err(ParseError::Dollar), "{input}");
         }
+    }
+
+    /// Démo D5.10 : comme bash, un `$` qui n'ouvre aucune expansion est
+    /// littéral (`grep -c "^$" f`).
+    #[test]
+    fn dollar_without_expansion_is_literal() {
+        assert_eq!(words("grep -c \"^$\" f"), ["grep", "-c", "^$", "f"]);
+        assert_eq!(words("grep ^$ f"), ["grep", "^$", "f"]);
+        assert_eq!(words("echo a$ \"b$ c\" $"), ["echo", "a$", "b$ c", "$"]);
+        let Node::Pipe(cmds) = parse("echo a$|cat").unwrap() else {
+            panic!()
+        };
+        assert_eq!(cmds[0].argv[1].text, "a$");
+        let Node::Simple(cmd) = parse("ls *$").unwrap() else {
+            panic!()
+        };
+        assert!(cmd.argv[1].glob);
     }
 
     #[test]

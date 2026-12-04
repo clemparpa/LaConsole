@@ -124,9 +124,10 @@ Quotes et échappements suivent le shell POSIX (D5.1) : entre quotes
 simples tout est littéral (`'it'\''s'`, `'$x'`) ; entre quotes doubles, `\`
 n'échappe que `"`, `\`, `$` et `` ` `` ; hors quotes, `\` rend littéral le
 caractère suivant (`a\ b`). Un glob entre quotes ou échappé est un nom
-littéral (`cat 'w[1].txt'`). Il n'existe aucune variable : `$` et `` ` `` hors
-quotes simples (et non échappés) sont refusés, comme les parenthèses et les
-accolades nues. Une affectation (`NOM=valeur`) n'est refusée qu'avant le nom
+littéral (`cat 'w[1].txt'`). Il n'existe aucune variable : hors quotes simples
+(et non échappés), `` ` `` et un `$` qui ouvrirait une expansion (`$x`,
+`${`, `$(`, `$?`…) sont refusés, comme les parenthèses et les accolades
+nues ; un autre `$` est littéral, comme sous bash (`grep -c "^$" f`). Une affectation (`NOM=valeur`) n'est refusée qu'avant le nom
 de la commande.
 
 Comme dans un chroot (D5.26), `/` est la racine du dépôt : `cat /src/a.rs`

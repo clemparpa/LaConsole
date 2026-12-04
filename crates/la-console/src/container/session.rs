@@ -650,6 +650,11 @@ fn load_state(root: &Path, key: &str, store: &Store) -> State {
 
 /// Vrai si le processus `pid` existe encore.
 fn process_alive(pid: u32) -> bool {
+    // Au-delà de `i32::MAX`, `kill` lirait un nombre négatif : un groupe de
+    // processus, qui peut exister. Un tel pid n'existe jamais.
+    if i32::try_from(pid).is_err() {
+        return false;
+    }
     let pid = pid.to_string();
     if cfg!(windows) {
         std::process::Command::new("tasklist")
@@ -1034,6 +1039,9 @@ mod tests {
     #[test]
     fn own_process_is_alive() {
         assert!(process_alive(std::process::id()));
+        // Au-dessus de tout `pid_max` (Linux 2^22, macOS 99 999).
+        assert!(!process_alive(i32::MAX as u32));
+        // Hors de la plage des pid : jamais lu comme un groupe de processus.
         assert!(!process_alive(u32::MAX - 7));
     }
 }

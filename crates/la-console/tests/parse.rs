@@ -116,11 +116,19 @@ mod proptests {
             }
         }
 
-        /// Sans quote ni `\\`, un `$` ou un backtick est toujours refusé :
-        /// aucune variable, aucune substitution (D5.1).
+        /// Sans quote ni `\\`, un backtick ou un `$` d'expansion est toujours
+        /// refusé : aucune variable, aucune substitution (D5.1).
         #[test]
         fn never_sub_execution(input in any::<String>()) {
-            if !input.contains(['\'', '"', '\\']) && input.contains(['$', '`']) {
+            // Hors quotes : un `` ` `` ou un `$` qui ouvrirait une expansion
+            // sous bash (nom, `{`, `(`, paramètre spécial) est toujours
+            // refusé ; un autre `$` (`^$`) est littéral, comme bash.
+            let chars: Vec<char> = input.chars().collect();
+            let expands = chars.windows(2).any(|w| {
+                w[0] == '$'
+                    && (w[1].is_ascii_alphanumeric() || "_{(@*#?$!-".contains(w[1]))
+            });
+            if !input.contains(['\'', '"', '\\']) && (input.contains('`') || expands) {
                 prop_assert!(parse_input(&input).is_err(), "accepted: {input:?}");
             }
         }
