@@ -422,12 +422,12 @@ mod tests {
             run_cmd(&dir, "json a ../evil.json").unwrap_err(),
             ExecError::Denied(_)
         ));
-        // D5.26 : `/etc/passwd` désigne `etc/passwd` du repo, absent.
-        let text = match run_cmd(&dir, "json a /etc/passwd") {
-            Ok(out) => out.stderr,
-            Err(err) => format!("{err:?}"),
-        };
-        assert!(text.contains("No such file"), "{text}");
+        // D5.26 : `/etc/passwd` désigne `etc/passwd` du repo.
+        fs::create_dir_all(dir.path().join("etc")).unwrap();
+        fs::write(dir.path().join("etc/passwd"), "{\"a\": 1}").unwrap();
+        let out = run_cmd(&dir, "json a /etc/passwd").unwrap();
+        assert_eq!(out.stdout, "1\n", "{out:?}");
+        fs::remove_dir_all(dir.path().join("etc")).unwrap();
         fs::write(dir.path().join(".env"), "{}").unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
         let ctx = Ctx {

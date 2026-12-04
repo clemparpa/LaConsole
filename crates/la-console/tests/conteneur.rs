@@ -346,8 +346,14 @@ image = "alpine:3.20"
     assert_eq!(stdout(&resp), "4\n", "{resp}");
     assert_eq!(stderr(&resp), "");
 
+    // D5.2 : `&&` cumule les sorties des deux commandes, comme bash.
     let resp = console.exec("trusted lines && trusted lines 2>&1");
-    assert_eq!(stdout(&resp), "alpha\nbeta\ngamma\noups\n", "{resp}");
+    assert_eq!(
+        stdout(&resp),
+        "alpha\nbeta\ngamma\nalpha\nbeta\ngamma\noups\n",
+        "{resp}"
+    );
+    assert_eq!(stderr(&resp), "oups\n", "{resp}");
 
     // La sortie entière (6 Mio) entre dans le pipe : grep voit le milieu,
     // bien au-delà de la borne de la réponse (1 Mio).
@@ -364,7 +370,12 @@ image = "alpine:3.20"
     );
     assert_eq!(stdout(&resp), "gamma\n", "le pipe continue : {resp}");
 
-    let resp = console.exec("trusted lines; echo jamais");
+    // D5.2 : `;` continue après l'échec, comme bash ; le code est celui de
+    // la dernière commande. `&&` s'arrête, avec le code de `trusted`.
+    let resp = console.exec("trusted lines; echo ensuite");
+    assert_eq!(resp["code"].as_u64(), Some(0), "{resp}");
+    assert_eq!(stdout(&resp), "alpha\nbeta\ngamma\nensuite\n", "{resp}");
+    let resp = console.exec("trusted lines && echo jamais");
     assert_eq!(
         (resp["code"].as_u64(), resp["kind"].as_str()),
         (Some(4), Some("exit"))

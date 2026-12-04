@@ -154,12 +154,12 @@ mod tests {
             run_cmd(&dir, "head ../evil.txt").unwrap_err(),
             ExecError::Denied(_)
         ));
-        // D5.26 : `/etc/passwd` désigne `etc/passwd` du repo, absent.
-        let text = match run_cmd(&dir, "head /etc/passwd") {
-            Ok(out) => out.stderr,
-            Err(err) => format!("{err:?}"),
-        };
-        assert!(text.contains("No such file"), "{text}");
+        // D5.26 : `/etc/passwd` désigne `etc/passwd` du repo.
+        fs::create_dir_all(dir.path().join("etc")).unwrap();
+        fs::write(dir.path().join("etc/passwd"), "du-repo\n").unwrap();
+        let out = run_cmd(&dir, "head /etc/passwd").unwrap();
+        assert_eq!(out.stdout, "du-repo\n", "{out:?}");
+        fs::remove_dir_all(dir.path().join("etc")).unwrap();
         fs::write(dir.path().join(".env"), "A=1\n").unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
         let ctx = Ctx {
