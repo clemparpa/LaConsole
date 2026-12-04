@@ -730,3 +730,33 @@ fn e2e_no_message_shows_the_host_path() {
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 }
+
+/// D5.12 : les messages de `trusted` qui guident l'humain (`approve`,
+/// `install`) ne montrent pas non plus le chemin du dépôt sur l'hôte.
+#[test]
+fn e2e_trusted_messages_hide_the_host_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("trusted.toml"),
+        "version = 2\n[commands.test]\ndescription = \"t\"\nprogram = \"true\"\n\
+         timeout_secs = 5\n[container]\nimage = \"alpine:3\"\n",
+    )
+    .unwrap();
+    let host = [
+        dir.path().display().to_string(),
+        dir.path().canonicalize().unwrap().display().to_string(),
+    ];
+    let mut cmd = common::console_command(dir.path());
+    cmd.env("LA_CONSOLE_CONFIG_DIR", config.path());
+    let mut session = common::Session::spawn(cmd);
+    for line in ["help trusted", "trusted test"] {
+        let resp = session.exec(line);
+        let text = format!("{}{}", resp["stdout"], resp["stderr"]);
+        assert!(text.contains("approve --root <dépôt>"), "{line}: {text}");
+        for host in &host {
+            assert!(!text.contains(host.as_str()), "{line}: {text}");
+        }
+    }
+    session.close();
+}

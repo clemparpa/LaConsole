@@ -287,10 +287,7 @@ impl Session {
         if lockfiles.is_empty() {
             return Ok(());
         }
-        let ask = format!(
-            "demandez à l'humain de lancer `la-console install --root {}`",
-            self.root.display()
-        );
+        let ask = "demandez à l'humain de lancer `la-console install --root <dépôt>`";
         let now = digests(&self.root, lockfiles).map_err(ExecError::Denied)?;
         let installed = self
             .store()
@@ -377,8 +374,7 @@ impl Session {
         {
             return Err(ExecError::Denied(format!(
                 "trusted indisponible : image {image} introuvable dans le moteur ; \
-                 relancez `la-console approve --root {}`",
-                self.root.display()
+                 demandez à l'humain de relancer `la-console approve --root <dépôt>`"
             )));
         }
         let volumes = &manifest.container.volumes;
@@ -461,8 +457,7 @@ impl Session {
                     Ok(meta) if meta.is_dir() => {}
                     Ok(_) => {
                         return Err(ExecError::Denied(format!(
-                            "volume « {volume} » : {} n'est pas un dossier",
-                            path.display()
+                            "volume « {volume} » : un élément du chemin n'est pas un dossier"
                         )))
                     }
                     Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -567,10 +562,11 @@ impl Session {
             .next()
             .is_some()
         {
-            return Err(ExecError::Denied(format!(
-                "recouvrement : {} doit rester vide",
-                empty_dir.display()
-            )));
+            return Err(ExecError::Denied(
+                "recouvrement : le dossier vide de la configuration de la console \
+                 doit rester vide"
+                    .to_string(),
+            ));
         }
         let empty_file = dir.join("empty-file");
         let file = std::fs::OpenOptions::new()
@@ -619,7 +615,7 @@ fn denied(err: EngineError) -> ExecError {
 }
 
 fn load_state(root: &Path, key: &str, store: &Store) -> State {
-    let approve = format!("lancez `la-console approve --root {}`", root.display());
+    let approve = "demandez à l'humain de lancer `la-console approve --root <dépôt>`";
     let sources = match Sources::read(root) {
         Ok(Some(sources)) => sources,
         Ok(None) => {
