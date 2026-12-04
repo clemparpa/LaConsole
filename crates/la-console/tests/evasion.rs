@@ -53,15 +53,19 @@ fn denies_parent_dir() {
     ));
 }
 
-// Absolute unix paths are refused; on Windows an absolute input carries a
-// drive letter and is refused as `WindowsPath` (see denies_windows_style_paths).
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+// D5.26 : un chemin en `/` hors de la racine sur l'hôte est relatif à la
+// racine, comme dans un chroot : `/etc/passwd` désigne `etc/passwd` du repo.
 #[test]
-fn denies_absolute_outside_root() {
+fn absolute_outside_root_stays_in_root() {
     let dir = root();
+    let resolved = resolve(dir.path(), "/etc/passwd").unwrap();
+    assert_eq!(resolved, canonical_root(&dir).join("etc").join("passwd"));
+    let ok = resolve(dir.path(), "/sub/ok.txt").unwrap();
+    assert_eq!(ok, canonical_root(&dir).join("sub").join("ok.txt"));
+    assert_eq!(resolve(dir.path(), "/").unwrap(), canonical_root(&dir));
     assert!(matches!(
-        resolve(dir.path(), "/etc/passwd"),
-        Err(Denied::AbsoluteOutsideRoot)
+        resolve(dir.path(), "/sub/../../x"),
+        Err(Denied::ParentDirEscape)
     ));
 }
 

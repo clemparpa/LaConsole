@@ -24,15 +24,15 @@ Principes : refus au doute (fail-closed), un seul point d'accès pour lire
 ## Confinement des chemins
 
 - Le `root` est rendu canonique une fois, au démarrage ; tout chemin donné
-  par l'agent est relatif à lui. `pwd` affiche `/` (D5.3), mais un chemin
-  qui commence par `/` reste un chemin absolu de l'hôte.
+  par l'agent est relatif à lui. `pwd` affiche `/` (D5.3), et un chemin qui
+  commence par `/` part du root, comme dans un chroot (D5.26) ; seul un
+  chemin absolu de l'hôte qui est déjà sous le root est pris tel quel.
 - Toute résolution passe par `resolve` (contrôle) puis par le point d'accès
   (`cap-std`), qui ouvre sous le root : un chemin modifié entre le contrôle
   et l'ouverture ne peut pas en sortir.
+- `/dev/null` est accepté comme cible ou source de redirection (D5.3), sans
+  que rien n'y soit écrit ni lu.
 - Refusés avant tout accès :
-  - les chemins absolus hors du root (un chemin absolu sous le root est
-    accepté ; `/dev/null` est accepté comme cible ou source de redirection,
-    D5.3, sans que rien n'y soit écrit ni lu) ;
   - toute remontée `..` ;
   - l'octet NUL ;
   - les formes Windows absolues sur toutes les plateformes : lettre de

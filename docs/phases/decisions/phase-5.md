@@ -32,6 +32,7 @@ Statut : décisions tranchées le 2026-12-04, implémentation en cours.
 | D5.23 | Échec dans un pipe | ✅ tranchée |
 | D5.24 | `*` et noms cachés | ✅ tranchée |
 | D5.25 | Motif de glob invalide | ✅ tranchée |
+| D5.26 | Chemins qui commencent par `/` | ✅ tranchée |
 
 ## D5.1 — Quotes et variables
 
@@ -227,6 +228,17 @@ Statut : décisions tranchées le 2026-12-04, implémentation en cours.
   invalide.
 - **Décision (2026-12-04)** : comme bash. Un mot qui n'est pas un motif
   valide est un nom littéral.
+
+## D5.26 — Chemins qui commencent par `/`
+
+- **Contexte** : `pwd` affiche `/` (D5.3), mais `cat /src/a.rs` était
+  refusé comme chemin absolu de l'hôte hors du dépôt.
+- **Options** : `/` toujours la racine du dépôt, comme un chroot ; ou `/x`
+  relatif au dépôt seulement si `x` y existe, refus sinon.
+- **Décision (2026-12-04)** : comme un chroot. `/etc/passwd` désigne
+  `etc/passwd` du dépôt (« introuvable » s'il n'existe pas) ; un chemin
+  absolu de l'hôte qui est sous le dépôt reste accepté tel quel. Les globs
+  (`/src/*.rs`) et les arguments `path` de `trusted` suivent la même règle.
 
 ## Précisions d'application
 

@@ -241,15 +241,12 @@ impl Session {
             .map_err(|err| ExecError::Denied(err.to_string()))
     }
 
-    /// Valeur d'un argument `path` (D3.2, D3.11) : relative, dans le repo,
+    /// Valeur d'un argument `path` (D3.2, D3.11) : dans le repo (`/` est sa racine, D5.26),
     /// existante, non sensible, hors des volumes, sans `-` en tête. Rend le
     /// chemin résolu, relatif à la racine, avec des `/`.
     fn check_path(&self, value: &str, volumes: &[String]) -> Result<String, String> {
         if value.is_empty() || value.starts_with('-') {
             return Err(format!("chemin « {value} » : vide ou commençant par `-`"));
-        }
-        if value.starts_with('/') {
-            return Err(format!("chemin « {value} » : relatif au repo attendu"));
         }
         let resolver = Resolver::new(&self.root).map_err(|err| err.to_string())?;
         let target = resolver
@@ -891,10 +888,14 @@ mod tests {
         assert_eq!(check("src/a.rs").unwrap(), "src/a.rs");
         assert_eq!(check("./src//sub/").unwrap(), "src/sub");
         assert_eq!(check(".").unwrap(), ".");
+        // D5.26 : `/` est la racine du repo.
+        assert_eq!(check("/src/a.rs").unwrap(), "src/a.rs");
+        assert_eq!(check("/").unwrap(), ".");
+        assert!(check("/-rf").unwrap_err().contains("`-`"));
         for (bad, why) in [
             ("", "vide"),
             ("-rf", "`-`"),
-            ("/etc/passwd", "relatif"),
+            ("/etc/passwd", "introuvable"),
             ("../x", "parent"),
             ("src/missing.rs", "introuvable"),
             (".env", "sensible"),

@@ -6,8 +6,6 @@ use crate::platform;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Denied {
-    #[error("absolute path not under root")]
-    AbsoluteOutsideRoot,
     #[error("path escapes root via parent directory")]
     ParentDirEscape,
     #[error("path contains NUL byte")]
@@ -117,13 +115,34 @@ fn normalize(input: &str) -> Result<PathBuf, Denied> {
     Ok(normalized)
 }
 
+/// Chemin canonique contrôlé, dans la racine. Un chemin qui commence par
+/// `/` (D5.26) est d'abord lu comme un chemin de l'hôte : sous la racine, il
+/// est gardé ; sinon il est relatif à la racine, comme dans un chroot
+/// (`pwd` affiche `/`).
 fn canonical_within(root: &Path, raw: &Path) -> Result<PathBuf, Denied> {
-    let joined = if raw.is_absolute() {
-        raw.to_path_buf()
-    } else {
-        root.join(raw)
-    };
-    let mut probe = joined.clone();
+    if raw.has_root() {
+        if let Ok(target) = canonical(raw) {
+            if target.starts_with(root) {
+                return Ok(target);
+            }
+        }
+        let relative: PathBuf = raw
+            .components()
+            .filter(|c| matches!(c, Component::Normal(_)))
+            .collect();
+        return canonical_within(root, &relative);
+    }
+    let target = canonical(&root.join(raw))?;
+    if !target.starts_with(root) {
+        return Err(Denied::SymlinkEscape);
+    }
+    Ok(target)
+}
+
+/// Forme canonique de `joined` : la plus longue partie existante est rendue
+/// canonique (liens suivis), le reste lui est ajouté tel quel.
+fn canonical(joined: &Path) -> Result<PathBuf, Denied> {
+    let mut probe = joined.to_path_buf();
     while fs::symlink_metadata(&probe).is_err() {
         match probe.parent() {
             Some(parent) if parent != probe => probe = parent.to_path_buf(),
@@ -134,19 +153,11 @@ fn canonical_within(root: &Path, raw: &Path) -> Result<PathBuf, Denied> {
     let remainder = joined
         .strip_prefix(&probe)
         .unwrap_or_else(|_| Path::new(""));
-    let target = if remainder.as_os_str().is_empty() {
+    Ok(if remainder.as_os_str().is_empty() {
         canonical_probe
     } else {
         canonical_probe.join(remainder)
-    };
-    if !target.starts_with(root) {
-        return Err(if raw.is_absolute() {
-            Denied::AbsoluteOutsideRoot
-        } else {
-            Denied::SymlinkEscape
-        });
-    }
-    Ok(target)
+    })
 }
 
 fn check_hardlink(root: &Path, target: &Path) -> Result<(), Denied> {
@@ -204,18 +215,15 @@ mod tests {
     }
 
     #[test]
-    fn canonical_within_rejects_absolute_outside_root() {
+    fn canonical_within_reads_absolute_outside_root_from_the_root() {
         let dir = tempfile::tempdir().unwrap();
         let resolver_root = platform::canonicalize(dir.path()).unwrap();
-        // Absolute path outside the root, built from the tempdir's parent so
-        // it is absolute on every OS (on Windows a `C:\...` input never gets
-        // here: `normalize()` refuses it with `WindowsPath` first).
+        // D5.26 : un chemin en `/` hors de la racine sur l'hôte est relatif à
+        // la racine, comme dans un chroot.
         let outside = dir.path().parent().unwrap().join("la-console-outside.txt");
-        assert!(outside.is_absolute());
-        assert!(matches!(
-            canonical_within(&resolver_root, &outside),
-            Err(Denied::AbsoluteOutsideRoot)
-        ));
+        let target = canonical_within(&resolver_root, &outside).unwrap();
+        assert!(target.starts_with(&resolver_root), "{}", target.display());
+        assert!(target.ends_with("la-console-outside.txt"));
     }
 
     #[test]

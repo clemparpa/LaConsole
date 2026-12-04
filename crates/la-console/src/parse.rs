@@ -642,7 +642,8 @@ pub fn expand_globs(
 ) -> Result<Vec<String>, ParseError> {
     // `./*.txt` : `wax` ne comprend pas le préfixe `./` ; il est retiré pour
     // l'expansion et remis sur chaque résultat, comme bash (`./a.txt`).
-    let mut bare = pattern;
+    // `/src/*.rs` : `/` est la racine (D5.26), même traitement.
+    let mut bare = pattern.trim_start_matches('/');
     while let Some(rest) = bare.strip_prefix("./") {
         bare = rest.trim_start_matches('/');
     }

@@ -101,7 +101,7 @@ macOS, Linux et Windows natif.
   d'entrée `<`, `2>&1`, globs ; `#` en début de mot ouvre un commentaire ;
 - `/dev/null` : `>`, `>>`, `2>`, `&>` vers `/dev/null` jettent le flux sans
   rien écrire, `< /dev/null` donne une entrée vide ; `2>/dev/null` est permis
-  devant un `|`. C'est le seul chemin absolu accepté.
+  devant un `|`. C'est le seul chemin de l'hôte hors du dépôt.
 
 Une ligne enchaînée se comporte comme sous bash (D5.2) : `;` continue après
 un échec, `&&` et `||` selon le code de la commande précédente
@@ -121,9 +121,13 @@ quotes simples (et non échappés) sont refusés, comme les parenthèses et les
 accolades nues. Une affectation (`NOM=valeur`) n'est refusée qu'avant le nom
 de la commande.
 
-Aucun message ne montre le chemin du dépôt sur l'hôte (D5.12) : les erreurs
-citent des chemins relatifs, et le root y apparaît comme `/`, comme pour
-`pwd`. Comme sous bash, un glob qui traverse un dossier absent ou illisible
+Comme dans un chroot (D5.26), `/` est la racine du dépôt : `cat /src/a.rs`
+lit `src/a.rs`, `ls /` liste le dépôt, `cat /etc/passwd` cherche
+`etc/passwd` dans le dépôt. Un chemin absolu de l'hôte qui est sous le dépôt
+reste accepté tel quel. Aucun message ne montre le chemin du dépôt sur
+l'hôte (D5.12) : les erreurs citent des chemins relatifs, et le root y
+apparaît comme `/`, comme pour `pwd` ; `grep -r` nomme les fichiers depuis
+le root, quel que soit le dossier donné. Comme sous bash, un glob qui traverse un dossier absent ou illisible
 n'y trouve simplement rien, et `*` ou `**` ne trouvent pas les noms cachés
 (il faut `.*` ou `.git/*`, D5.24) ; `./*.txt` donne `./a.txt` ; un mot
 qui n'est pas un motif valide (`[`) est un nom littéral (D5.25).

@@ -48,14 +48,19 @@ fn globs_hors_de_la_racine_refuses_avant_expansion() {
     let linked =
         la_console::platform::testutil::symlink_or_skip(outside.path(), &dir.path().join("out"));
     let mut s = Session::start(dir.path());
-    let abs = format!("{}/pres*", outside.path().display());
-    for cmd in [
-        format!("cat {abs}"),
-        "cat ../*".to_string(),
-        "ls ../*".to_string(),
-    ] {
-        assert_denied(&s.exec(&cmd), "glob");
+    for cmd in ["cat ../*", "ls ../*"] {
+        assert_denied(&s.exec(cmd), "glob");
     }
+    // D5.26 : un glob en `/` est cherché depuis la racine du repo ; la
+    // réponse ne dépend pas de ce qui existe à l'extérieur.
+    let a = s.exec(&format!("cat {}/pres*", outside.path().display()));
+    let b = s.exec(&format!("cat {}/absent*", outside.path().display()));
+    assert_eq!(a["code"], 1, "{a}");
+    assert!(stderr(&a).contains("aucun fichier ne correspond"), "{a}");
+    assert_eq!(
+        stderr(&a).replace("pres*", "X"),
+        stderr(&b).replace("absent*", "X")
+    );
     if linked {
         // Même réponse, que le fichier existe ou non à l'extérieur.
         let a = s.exec("cat out/pres*");

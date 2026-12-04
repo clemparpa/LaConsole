@@ -146,7 +146,7 @@ mod tests {
     }
 
     #[test]
-    fn tee_denies_escape_and_absolute_outside_root_without_creating() {
+    fn tee_denies_escape_and_keeps_absolute_paths_in_root() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("a.txt"), "x\n").unwrap();
         assert!(matches!(
@@ -154,10 +154,13 @@ mod tests {
             ExecError::Denied(_)
         ));
         assert!(!dir.path().parent().unwrap().join("evil.txt").exists());
-        assert!(matches!(
-            run_cmd(&dir, "cat a.txt | tee /etc/passwd").unwrap_err(),
-            ExecError::Denied(_)
-        ));
+        // D5.26 : `/etc/passwd` désigne `etc/passwd` du repo, absent.
+        let text = match run_cmd(&dir, "cat a.txt | tee /etc/passwd") {
+            Ok(out) => out.stderr,
+            Err(err) => format!("{err:?}"),
+        };
+        assert!(text.contains("parent directory does not exist"), "{text}");
+        assert!(!dir.path().join("etc").exists());
     }
 
     #[test]

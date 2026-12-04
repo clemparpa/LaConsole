@@ -178,8 +178,10 @@ fn e2e_ls_denies_escape_and_missing() {
     assert_eq!(resp["ok"], false);
     assert_eq!(resp["code"], 2);
     assert!(resp["stderr"].as_str().unwrap().starts_with("denied:"));
+    // D5.26 : `/etc` désigne `etc` du repo, absent.
     let resp = session.send("ls /etc");
-    assert_eq!(resp["code"], 2);
+    assert_eq!(resp["code"], 1);
+    assert!(resp["stderr"].as_str().unwrap().contains("/etc"));
     let resp = session.send("ls nope");
     assert_eq!(resp["ok"], false);
     assert_eq!(resp["code"], 1);
@@ -651,7 +653,7 @@ fn e2e_stream_filters_deny_escape() {
     let mut session = Session::spawn(dir.path());
     for cmd in [
         "head ../secret.txt",
-        "tail -n 1 /etc/passwd",
+        "tail -n 1 ../../etc/passwd",
         "sort ../x",
         "wc -l ../../etc/passwd",
         "uniq ../x",

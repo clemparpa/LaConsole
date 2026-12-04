@@ -458,9 +458,12 @@ mod tests {
     #[test]
     fn find_never_leaves_the_root() {
         let dir = repo();
-        for cmd in ["find ..", "find /", "find ../x -name a"] {
+        for cmd in ["find ..", "find ../x -name a"] {
             assert!(matches!(run(&dir, cmd), Err(ExecError::Denied(_))), "{cmd}");
         }
+        // D5.26 : `/` est la racine du repo.
+        let out = run(&dir, "find / -name a.rs").unwrap();
+        assert_eq!(out.stdout, "/src/a.rs\n");
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink("/etc", dir.path().join("src/dehors")).unwrap();

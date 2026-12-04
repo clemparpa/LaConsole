@@ -170,16 +170,18 @@ fn escapes_are_denied() {
     let root = dir.path().join("repo");
     fs::create_dir(&root).unwrap();
     let mut s = Session::start(&root);
-    for cmd in [
-        "echo x > ../out.txt",
-        "echo x > /tmp/la-console-out.txt",
-        "echo x | tee ../out.txt",
-    ] {
+    for cmd in ["echo x > ../out.txt", "echo x | tee ../out.txt"] {
         let resp = s.exec(cmd);
         assert_eq!(resp["kind"], "denied", "{cmd} : {resp}");
     }
+    // D5.26 : un chemin de l'hôte hors du repo est relatif à la racine du
+    // repo ; ici son dossier parent n'existe pas dans le repo.
+    let abs = dir.path().join("abs.txt");
+    let resp = s.exec(&format!("echo x > {}", abs.display()));
+    assert_eq!(resp["ok"], false, "{resp}");
     s.close();
     assert!(!dir.path().join("out.txt").exists());
+    assert!(!abs.exists());
 }
 
 /// Démo de sortie (D4.8), partie sans moteur : sur les trois systèmes,

@@ -1443,10 +1443,12 @@ mod tests {
             run_cmd(&dir, "grep -v x ../secret.txt").unwrap_err(),
             ExecError::Denied(_)
         ));
-        assert!(matches!(
-            run_cmd(&dir, "grep -i -l x /etc/passwd").unwrap_err(),
-            ExecError::Denied(_)
-        ));
+        // D5.26 : `/etc/passwd` désigne `etc/passwd` du repo, absent.
+        let text = match run_cmd(&dir, "grep -i -l x /etc/passwd") {
+            Ok(out) => out.stderr,
+            Err(err) => format!("{err:?}"),
+        };
+        assert!(text.contains("No such file"), "{text}");
         fs::write(dir.path().join(".env"), "SECRET=1\n").unwrap();
         let ctx = ctx_with(
             &dir,

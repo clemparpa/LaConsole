@@ -1018,10 +1018,14 @@ mod tests {
     }
 
     #[test]
-    fn cat_denies_absolute_path_outside_root() {
+    fn cat_reads_absolute_path_from_the_root() {
         let dir = tempfile::tempdir().unwrap();
-        let err = run_cmd(&dir, "cat /etc/passwd").unwrap_err();
-        assert!(matches!(err, ExecError::Denied(_)));
+        // D5.26 : `/etc/passwd` désigne `etc/passwd` du repo, absent.
+        let text = match run_cmd(&dir, "cat /etc/passwd") {
+            Ok(out) => out.stderr,
+            Err(err) => format!("{err:?}"),
+        };
+        assert!(text.contains("No such file"), "{text}");
     }
 
     #[test]
@@ -1041,10 +1045,14 @@ mod tests {
     }
 
     #[test]
-    fn stdin_redirect_denies_absolute_outside_root() {
+    fn stdin_redirect_reads_absolute_path_from_the_root() {
         let dir = tempfile::tempdir().unwrap();
-        let err = run_cmd(&dir, "cat < /etc/passwd").unwrap_err();
-        assert!(matches!(err, ExecError::Denied(_)));
+        // D5.26 : `/etc/passwd` désigne `etc/passwd` du repo, absent.
+        let text = match run_cmd(&dir, "cat < /etc/passwd") {
+            Ok(out) => out.stderr,
+            Err(err) => format!("{err:?}"),
+        };
+        assert!(text.contains("No such file"), "{text}");
     }
 
     #[test]
@@ -1241,17 +1249,17 @@ mod tests {
             assert_eq!(out.code, code, "{cmd}");
         }
         assert_eq!(listing(), before);
-        // Aucun autre chemin absolu : `/dev/nul`, `/dev/./null` restent refusés.
+        // Seul `/dev/null` est à part : `/dev/nul`, `/dev/./null` ou
+        // `/dev/zero` désignent `dev/…` du repo (D5.26), absent ici.
         for cmd in [
             "cat a.txt > /dev/nul",
             "cat a.txt > /dev/./null",
             "cat < /dev/zero",
         ] {
-            assert!(
-                matches!(run_cmd(&dir, cmd), Err(ExecError::Denied(_))),
-                "{cmd}"
-            );
+            let ok = matches!(run_cmd(&dir, cmd), Ok(out) if out.code == 0);
+            assert!(!ok, "{cmd}");
         }
+        assert!(!dir.path().join("dev").exists());
     }
 
     /// D5.25 : un motif invalide est un nom littéral, comme sous bash.
