@@ -226,3 +226,8 @@ Statut : décisions tranchées le 2026-12-04, implémentation en cours.
   réponse : le root de l'hôte devient `/` dans stderr. Pendant l'expansion
   d'un glob, un dossier absent ou illisible ne correspond à rien, comme sous
   bash, au lieu d'arrêter la commande.
+- **D5.13** : comme GNU grep, `-H`, `-h` et `-n` sont acceptés, et
+  `grep -r motif` sans chemin cherche dans `.` ; un glob sans
+  correspondance compte comme un fichier pour décider d'afficher les noms
+  (bash le passe tel quel). Le code de sortie ne change pas : un fichier
+  absent ne donne pas 2, qui signifie `denied` dans la console.

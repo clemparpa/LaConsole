@@ -116,7 +116,7 @@ fn grep_glob_est_un_parcours_pour_les_gros_fichiers() {
     let mut s = Session::start(dir.path());
     let resp = s.exec("grep needle *.json");
     assert_eq!(resp["ok"], true, "{resp}");
-    assert!(stdout(&resp).contains("a.json"), "{resp}");
+    assert_eq!(stdout(&resp), "a.json:needle a\n", "{resp}");
     assert!(
         stderr(&resp).contains("1 fichier trop gros ignoré"),
         "{resp}"
@@ -146,7 +146,7 @@ fn glob_sans_correspondance_donne_une_erreur() {
     }
     // Les autres arguments sont quand même traités.
     let resp = s.exec("grep needle *.json *.yaml");
-    assert!(stdout(&resp).contains("a.json"), "{resp}");
+    assert_eq!(stdout(&resp), "a.json:needle a\n", "{resp}");
     assert!(
         stderr(&resp).contains("*.yaml: aucun fichier ne correspond"),
         "{resp}"

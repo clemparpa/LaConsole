@@ -94,7 +94,7 @@ mod tests {
         fs::write(dir.path().join("app.log"), "INFO x\nERROR boom\nINFO y\n").unwrap();
         let out = run_cmd(&dir, "cat app.log | tee copy.txt | grep ERROR | tail -n 1").unwrap();
         assert_eq!(out.code, 0);
-        assert_eq!(out.stdout, "(stdin):2:ERROR boom\n");
+        assert_eq!(out.stdout, "ERROR boom\n");
         assert_eq!(
             fs::read_to_string(dir.path().join("copy.txt")).unwrap(),
             "INFO x\nERROR boom\nINFO y\n"

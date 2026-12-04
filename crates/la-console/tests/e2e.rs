@@ -108,7 +108,7 @@ fn e2e_sed_on_stream_in_pipe() {
     let resp = next();
     assert_eq!(resp["ok"], true);
     assert_eq!(resp["code"], 0);
-    assert_eq!(resp["stdout"], "(stdin):2:FATAL boom\n");
+    assert_eq!(resp["stdout"], "FATAL boom\n");
 
     let resp = next();
     assert_eq!(resp["ok"], true);
@@ -173,7 +173,7 @@ fn e2e_tee_copies_stream_to_file_in_pipe() {
     let resp = next();
     assert_eq!(resp["ok"], true);
     assert_eq!(resp["code"], 0);
-    assert_eq!(resp["stdout"], "(stdin):2:ERROR boom\n");
+    assert_eq!(resp["stdout"], "ERROR boom\n");
 
     let resp = next();
     assert_eq!(resp["ok"], true);
@@ -353,7 +353,7 @@ fn e2e_grep_include_exclude_dir_filters() {
     stdout.read_line(&mut line).unwrap();
     let resp: serde_json::Value = serde_json::from_str(&line).unwrap();
     assert_eq!(resp["ok"], true);
-    assert_eq!(resp["stdout"], "src/a.rs:1:alpha\n");
+    assert_eq!(resp["stdout"], "src/a.rs:alpha\n");
 
     let mut line = String::new();
     stdout.read_line(&mut line).unwrap();

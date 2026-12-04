@@ -80,7 +80,10 @@ macOS, Linux et Windows natif.
 
 - lecture : `cat [-n]`, `ls [-l] [-a|--all]`, `pwd` (affiche `/`, le root), `head [-N]`, `tail [-N]`, `wc`, `json`, `grep` (flags
   usuels, `-r`, `--all`/`-a`, `--include`/`--exclude`/`--exclude-dir`,
-  `-f`, `--exclude-from`) ;
+  `-f`, `--exclude-from` ; sortie comme GNU grep : nom du fichier seulement
+  s'il y en a plusieurs ou s'il vient d'un dossier, numéro de ligne avec
+  `-n`, `-H`/`-h` pour forcer, `grep -r motif` sans chemin cherche dans
+  `.`) ;
 - filtres de flux : `sort [-rnu]`, `uniq`, `cut`, `tr`, `sed s///` (affiche le
   résultat, ne modifie rien), `sed -n 'N,Mp'` (plage de lignes) ;
 - `echo <texte>` ;

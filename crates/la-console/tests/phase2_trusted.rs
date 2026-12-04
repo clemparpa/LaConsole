@@ -337,7 +337,7 @@ image = "alpine:3.20"
     let resp = console.exec("trusted lines | grep beta");
     assert_eq!(
         (resp["ok"].as_bool(), stdout(&resp)),
-        (Some(true), "(stdin):2:beta\n"),
+        (Some(true), "beta\n"),
         "{resp}"
     );
     assert_eq!(stderr(&resp), "oups\n", "stderr de trusted gardé : {resp}");
@@ -352,7 +352,7 @@ image = "alpine:3.20"
     // La sortie entière (6 Mio) entre dans le pipe : grep voit le milieu,
     // bien au-delà de la borne de la réponse (1 Mio).
     let resp = console.exec("trusted big | grep AIGUILLE");
-    assert!(stdout(&resp).ends_with(":AIGUILLE\n"), "{resp}");
+    assert_eq!(stdout(&resp), "AIGUILLE\n", "{resp}");
     assert_eq!(stdout(&resp).lines().count(), 1, "{resp}");
 
     repo.write("status.txt", "4");
@@ -362,11 +362,7 @@ image = "alpine:3.20"
         (resp["code"].as_u64(), resp["kind"].as_str()),
         (Some(4), Some("exit"))
     );
-    assert_eq!(
-        stdout(&resp),
-        "(stdin):3:gamma\n",
-        "le pipe continue : {resp}"
-    );
+    assert_eq!(stdout(&resp), "gamma\n", "le pipe continue : {resp}");
 
     let resp = console.exec("trusted lines; echo jamais");
     assert_eq!(

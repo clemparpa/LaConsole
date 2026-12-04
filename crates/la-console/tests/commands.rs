@@ -233,7 +233,7 @@ fn e2e_grep_finds_matches_and_denies_escape() {
     let mut session = Session::spawn(dir.path());
     let resp = session.send("grep foo a.txt");
     assert_eq!(resp["ok"], true);
-    assert_eq!(resp["stdout"], "a.txt:1:foo one\na.txt:3:foo two\n");
+    assert_eq!(resp["stdout"], "foo one\nfoo two\n");
     let resp = session.send("grep zzz a.txt");
     assert_eq!(resp["code"], 1);
     let resp = session.send("grep foo ../outside.txt");
@@ -484,7 +484,7 @@ fn e2e_grep_flags_search_log() {
     assert_eq!(resp["code"], 0);
     assert_eq!(
         resp["stdout"].as_str().unwrap(),
-        "app.log:2:ERROR disk full\napp.log:3:error retry\n"
+        "ERROR disk full\nerror retry\n"
     );
 
     let resp = session.send("grep -v INFO app.log");
@@ -492,11 +492,11 @@ fn e2e_grep_flags_search_log() {
     assert_eq!(resp["code"], 0);
     assert_eq!(
         resp["stdout"].as_str().unwrap(),
-        "app.log:2:ERROR disk full\napp.log:3:error retry\n"
+        "ERROR disk full\nerror retry\n"
     );
 
     let resp = session.send("grep -c -i error app.log");
-    assert_eq!(resp["stdout"].as_str().unwrap(), "app.log:2\n");
+    assert_eq!(resp["stdout"].as_str().unwrap(), "2\n");
 
     let resp = session.send("grep -q -i error app.log");
     assert_eq!(resp["code"], 0);
@@ -509,7 +509,7 @@ fn e2e_grep_flags_search_log() {
     let resp = session.send("grep -C 1 ERROR app.log");
     assert_eq!(
         resp["stdout"].as_str().unwrap(),
-        "app.log-1-INFO start\napp.log:2:ERROR disk full\napp.log-3-error retry\n"
+        "INFO start\nERROR disk full\nerror retry\n"
     );
 }
 
@@ -521,12 +521,9 @@ fn e2e_grep_pipe_with_flags_and_o() {
     let resp = session.send("cat in.txt | grep -o foo");
     assert_eq!(resp["ok"], true);
     assert_eq!(resp["code"], 0);
-    assert_eq!(
-        resp["stdout"].as_str().unwrap(),
-        "(stdin):1:foo\n(stdin):1:foo\n"
-    );
+    assert_eq!(resp["stdout"].as_str().unwrap(), "foo\nfoo\n");
     let resp = session.send("cat in.txt | grep -v plain");
-    assert_eq!(resp["stdout"].as_str().unwrap(), "(stdin):1:foo bar foo\n");
+    assert_eq!(resp["stdout"].as_str().unwrap(), "foo bar foo\n");
     let resp = session.send("grep -l foo in.txt nope.txt");
     assert_eq!(resp["stdout"].as_str().unwrap(), "in.txt\n");
     assert_eq!(resp["code"], 0);
@@ -568,11 +565,11 @@ fn e2e_grep_file_patterns_and_exclude_from() {
     assert_eq!(resp["ok"], true);
     assert_eq!(
         resp["stdout"],
-        "src/a.rs:1:alpha\nsrc/a.rs:2:beta\nsrc/b.txt:1:alpha\n"
+        "src/a.rs:alpha\nsrc/a.rs:beta\nsrc/b.txt:alpha\n"
     );
     let resp = session.send("grep -f pats.txt --exclude-from=ex.txt src");
     assert_eq!(resp["ok"], true);
-    assert_eq!(resp["stdout"], "src/a.rs:1:alpha\nsrc/a.rs:2:beta\n");
+    assert_eq!(resp["stdout"], "src/a.rs:alpha\nsrc/a.rs:beta\n");
     // -f hors du root = denied
     let resp = session.send("grep -f ../pats.txt alpha src");
     assert_eq!(resp["ok"], false);
@@ -588,7 +585,8 @@ fn e2e_help_grep_lists_flags() {
     assert_eq!(resp["ok"], true);
     let stdout = resp["stdout"].as_str().unwrap();
     assert!(stdout.contains("grep [flags] <pattern> [path...]"));
-    assert!(stdout.contains("-i -v -w -x -F -c -o -l -L -q -m N -B/-A/-C N"));
+    assert!(stdout.contains("-i -v -w -x -F -n -c -o -l -L -q -m N -B/-A/-C N"));
+    assert!(stdout.contains("-H/-h"));
     assert!(stdout.contains("--all"));
 }
 

@@ -599,7 +599,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(out.code, 0);
-        assert_eq!(out.stdout, "(stdin):3:bar 3\n");
+        assert_eq!(out.stdout, "bar 3\n");
     }
 
     #[test]

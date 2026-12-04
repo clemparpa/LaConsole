@@ -196,7 +196,7 @@ fn demo_fix_a_red_test_without_engine() {
     assert!(stdout(&s.exec("cat test/calc.test.js")).contains("add(2, 3), 5"));
     assert_ok(&s.exec("sed -i 's/return a - b/return a + b/' src/calc.js"));
     let check = s.exec("grep -cF 'return a + b' src/calc.js");
-    assert_eq!(stdout(&check), "src/calc.js:1\n", "{check}");
+    assert_eq!(stdout(&check), "1\n", "{check}");
     s.close();
     assert_eq!(
         read(root, "src/calc.js"),

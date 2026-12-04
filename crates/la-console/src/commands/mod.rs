@@ -457,7 +457,7 @@ pub static COMMANDS: &[CommandSpec] = &[
             "grep <pattern> <path...> --all",
             "grep [flags] <pattern> < <path>",
         ],
-        summary: "search files, ERE dialect; flags: -i -v -w -x -F -c -o -l -L -q -m N -B/-A/-C N (-n always on, -a = --all, -f FILE reads patterns from FILE); file filters --include/--exclude/--exclude-dir GLOB, --exclude-from FILE (recursive only, gitignore globs); .gitignore respected unless --all",
+        summary: "search files, ERE dialect; output like GNU grep (file name when several files or a directory, -H/-h to force); flags: -i -v -w -x -F -n -c -o -l -L -q -m N -B/-A/-C N (-a = --all, -f FILE reads patterns from FILE, -r without path searches .); directories are always searched recursively; file filters --include/--exclude/--exclude-dir GLOB, --exclude-from FILE (recursive only, gitignore globs); .gitignore respected unless --all",
         run: grep::run,
     },
     CommandSpec {
