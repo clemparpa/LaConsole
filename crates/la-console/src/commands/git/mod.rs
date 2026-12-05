@@ -204,13 +204,18 @@ fn split_global<'a>(args: &'a [&'a str]) -> Result<(&'a str, &'a [&'a str]), Exe
         }
         if arg.starts_with('-') {
             let name = arg.split('=').next().unwrap_or(arg);
+            if name == "-c" || name == "--config-env" {
+                return Err(ExecError::Denied(format!(
+                    "git: global option '{name}' refused (the configuration is never set from the command line)"
+                )));
+            }
             if REFUSED_GLOBAL.contains(&name) {
                 return Err(ExecError::Denied(format!(
                     "git: global option '{name}' refused (the repository is always the one at the root)"
                 )));
             }
-            return Err(ExecError::Fail(format!(
-                "git: unsupported global option '{arg}' (only --no-pager)"
+            return Err(ExecError::Denied(format!(
+                "git: global option '{arg}' not accepted (only --no-pager)"
             )));
         }
         break;
@@ -239,9 +244,20 @@ fn accepted() -> String {
     format!("accepted: git {}", SUBCOMMANDS.join(", git "))
 }
 
-/// Option non acceptée par une sous-commande.
+/// Option hors liste (D6.24) : refusée, avec la syntaxe acceptée de la
+/// sous-commande (D6.6).
 pub(super) fn unsupported(sub: &str, opt: &str) -> ExecError {
-    ExecError::Fail(format!("git {sub}: unsupported option '{opt}'"))
+    let prefix = format!("git {sub} ");
+    let accepted: Vec<&str> = super::COMMANDS
+        .iter()
+        .filter(|spec| spec.name == "git")
+        .flat_map(|spec| spec.syntaxes.iter().copied())
+        .filter(|syntax| syntax.starts_with(&prefix))
+        .collect();
+    ExecError::Denied(format!(
+        "git {sub}: option '{opt}' not accepted; accepted: {}",
+        accepted.join(" | ")
+    ))
 }
 
 #[cfg(test)]

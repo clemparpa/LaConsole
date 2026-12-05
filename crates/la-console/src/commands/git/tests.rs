@@ -236,7 +236,7 @@ fn subcommands_outside_the_list_are_refused() {
         assert!(msg.contains("global option"), "{line}: {msg}");
     }
     failed(run_in(dir.path(), "git"));
-    failed(run_in(dir.path(), "git rev-parse --git-dir"));
+    denied(run_in(dir.path(), "git rev-parse --git-dir"));
 }
 
 #[test]
@@ -445,8 +445,29 @@ fn log_limits_and_errors() {
     let dir = rich_repo();
     let msg = failed(run_in(dir.path(), "git log nope"));
     assert!(msg.contains("unknown revision"), "{msg}");
-    let msg = failed(run_in(dir.path(), "git log --graph"));
-    assert!(msg.contains("unsupported option"), "{msg}");
+    let msg = denied(run_in(dir.path(), "git -c core.pager=less log"));
+    assert!(msg.contains("configuration"), "{msg}");
+    let msg = failed(run_in(dir.path(), "git show ':/premier'"));
+    assert!(msg.contains("git log --grep"), "{msg}");
+    let msg = failed(run_in(dir.path(), "git show :a.txt"));
+    assert!(msg.contains("index"), "{msg}");
+    // Option hors liste (D6.24) : refusée, avec la syntaxe acceptée.
+    let msg = denied(run_in(dir.path(), "git log --graph"));
+    assert!(msg.contains("option '--graph' not accepted"), "{msg}");
+    assert!(msg.contains("accepted: git log ["), "{msg}");
+    for line in [
+        "git log -n 1 --output=x.txt",
+        "git diff --ext-diff HEAD~1",
+        "git diff --no-index a b",
+        "git diff --textconv",
+        "git show --textconv HEAD",
+        "git blame -w a.txt",
+        "git grep -P un HEAD",
+        "git status --ignored",
+    ] {
+        let msg = denied(run_in(dir.path(), line));
+        assert!(msg.contains("accepted: git "), "{line}: {msg}");
+    }
     let msg = failed(run_in(dir.path(), "git log --format=%x00"));
     assert!(msg.contains("placeholder"), "{msg}");
     assert!(matches!(

@@ -233,9 +233,11 @@ aucun driver de diff, `textconv`, `diff.external` ou filtre n'est jamais
 lancé, même configuré. Un fichier au-delà de la borne de lecture n'est pas
 montré.
 
-Les autres sous-commandes de lecture arrivent au fil de la phase. Toujours refusés : `config`, `remote`,
-`reflog`, `stash`, toute sous-commande qui écrit, et les options globales
-`-C`, `-c`, `--git-dir`, `--work-tree`. Révisions : `HEAD`, `HEAD~n`,
+Toujours refusés (`denied`) : `config`, `remote`, `reflog`, `stash`, toute
+sous-commande qui écrit, les options globales `-C`, `-c`, `--git-dir`,
+`--work-tree`, et toute option hors liste (`--output`, `--ext-diff`,
+`--no-index`, `blame -w`…) ; le message rappelle la syntaxe acceptée de la
+sous-commande (D6.24). Révisions : `HEAD`, `HEAD~n`,
 `HEAD^`, branches, tags, identifiants abrégés ; pas de reflog (`@{…}`), ni
 `:/texte` ni `rév:chemin` hors de `show`. Ouverture du dépôt (D6.12,
 D6.19, D6.22) : `.git` à la racine, ou fichier `.git` qui désigne un

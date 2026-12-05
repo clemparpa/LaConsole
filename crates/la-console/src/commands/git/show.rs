@@ -163,6 +163,11 @@ fn show_commit(
 
 /// `rév:chemin` : contenu d'un fichier, ou liste d'un dossier.
 fn show_path(git: &Git, spec: &str, path: &str, out: &mut String) -> Result<(), ExecError> {
+    if spec.is_empty() && path.starts_with('/') {
+        return Err(ExecError::Fail(
+            "git show: ':/<text>' (search in commit messages) not supported; use git log --grep=<text>".to_string(),
+        ));
+    }
     if spec.is_empty() {
         return Err(ExecError::Fail(
             "git show: ':<path>' (index) not supported; use <rev>:<path>".to_string(),

@@ -65,10 +65,8 @@ pub(super) fn run(git: &Git, args: &[&str]) -> Result<String, ExecError> {
                 idx += 1;
                 ranges.push(parse_range(value)?);
             }
-            "-w" => return Err(ExecError::Fail(
-                "git blame: -w not available (whitespace is never ignored by blame here, D6.21)"
-                    .to_string(),
-            )),
+            // D6.21 : `blame -w` n'existe pas ici.
+            "-w" => return Err(unsupported("blame", "-w")),
             _ if arg.starts_with("-L") => ranges.push(parse_range(&arg[2..])?),
             _ if arg.starts_with('-') => return Err(unsupported("blame", arg)),
             _ => operands.push(arg),
