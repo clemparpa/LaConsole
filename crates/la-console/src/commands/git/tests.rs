@@ -1256,8 +1256,33 @@ fn blame_matches_git() {
         "blame -L 1,1 -L 3,3 doc/b.txt",
         "blame HEAD~1 -- doc/b.txt",
     ] {
-        same_as_git(d, args);
+        blame_same_as_git(d, args);
     }
+}
+
+/// Comme [`same_as_git`] pour `blame`. Avant git 2.5x, `blame` ajoutait
+/// toujours une colonne à l'identifiant pour la marque `^` ; le git actuel
+/// ne l'ajoute que si une ligne la porte (règle suivie par la console).
+/// Avec un git ancien, la sortie de référence est ramenée à la règle
+/// actuelle quand aucune ligne ne porte `^`.
+fn blame_same_as_git(dir: &Path, args: &str) {
+    let ours = run_in(dir, &format!("git {args}")).unwrap().stdout;
+    let argv: Vec<&str> = args.split(' ').collect();
+    let mut theirs = git(dir, &argv);
+    let old_rule = git(dir, &["blame", "src/lib.rs"])
+        .split(' ')
+        .next()
+        .is_some_and(|id| id.len() == 8);
+    if old_rule && !theirs.lines().any(|l| l.starts_with('^')) {
+        theirs = theirs
+            .lines()
+            .map(|l| {
+                let (id, rest) = l.split_once(' ').unwrap();
+                format!("{} {rest}\n", &id[..id.len() - 1])
+            })
+            .collect();
+    }
+    assert_eq!(ours, theirs, "git {args}");
 }
 
 #[test]

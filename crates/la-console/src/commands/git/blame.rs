@@ -216,7 +216,7 @@ fn resource_cache(git: &Git) -> Result<gix::diff::blob::Platform, ExecError> {
 /// Sortie au format par défaut de `git blame`.
 fn render(git: &Git, rel: &str, outcome: &gix::blame::Outcome) -> Result<String, ExecError> {
     struct Line {
-        hex: String,
+        id: gix::ObjectId,
         boundary: bool,
         file: String,
         author: String,
@@ -228,12 +228,14 @@ fn render(git: &Git, rel: &str, outcome: &gix::blame::Outcome) -> Result<String,
     let mut views: std::collections::HashMap<gix::ObjectId, (CommitView, String)> =
         Default::default();
     let mut rows = Vec::new();
+    // Largeur des identifiants, comme git : la plus longue abréviation
+    // unique (7 au moins), plus une colonne si une ligne porte `^`.
+    let mut abbrev = 7;
     for entry in &outcome.entries {
         let id = entry.commit_id;
-        let (hex, boundary, author, date) = if id.is_null() {
+        let (boundary, author, date) = if id.is_null() {
             let now = gix::date::Time::now_local_or_utc();
             (
-                "0".repeat(8),
                 false,
                 "Not Committed Yet".to_string(),
                 now.format_or_unix(gix::date::time::format::ISO8601),
@@ -245,9 +247,8 @@ fn render(git: &Git, rel: &str, outcome: &gix::blame::Outcome) -> Result<String,
                     e.insert((CommitView::load(&git.repo, id)?, short_id(&git.repo, id)))
                 }
             };
-            let len = short.len().max(8);
+            abbrev = abbrev.max(short.len());
             (
-                id.to_hex_with_len(len).to_string(),
                 view.parents.is_empty(),
                 view.author.name.clone(),
                 view.author.date(gix::date::time::format::ISO8601),
@@ -264,7 +265,7 @@ fn render(git: &Git, rel: &str, outcome: &gix::blame::Outcome) -> Result<String,
                 .map(|l| l.to_str_lossy().into_owned())
                 .unwrap_or_default();
             rows.push(Line {
-                hex: hex.clone(),
+                id,
                 boundary,
                 file: file.clone(),
                 author: author.clone(),
@@ -291,13 +292,19 @@ fn render(git: &Git, rel: &str, outcome: &gix::blame::Outcome) -> Result<String,
         .max()
         .unwrap_or(1);
     let mut out = String::new();
+    let hexsz = git.repo.repo.object_hash().len_in_hex();
+    let width = if rows.iter().any(|r| r.boundary) {
+        (abbrev + 1).min(hexsz)
+    } else {
+        abbrev
+    };
     for row in rows {
         git.budget.check("git blame")?;
         if row.boundary {
             out.push('^');
-            out.push_str(&row.hex[..row.hex.len() - 1]);
+            out.push_str(&row.id.to_hex_with_len(width - 1).to_string());
         } else {
-            out.push_str(&row.hex);
+            out.push_str(&row.id.to_hex_with_len(width).to_string());
         }
         if show_file {
             out.push_str(&format!(" {:<file_width$}", row.file));
