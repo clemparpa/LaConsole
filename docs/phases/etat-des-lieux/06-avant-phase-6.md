@@ -122,7 +122,7 @@ porte que sur les commandes de la console ».
 
 | Sujet | |
 |---|---|
-| CI de la PR #48 sur `0565516` (pas de réseau ni de `gh`) | — |
+| CI de la PR #48 : vérifiée après coup, verte sur `0123ee1` (voir « CI ») | — |
 | Démo Windows de la phase 5 ; Rancher Desktop ; Windows avec moteur ; nightly | reportés |
 
 ## Points d'appui dans le code
@@ -199,8 +199,10 @@ par l'agent) :
 ## CI
 
 Tests locaux : `trusted test` passe (voir « Ce qui marche »). La CI de la
-PR #48 n'est pas vérifiée : la console n'a ni réseau ni `gh`. Workflows
-présents : `.github/workflows/ci.yml` et `nightly.yml`.
+PR #48 n'était pas vérifiable depuis la console (ni réseau ni `gh`) ; vérifiée
+ensuite hors console : verte sur `0123ee1` (Linux, macOS, Windows, conteneur,
+clippy, fmt, deny), après deux corrections de tests (voir `phase-5.md`).
+Workflows présents : `.github/workflows/ci.yml` et `nightly.yml`.
 
 ## Écarts entre doc et code
 
@@ -254,5 +256,5 @@ Aucune n'est tranchée ici ; options listées sans ordre de préférence.
 11. **Reportés** : D3.11/D5.17 (option facultative dans `trusted.toml`),
     Rancher Desktop, Windows avec moteur, nightly, fusion de la PR #48
     (D5.20), démo de la phase 5 sur Windows. La nouvelle approbation de
-    `trusted.toml` a été faite entre les deux parties de la démo ; l'ajout
-    de `git-show` en demande une autre.
+    `trusted.toml` a été faite entre les deux parties de la démo, puis une
+    autre après l'ajout de `git-show` (`58918d4`).

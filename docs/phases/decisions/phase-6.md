@@ -3,15 +3,17 @@
 Référence : [état des lieux 06](../etat-des-lieux/06-avant-phase-6.md),
 [spec des phases](../README.md#phase-6--git-en-lecture).
 
-Statut : décisions de cadrage tranchées le 2026-12-05 (D6.1 à D6.5),
-avant l'arbitrage détaillé de la phase. Les décisions détaillées (D6.6 et
-suivantes) restent à trancher.
+Statut : décisions de cadrage tranchées le 2026-12-05 (D6.1 à D6.5) ;
+décisions détaillées D6.6 à D6.19 tranchées le même jour. Toutes les
+décisions de la phase sont tranchées.
 
 L'état des lieux 06 a été rédigé pour une phase 6 « Outils du harness » ;
 le code qu'il décrit est celui qui ouvre cette phase. Ses questions sur
-Read et Edit passent à la phase 7. Un complément sur git (ce que font
-aujourd'hui `trusted git-*`, leurs limites) est à ajouter avant
-l'arbitrage détaillé.
+Read et Edit passent à la phase 7. Complément sur git : aujourd'hui, lire
+git passe par quatre commandes `trusted` (`git-status`, `git-log` limité à
+50 commits en une ligne, `git-diff`, `git-show`), qui demandent un moteur,
+une approbation de `trusted.toml` à chaque ajout, et n'offrent ni options
+libres ni filtrage des fichiers sensibles dans l'historique.
 
 | # | Sujet | Statut |
 |---|---|---|
@@ -20,6 +22,20 @@ l'arbitrage détaillé.
 | D6.3 | Code arbitraire de l'agent (sondes) : base | ✅ tranchée (à détailler en phase 8) |
 | D6.4 | WebAssembly | ✅ tranchée (gardée en tête) |
 | D6.5 | Commandes intégrées dans le conteneur | ✅ tranchée |
+| D6.6 | Forme de la commande | ✅ tranchée |
+| D6.7 | Sous-commandes | ✅ tranchée |
+| D6.8 | Options et révisions | ✅ tranchée |
+| D6.9 | Format de sortie | ✅ tranchée |
+| D6.10 | Fichiers sensibles dans l'historique | ✅ tranchée |
+| D6.11 | Masquage | ✅ tranchée |
+| D6.12 | Ouverture du dépôt | ✅ tranchée (worktrees liés : D6.19) |
+| D6.13 | Aucune écriture dans `.git` | ✅ tranchée |
+| D6.14 | Bornes | ✅ tranchée |
+| D6.15 | Dépendance `gix` | ✅ tranchée |
+| D6.16 | `trusted git-*` du dépôt LaConsole | ✅ tranchée |
+| D6.17 | Hors périmètre | ✅ tranchée |
+| D6.18 | Critères de sortie | ✅ tranchée |
+| D6.19 | Worktrees liés | ✅ tranchée |
 
 ## D6.1 — Moteur des commandes git
 
@@ -94,3 +110,147 @@ l'arbitrage détaillé.
   portée par le resolver et ses tests (évasion, proptests, mutants).
 - Alternative évoquée, non retenue pour l'instant : enfermer le processus
   de la console par l'OS (Landlock, Seatbelt, AppContainer).
+
+## D6.6 — Forme de la commande
+
+- **Décision (2026-12-05)** : une commande intégrée `git` avec des
+  sous-commandes, dans la syntaxe de git (`git log -n 5 -- src/`),
+  utilisable dans les pipes et les séquences. Toute sous-commande ou option
+  hors liste est refusée avec un message qui dit ce qui est accepté.
+
+## D6.7 — Sous-commandes
+
+- **Décision (2026-12-05)** : `status`, `log`, `diff`, `show`, `blame`,
+  `ls-files`, `ls-tree`, `branch` et `tag` (forme liste seulement : tout
+  argument qui créerait, renommerait ou supprimerait est refusé),
+  `rev-parse`, `merge-base`, `rev-list --count`, `describe`, `shortlog`,
+  `grep` (sur une révision, fichiers sensibles omis).
+- Exigence : couvrir ce dont un agent a besoin pour lire, sans aucune
+  sous-commande, option ni forme d'argument qui écrive. La console n'appelle
+  que des fonctions de lecture de `gix`.
+- **Refusés explicitement** : `config` (jetons possibles), `remote` (URL
+  avec identifiants possibles ; refusé dans tous les cas, sans usage pour
+  l'agent), `reflog`, `stash` (repose sur le reflog), et toute sous-commande
+  hors liste.
+
+## D6.8 — Options et révisions
+
+- **Décision (2026-12-05)** : liste fermée.
+  - `log` : `-n`, `--oneline`, `--stat`, `--name-only`, `--name-status`,
+    `-p`, `--follow`, `-S <texte>`, `-G <regex>`, `--author`, `--grep`,
+    `--since`, `--until`, `--no-merges`, `--first-parent`, `--reverse`,
+    `--all`, plages `a..b` et `a...b`, `-- chemin` ;
+  - `diff` : arbre de travail, `--staged` et `--cached`, `rev`,
+    `rev1 rev2`, `a...b`, `--stat`, `--name-only`, `--name-status`,
+    `-U<n>`, `-w`, `-- chemin` ;
+  - `show` : `rev`, `rev:chemin`, `-s`, `--stat`, `--name-only`,
+    `--name-status` ;
+  - `blame` : `-L a,b`, `-w`, `rev -- fichier` ;
+  - `ls-tree` : `-r`, `--name-only`, `rev [chemin]` ;
+  - `ls-files` : `-m`, `-o`, `--exclude-standard` ;
+  - `branch` : `-a`, `-r`, `-v`, `--show-current`, `--contains`,
+    `--merged` ; `tag` : `-l [motif]`, `--contains` ;
+  - `rev-parse` : `HEAD`, `--short`, `--abbrev-ref HEAD`,
+    `--show-toplevel` (répond `/`, D5.12) ;
+  - `shortlog -sn` ;
+  - `--format` et `--pretty` avec une liste fermée de champs (hash, auteur,
+    date, sujet, corps, références) ;
+  - `--no-pager`, `--no-color` acceptés sans effet.
+- Révisions : `HEAD`, `HEAD~n`, `HEAD^`, branches, tags, identifiants
+  abrégés. Pas de reflog (`@{…}`).
+- **Refusées explicitement** : options globales `-C`, `-c`, `--git-dir`,
+  `--work-tree` ; `--no-index`, `--output`, `--ext-diff`, `--textconv`.
+- `--follow`, `-S`, `-G` et `blame` sont à vérifier dans `gix` au début de
+  l'implémentation ; s'ils n'y sont pas proprement, retour vers l'humain
+  (D6.15). `-S`, `-G`, `--follow` sont soumis au budget de temps (D6.14).
+
+## D6.9 — Format de sortie
+
+- **Décision (2026-12-05)** : texte au format de git, dans l'enveloppe JSON
+  habituelle du protocole.
+
+## D6.10 — Fichiers sensibles dans l'historique
+
+- **Décision (2026-12-05)** : le classement s'applique au chemin de chaque
+  version (un `.env` ancien reste sensible). Le nom est affiché, le contenu
+  jamais (ligne « fichier sensible : contenu omis »), comme `ls` (D1.4).
+  `git show rev:<sensible>` est refusé.
+
+## D6.11 — Masquage
+
+- **Décision (2026-12-05)** : masquage des secrets appliqué au contenu des
+  diffs, de `show`, de `blame`, et aux messages de commit.
+
+## D6.12 — Ouverture du dépôt
+
+- **Décision (2026-12-05)** : `.git` à la racine. Refus si `.git` est un
+  fichier qui pointe hors de la racine, sauf worktree lié vérifié (D6.19) ;
+  les
+  sous-modules ne sont pas parcourus ; configuration globale et système et
+  variables `GIT_*` de l'hôte ignorées.
+- Les worktrees liés sont pris en charge (D6.19) ; les sous-modules
+  ouverts comme racine restent hors phase.
+
+## D6.13 — Aucune écriture dans `.git`
+
+- **Décision (2026-12-05)** : aucune écriture, ni rafraîchissement de
+  l'index ni verrou, quitte à un `status` un peu plus lent. Cohérent avec
+  `.git` dans `ALWAYS_PROTECTED`.
+
+## D6.14 — Bornes
+
+- **Décision (2026-12-05)** : `log` limité par défaut (200 commits) avec une
+  limite haute pour `-n` ; borne de sortie existante ; budget de temps pour
+  les gros dépôts. Valeurs fixées à l'implémentation.
+
+## D6.15 — Dépendance `gix`
+
+- **Décision (2026-12-05)** : fonctionnalités minimales, sans réseau ni
+  transport ; doit passer `cargo deny` et l'audit. Si `gix` ne permet pas
+  proprement un point, retour vers l'humain avant tout contournement.
+
+## D6.16 — `trusted git-*` du dépôt LaConsole
+
+- **Décision (2026-12-05)** : retirés de notre `trusted.toml` une fois la
+  commande intégrée prête (nouvelle approbation par l'humain).
+
+## D6.17 — Hors périmètre
+
+- **Décision (2026-12-05)** : aucune écriture git (`add`, `commit`,
+  `checkout`, `stash`…), aucun accès réseau (`fetch`, `pull`…).
+
+## D6.18 — Critères de sortie
+
+- **Décision (2026-12-05)** :
+  - tests sur dépôts de test : fichier sensible dans l'historique, `.git`
+    qui pointe dehors, configuration piégée qui ne lance rien, renommage
+    d'un fichier sensible ;
+  - CI verte sur Linux, macOS et Windows ;
+  - démo : une session agent rédige l'état des lieux 07 avec `git` intégré,
+    sans `trusted`.
+
+## D6.19 — Worktrees liés
+
+- **Contexte** : dans un worktree lié, `.git` est un fichier qui désigne
+  `<commun>/worktrees/<nom>` dans le dépôt principal, hors de la racine ;
+  objets, branches et tags sont dans le dossier commun. Usage important
+  (agents qui travaillent en parallèle).
+- **Options** : A. prise en charge automatique, avec vérification ;
+  B. dossier commun déclaré par l'humain dans `la-console.toml`.
+- **Décision (2026-12-05)** : A. Avant toute lecture, la console vérifie le
+  lien dans les deux sens, sinon refus :
+  - le fichier `.git` de la racine désigne un dossier D ;
+  - D est directement sous `<commun>/worktrees/` ;
+  - `D/gitdir` désigne en retour le `.git` de la racine.
+- Le dossier commun est lu seulement par `gix` (jamais par `cat`, `ls`…),
+  jamais écrit ; seul l'index du worktree courant est lu (ni fichiers de
+  travail ni index des autres worktrees) ; les `include` de configuration
+  qui sortent du dossier commun ne sont pas suivis ; D6.10 et D6.11
+  s'appliquent. `git status` indique qu'il s'agit d'un worktree lié.
+- **Motif** : pas de nouvelle classe de risque (aucune écriture, aucun
+  programme lancé, même historique filtré). Seul changement : les lectures
+  de git s'étendent au dossier commun du même dépôt. La vérification
+  aller-retour écarte un `.git` qui désignerait un dossier quelconque, en
+  plus de la protection de `.git` en écriture.
+- Critère de sortie ajouté (D6.18) : tests d'un worktree lié valide, et
+  d'un `.git` dont le lien retour ne correspond pas (refusé).
