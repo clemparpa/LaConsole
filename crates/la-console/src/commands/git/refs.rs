@@ -74,12 +74,28 @@ fn optional_rev(git: &Git, args: &[&str], idx: &mut usize) -> Result<gix::Object
     rev::resolve_commit(&git.repo, "HEAD")
 }
 
-/// Références d'un espace (`refs/heads/`…) : nom court, cible (commit),
-/// cible symbolique éventuelle (nom court).
-fn list_refs(
-    git: &Git,
-    prefix: &str,
-) -> Result<Vec<(String, Option<gix::ObjectId>, Option<String>)>, ExecError> {
+/// Une référence listée.
+struct RefEntry {
+    /// Nom court (sans l'espace `refs/heads/`…).
+    short: String,
+    /// Commit désigné.
+    tip: Option<gix::ObjectId>,
+    /// Cible d'une référence symbolique (nom court).
+    symbolic: Option<String>,
+}
+
+/// Ligne de `git branch`.
+struct Row {
+    current: bool,
+    name: String,
+    tip: Option<gix::ObjectId>,
+    symbolic: Option<String>,
+    /// Branche locale (pour sa branche amont).
+    local: Option<String>,
+}
+
+/// Références d'un espace (`refs/heads/`…), triées par nom.
+fn list_refs(git: &Git, prefix: &str) -> Result<Vec<RefEntry>, ExecError> {
     let fail =
         |err: &dyn std::fmt::Display| ExecError::Fail(format!("git: {}", git.repo.scrub(err)));
     let platform = git.repo.repo.references().map_err(|e| fail(&e))?;
@@ -101,9 +117,13 @@ fn list_refs(
             .and_then(|id| id.object().ok())
             .and_then(|o| o.peel_to_commit().ok())
             .map(|c| c.id);
-        out.push((short, tip, symbolic));
+        out.push(RefEntry {
+            short,
+            tip,
+            symbolic,
+        });
     }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out.sort_by(|a, b| a.short.cmp(&b.short));
     Ok(out)
 }
 
@@ -147,49 +167,64 @@ pub(super) fn branch(git: &Git, args: &[&str]) -> Result<String, ExecError> {
     }
     let current_short = current.as_ref().map(|n| n.shorten().to_string());
     let head = git.repo.repo.head_id().ok().map(|id| id.detach());
-    // (marque, nom affiché, cible, cible symbolique, branche locale)
-    let mut rows: Vec<(
-        bool,
-        String,
-        Option<gix::ObjectId>,
-        Option<String>,
-        Option<String>,
-    )> = Vec::new();
+    let mut rows: Vec<Row> = Vec::new();
     if current_short.is_none() {
         if let Some(head) = head {
             if filter.patterns.is_empty() && filter.keeps(git, "HEAD", Some(head)) {
-                rows.push((
-                    true,
-                    format!("(HEAD detached at {})", short_id(&git.repo, head)),
-                    Some(head),
-                    None,
-                    None,
-                ));
+                rows.push(Row {
+                    current: true,
+                    name: format!("(HEAD detached at {})", short_id(&git.repo, head)),
+                    tip: Some(head),
+                    symbolic: None,
+                    local: None,
+                });
             }
         }
     }
     if local {
-        for (short, tip, _) in list_refs(git, "refs/heads/")? {
-            if filter.keeps(git, &short, tip) {
-                let mark = current_short.as_deref() == Some(short.as_str());
-                rows.push((mark, short.clone(), tip, None, Some(short)));
+        for entry in list_refs(git, "refs/heads/")? {
+            if filter.keeps(git, &entry.short, entry.tip) {
+                rows.push(Row {
+                    current: current_short.as_deref() == Some(entry.short.as_str()),
+                    name: entry.short.clone(),
+                    tip: entry.tip,
+                    symbolic: None,
+                    local: Some(entry.short),
+                });
             }
         }
     }
     if remote {
         let shown_prefix = if local { "remotes/" } else { "" };
-        for (short, tip, symbolic) in list_refs(git, "refs/remotes/")? {
-            if filter.keeps(git, &short, tip) {
-                let symbolic =
-                    symbolic.map(|s| s.strip_prefix("remotes/").unwrap_or(&s).to_string());
-                rows.push((false, format!("{shown_prefix}{short}"), tip, symbolic, None));
+        for entry in list_refs(git, "refs/remotes/")? {
+            if filter.keeps(git, &entry.short, entry.tip) {
+                rows.push(Row {
+                    current: false,
+                    name: format!("{shown_prefix}{}", entry.short),
+                    tip: entry.tip,
+                    symbolic: entry
+                        .symbolic
+                        .map(|s| s.strip_prefix("remotes/").unwrap_or(&s).to_string()),
+                    local: None,
+                });
             }
         }
     }
-    let width = rows.iter().map(|r| r.1.chars().count()).max().unwrap_or(0);
+    let width = rows
+        .iter()
+        .map(|r| r.name.chars().count())
+        .max()
+        .unwrap_or(0);
     let mut out = String::new();
-    for (mark, name, tip, symbolic, local_name) in rows {
-        out.push_str(if mark { "* " } else { "  " });
+    for row in rows {
+        let Row {
+            current,
+            name,
+            tip,
+            symbolic,
+            local: local_name,
+        } = row;
+        out.push_str(if current { "* " } else { "  " });
         if let Some(target) = symbolic {
             if verbose > 0 {
                 out.push_str(&format!("{name:<width$} -> {target}\n"));
@@ -248,9 +283,9 @@ pub(super) fn tag(git: &Git, args: &[&str]) -> Result<String, ExecError> {
         }
     }
     let mut out = String::new();
-    for (short, tip, _) in list_refs(git, "refs/tags/")? {
-        if filter.keeps(git, &short, tip) {
-            out.push_str(&short);
+    for entry in list_refs(git, "refs/tags/")? {
+        if filter.keeps(git, &entry.short, entry.tip) {
+            out.push_str(&entry.short);
             out.push('\n');
         }
     }
