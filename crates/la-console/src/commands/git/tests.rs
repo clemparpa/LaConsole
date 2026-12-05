@@ -1219,3 +1219,83 @@ fn shortlog_matches_git() {
     assert!(run_in(d, "git shortlog HEAD").is_err());
     assert!(run_in(d, "git shortlog -sc HEAD").is_err());
 }
+
+#[test]
+fn blame_matches_git() {
+    let dir = rich_repo();
+    let d = dir.path();
+    // Renommage, puis une ligne ajoutée sans fin de ligne finale.
+    git_at(
+        d,
+        "2026-01-09T10:00:00+00:00",
+        &["mv", "a.txt", "doc/b.txt"],
+    );
+    git_at(
+        d,
+        "2026-01-09T10:00:00+00:00",
+        &["commit", "-q", "-m", "renomme"],
+    );
+    commit_file(
+        d,
+        "doc/b.txt",
+        "un\ndeux\ntrois",
+        "ajoute trois",
+        "2026-01-10T10:00:00-05:00",
+    );
+    for args in [
+        "blame src/lib.rs",
+        "blame -- src/lib.rs",
+        "blame HEAD~1 src/lib.rs",
+        "blame v1 -- src/lib.rs",
+        "blame doc/b.txt",
+        "blame -L 2,3 doc/b.txt",
+        "blame -L2,+1 doc/b.txt",
+        "blame -L 2 doc/b.txt",
+        "blame -L ,2 doc/b.txt",
+        "blame -L 3,-2 doc/b.txt",
+        "blame -L 1,1 -L 3,3 doc/b.txt",
+        "blame HEAD~1 -- doc/b.txt",
+    ] {
+        same_as_git(d, args);
+    }
+}
+
+#[test]
+fn blame_worktree_and_refusals() {
+    let dir = rich_repo();
+    let d = dir.path();
+    std::fs::write(d.join("a.txt"), "un\nnouvelle\ndeux\n").unwrap();
+    let out = run_in(d, "git blame a.txt").unwrap().stdout;
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 3, "{out}");
+    assert!(lines[0].starts_with('^'), "{out}");
+    assert!(
+        lines[1].starts_with("00000000 (Not Committed Yet ") && lines[1].ends_with(" 2) nouvelle"),
+        "{out}"
+    );
+    assert!(lines[2].contains("(Autre "), "{out}");
+    // Sensible, absent, binaire, options refusées.
+    std::fs::write(d.join(".env"), "SECRET=1\n").unwrap();
+    git(d, &["add", "-f", ".env"]);
+    git(d, &["commit", "-q", "-m", "env"]);
+    assert!(matches!(
+        run_in(d, "git blame .env"),
+        Err(ExecError::Denied(_))
+    ));
+    assert!(matches!(
+        run_in(d, "git blame HEAD -- .env"),
+        Err(ExecError::Denied(_))
+    ));
+    assert!(run_in(d, "git blame absent.txt").is_err());
+    assert!(run_in(d, "git blame -w a.txt").is_err());
+    assert!(run_in(d, "git blame -L /deux/ a.txt").is_err());
+    assert!(run_in(d, "git blame -L 9,10 HEAD a.txt").is_err());
+    assert!(run_in(d, "git blame --porcelain a.txt").is_err());
+    // Bornes extrêmes : ni débordement ni panique.
+    assert!(run_in(d, "git blame -L 1,+4294967295 HEAD a.txt").is_ok());
+    assert!(run_in(d, "git blame -L 0,1 HEAD a.txt").is_err());
+    std::fs::write(d.join("bin.dat"), b"a\0b\n").unwrap();
+    git(d, &["add", "bin.dat"]);
+    git(d, &["commit", "-q", "-m", "bin"]);
+    assert!(run_in(d, "git blame HEAD bin.dat").is_err());
+}

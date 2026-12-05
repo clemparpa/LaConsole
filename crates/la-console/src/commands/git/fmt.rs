@@ -168,7 +168,7 @@ pub(super) struct Person {
 }
 
 impl Person {
-    fn date(&self, format: gix::date::time::CustomFormat) -> String {
+    pub(super) fn date(&self, format: gix::date::time::CustomFormat) -> String {
         self.time.format(format).unwrap_or_default()
     }
 

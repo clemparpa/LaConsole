@@ -491,6 +491,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "git",
         syntaxes: &[
+            "git blame [-L <a>,<b>|-L <a>,+<n>]... [<rev>] [--] <file>",
             "git branch [-a|-r] [-v|-vv] [--show-current] [--contains [<rev>]] [--merged [<rev>]] [-l <pattern>...]",
             "git describe [--tags] [--always] [--long] [--abbrev=0] [--first-parent] [--exact-match] [<rev>...]",
             "git diff [--stat|--name-only|--name-status] [-U<n>] [-w] [--staged|--cached [<rev>] | <rev> | <rev1> <rev2> | <a>..<b> | <a>...<b>] [-- <path>...]",

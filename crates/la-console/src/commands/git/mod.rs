@@ -5,6 +5,7 @@
 //! (D6.17). Sous-commandes et options en liste fermée (D6.6 à D6.8) ; tout le
 //! reste est refusé avec la liste de ce qui est accepté.
 
+mod blame;
 mod diff;
 mod diff_cmd;
 mod fmt;
@@ -28,6 +29,7 @@ use crate::parse::SimpleCommand;
 
 /// Sous-commandes disponibles.
 const SUBCOMMANDS: &[&str] = &[
+    "blame",
     "branch",
     "describe",
     "diff",
@@ -80,6 +82,7 @@ pub(crate) fn run(
         },
     };
     let (stdout, stderr) = match sub {
+        "blame" => (blame::run(&git, rest)?, String::new()),
         "branch" => (refs::branch(&git, rest)?, String::new()),
         "describe" => (history::describe(&git, rest)?, String::new()),
         "diff" => (diff_cmd::run(&git, rest)?, String::new()),

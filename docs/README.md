@@ -200,7 +200,13 @@ format de git. Disponible :
   `--first-parent`, `--exact-match` (pas de `--dirty`) ;
 - `git shortlog -s [-n] [-e]` : commits par auteur, révisions et plages
   comme `log` (`HEAD` par défaut), `--all`, `--no-merges`, `-- chemin` ;
-  le fichier `.mailmap` n'est pas appliqué.
+  le fichier `.mailmap` n'est pas appliqué ;
+- `git blame [-L a,b]… [rév] [--] fichier` : plages `a,b`, `a,+n`,
+  `a,-n`, `a`, `,b` (pas de `/regex/` ni `:fonction`) ; renommages suivis.
+  Sans révision, le fichier de l'arbre de travail est comparé à `HEAD`
+  (lignes nouvelles « Not Committed Yet »). Diff de la console, sans
+  driver ni filtre du dépôt ; `-w` refusé (D6.21), fichier sensible ou
+  binaire refusé, borne de lecture appliquée. `.mailmap` non appliqué.
 
 Arbre de travail (D6.23) : la console compare elle-même l'index à
 l'arbre de travail, métadonnées d'abord, puis contenu lu par son accès
