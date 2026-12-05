@@ -875,7 +875,15 @@ fn nothing_is_written_to_dot_git() {
         {
             let entry = entry.unwrap();
             let meta = entry.metadata().unwrap();
-            all.push((entry.path().to_path_buf(), meta.len(), meta.modified().ok()));
+            // Dossiers : présence seulement. NTFS met à jour la date d'un
+            // dossier parent en différé (date d'une création antérieure par
+            // git, pendant la préparation) ; une écriture de la console
+            // apparaîtrait comme une entrée nouvelle ou un fichier modifié.
+            if meta.is_dir() {
+                all.push((entry.path().to_path_buf(), 0, None));
+            } else {
+                all.push((entry.path().to_path_buf(), meta.len(), meta.modified().ok()));
+            }
         }
         all.sort();
         all
