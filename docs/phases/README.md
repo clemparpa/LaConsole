@@ -39,7 +39,7 @@ Chaque phase suit le même cycle, sans exception :
   cité), pas de mémoire.
 - Fichier : `docs/phases/etat-des-lieux/NN-<titre>.md`, où `NN` est le numéro
   de la phase qui va démarrer (`01-depart.md` avant la phase 1,
-  `02-avant-phase-2.md`, …, `07-final.md` après la phase 6).
+  `02-avant-phase-2.md`, …, `09-final.md` après la phase 8).
 - Contenu obligatoire :
   - commit de référence et date ;
   - **ce qui marche**, vérifié (test, commande lancée) et non supposé ;
@@ -89,7 +89,9 @@ Chaque phase suit le même cycle, sans exception :
 | 3 | Toutes les commandes du projet | Le repo déclare ses commandes, l'agent les utilise seul |
 | 4 | Modifier | L'agent corrige le code sans toucher aux zones protégées |
 | 5 | Confort | L'agent travaille aussi naturellement qu'avec un shell |
-| 6 | Outils du harness | L'agent lit et modifie par les outils Read et Edit de son harness |
+| 6 | Git en lecture | L'agent lit l'état et l'historique git sans rien déclarer |
+| 7 | Outils du harness | L'agent lit et modifie par les outils Read et Edit de son harness |
+| 8 | Sondes | L'agent exécute du code jetable pour inspecter le projet, dans un bac à sable |
 
 ### Phase 1 — Lire
 
@@ -263,19 +265,48 @@ correctes, enchaînements, recherche de fichiers, appels à une API locale.
   à tort.
 - Docs à jour.
 
-### Phase 6 — Outils du harness
+### Phase 6 — Git en lecture
 
-Ajoutée le 2026-12-04 (décision D5.11, qui reprend D4.2).
+Ajoutée le 2026-12-05 (décisions de cadrage D6.1 et D6.2).
+
+**Livré** : des commandes `git` intégrées à la console (`status`, `log`,
+`diff`, `show`, et `blame` si possible), en lecture seule, sans
+déclaration dans `trusted.toml` ni moteur de conteneurs.
+
+**Décisions à trancher** (`decisions/phase-6.md`) : sous-commandes et
+options, format de sortie, traitement des fichiers sensibles dans
+l'historique, après l'état des lieux 06.
+
+**Critères de sortie** : à fixer avec les décisions.
+
+### Phase 7 — Outils du harness
+
+Ajoutée le 2026-12-04 (décision D5.11, qui reprend D4.2) ; décalée après
+la phase git le 2026-12-05 (D6.2).
 
 **Livré** : l'agent lit et modifie le repo par les outils Read et Edit de
 son harness, avec les mêmes garanties que la console (confinement, fichiers
 sensibles, zones protégées).
 
-**Décisions à trancher** (`decisions/phase-6.md`) : outil par outil, après
-l'état des lieux 06.
+**Décisions à trancher** (`decisions/phase-7.md`) : outil par outil, à
+partir des questions de l'état des lieux 06, reprises dans l'état des
+lieux 07.
+
+**Critères de sortie** : à fixer avec les décisions.
+
+### Phase 8 — Sondes
+
+Ajoutée le 2026-12-05 (D6.3).
+
+**Livré** : l'agent exécute du code qu'il écrit lui-même (sondes,
+inspection du code en profondeur) dans un bac à sable, sans approbation
+du code par l'humain : la garantie vient de l'isolation seule.
+
+**Décisions à trancher** (`decisions/phase-8.md`) : à détailler le moment
+venu ; base retenue en D6.3.
 
 **Critères de sortie** : à fixer avec les décisions ; état des lieux final
-rédigé (`07-final.md`).
+rédigé (`09-final.md`).
 
 ## Arborescence
 
@@ -286,11 +317,11 @@ docs/phases/
 │   ├── 01-depart.md
 │   ├── 02-avant-phase-2.md
 │   ├── …
-│   └── 07-final.md
+│   └── 09-final.md
 └── decisions/
     ├── phase-1.md
     ├── …
-    └── phase-6.md
+    └── phase-8.md
 ```
 
 ## Gabarits

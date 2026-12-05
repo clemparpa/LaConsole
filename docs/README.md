@@ -369,8 +369,8 @@ la lecture :
   le nouveau nom ; `rm` et `mv` désignent un lien lui-même, pas sa cible ;
   `rm -r` est refusé (D4.3).
 
-Les outils Read et Edit d'un harness auront les mêmes garanties en phase 6
-(D4.2, D5.11) ; d'ici là, la garantie ne porte
+Les outils Read et Edit d'un harness auront les mêmes garanties en phase 7
+(D4.2, D5.11, D6.2) ; d'ici là, la garantie ne porte
 que sur les commandes de la console.
 
 ## Règles de lecture
