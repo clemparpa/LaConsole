@@ -9,11 +9,13 @@ mod diff;
 mod diff_cmd;
 mod fmt;
 mod log;
+mod ls_files;
 mod paths;
 mod repo;
 mod rev;
 mod rev_parse;
 mod show;
+mod worktree;
 
 use std::time::{Duration, Instant};
 
@@ -21,7 +23,7 @@ use super::{Ctx, ExecError, RawOutput};
 use crate::parse::SimpleCommand;
 
 /// Sous-commandes disponibles.
-const SUBCOMMANDS: &[&str] = &["diff", "log", "rev-parse", "show"];
+const SUBCOMMANDS: &[&str] = &["diff", "log", "ls-files", "rev-parse", "show"];
 
 /// Sous-commandes refusées dans tous les cas (D6.7) : elles écrivent, lisent
 /// la configuration ou les remotes, ou l'historique local des références.
@@ -50,7 +52,9 @@ pub(crate) fn run(
     let (sub, rest) = split_global(&args)?;
     let git = Git {
         repo: repo::open(ctx.resolver.root())?,
+        ctx,
         sensibles: &ctx.sensibles,
+        overlay: worktree::Overlay::default(),
         budget: Budget {
             deadline: Instant::now() + Duration::from_secs(ctx.limits.command_timeout_secs),
             max_output: ctx.limits.max_output_bytes,
@@ -60,6 +64,7 @@ pub(crate) fn run(
     let (stdout, stderr) = match sub {
         "diff" => (diff_cmd::run(&git, rest)?, String::new()),
         "log" => log::run(&git, rest)?,
+        "ls-files" => (ls_files::run(&git, rest)?, String::new()),
         "rev-parse" => (rev_parse::run(&git.repo, rest)?, String::new()),
         "show" => (show::run(&git, rest)?, String::new()),
         _ => unreachable!("split_global only returns available subcommands"),
@@ -75,8 +80,57 @@ pub(crate) fn run(
 /// budget (D6.14).
 pub(super) struct Git<'a> {
     pub repo: repo::Repo,
+    /// Contexte de la console : lectures de l'arbre de travail par l'accès
+    /// confiné (D6.23).
+    pub ctx: &'a Ctx,
     pub sensibles: &'a crate::config::Sensibles,
+    /// Objets calculés en mémoire (index, arbre de travail).
+    overlay: worktree::Overlay,
     pub budget: Budget,
+}
+
+impl Git<'_> {
+    fn object_error(&self, err: impl std::fmt::Display) -> ExecError {
+        ExecError::Fail(format!("git: {}", self.repo.scrub(err)))
+    }
+
+    /// Données d'un objet, de la couche en mémoire ou du dépôt.
+    pub(super) fn object(
+        &self,
+        id: gix::ObjectId,
+    ) -> Result<(gix::object::Kind, Vec<u8>), ExecError> {
+        if let Some(found) = self.overlay.get(&id) {
+            return Ok(found);
+        }
+        let object = self
+            .repo
+            .repo
+            .find_object(id)
+            .map_err(|e| self.object_error(e))?;
+        Ok((object.kind, object.detach().data))
+    }
+
+    /// Type et taille d'un objet.
+    pub(super) fn header(&self, id: gix::ObjectId) -> Result<(gix::object::Kind, u64), ExecError> {
+        if let Some((kind, data)) = self.overlay.get(&id) {
+            return Ok((kind, data.len() as u64));
+        }
+        let header = self
+            .repo
+            .repo
+            .find_header(id)
+            .map_err(|e| self.object_error(e))?;
+        Ok((header.kind(), header.size()))
+    }
+
+    /// Identifiant abrégé ; 7 caractères pour un objet calculé en mémoire.
+    pub(super) fn short(&self, id: gix::ObjectId) -> String {
+        if self.overlay.contains(&id) {
+            id.to_hex_with_len(7).to_string()
+        } else {
+            fmt::short_id(&self.repo, id)
+        }
+    }
 }
 
 /// Budget d'une commande `git` (D6.14) : temps (celui de toute commande)

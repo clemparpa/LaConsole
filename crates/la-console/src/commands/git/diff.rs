@@ -14,7 +14,7 @@ use std::ops::Range;
 
 use gix::bstr::ByteSlice;
 
-use super::fmt::short_id;
+use super::worktree::Objects;
 use super::Git;
 use crate::commands::ExecError;
 
@@ -119,12 +119,11 @@ pub(super) fn tree_changes(
     new: Option<gix::ObjectId>,
     paths: &[String],
 ) -> Result<Vec<FileChange>, ExecError> {
-    let repo = &git.repo.repo;
     let fail =
         |err: &dyn std::fmt::Display| ExecError::Fail(format!("git: {}", git.repo.scrub(err)));
     let tree_data = |id: Option<gix::ObjectId>| -> Result<Vec<u8>, ExecError> {
         match id {
-            Some(id) => Ok(repo.find_tree(id).map_err(|e| fail(&e))?.detach().data),
+            Some(id) => Ok(git.object(id)?.1),
             None => Ok(Vec::new()),
         }
     };
@@ -132,13 +131,14 @@ pub(super) fn tree_changes(
     let mut cache = resource_cache();
     let mut state = gix::diff::tree::State::default();
     let mut out = Vec::new();
-    let hash = repo.object_hash();
+    let hash = git.repo.repo.object_hash();
+    let objects = Objects { git };
     gix::diff::tree_with_rewrites(
         gix::objs::TreeRefIter::from_bytes(&lhs, hash),
         gix::objs::TreeRefIter::from_bytes(&rhs, hash),
         &mut cache,
         &mut state,
-        &repo.objects,
+        &objects,
         |change| {
             if let Some(fc) = convert(change) {
                 out.push(fc);
@@ -335,6 +335,8 @@ enum Content {
     Binary,
     /// Au-delà de la borne de lecture.
     TooLarge,
+    /// Fichier de l'arbre de travail dont le contenu n'a pas pu être lu.
+    Unknown,
 }
 
 fn load(git: &Git, side: Option<&Side>) -> Result<Content, ExecError> {
@@ -346,21 +348,14 @@ fn load(git: &Git, side: Option<&Side>) -> Result<Content, ExecError> {
             format!("Subproject commit {}\n", side.id).into_bytes(),
         ));
     }
-    let header = git
-        .repo
-        .repo
-        .find_header(side.id)
-        .map_err(|e| ExecError::Fail(format!("git: {}", git.repo.scrub(e))))?;
-    if header.size() > git.budget.max_blob as u64 {
+    if git.overlay.is_unknown(&side.id) {
+        return Ok(Content::Unknown);
+    }
+    let (_, size) = git.header(side.id)?;
+    if size > git.budget.max_blob as u64 {
         return Ok(Content::TooLarge);
     }
-    let blob = git
-        .repo
-        .repo
-        .find_blob(side.id)
-        .map_err(|e| ExecError::Fail(format!("git: {}", git.repo.scrub(e))))?
-        .detach()
-        .data;
+    let blob = git.object(side.id)?.1;
     let probe = &blob[..blob.len().min(BINARY_PROBE_BYTES)];
     if probe.contains(&0) {
         return Ok(Content::Binary);
@@ -445,12 +440,7 @@ fn is_type_change(fc: &FileChange) -> bool {
 
 fn blob_size(git: &Git, side: Option<&Side>) -> Result<u64, ExecError> {
     match side {
-        Some(side) => Ok(git
-            .repo
-            .repo
-            .find_header(side.id)
-            .map_err(|e| ExecError::Fail(format!("git: {}", git.repo.scrub(e))))?
-            .size()),
+        Some(side) => Ok(git.header(side.id)?.1),
         None => Ok(0),
     }
 }
@@ -469,6 +459,7 @@ fn line_counts(git: &Git, fc: &FileChange, ignore_ws: bool) -> Result<StatCount,
             })
         }
         (Content::TooLarge, _) | (_, Content::TooLarge) => Ok(StatCount::Hidden("too large")),
+        (Content::Unknown, _) | (_, Content::Unknown) => Ok(StatCount::Hidden("unread")),
         _ => Ok(StatCount::Binary(
             blob_size(git, fc.old.as_ref())?,
             blob_size(git, fc.new.as_ref())?,
@@ -700,7 +691,7 @@ fn patch(git: &Git, fc: &FileChange, opts: &DiffOpts, out: &mut String) -> Resul
     ));
     let sensitive = fc.sensitive(git);
     let short = |side: &Option<Side>| match side {
-        Some(s) => short_id(&git.repo, s.id),
+        Some(s) => git.short(s.id),
         None => "0000000".to_string(),
     };
     let mut index_mode = None;
@@ -756,6 +747,10 @@ fn patch(git: &Git, fc: &FileChange, opts: &DiffOpts, out: &mut String) -> Resul
                 "(content omitted: file over {} bytes)\n",
                 git.budget.max_blob
             ));
+            return Ok(());
+        }
+        (Content::Unknown, _) | (_, Content::Unknown) => {
+            out.push_str("(content omitted: working tree file not read)\n");
             return Ok(());
         }
         _ => {

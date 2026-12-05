@@ -755,3 +755,139 @@ fn pickaxe_never_searches_sensitive_files() {
     let out = run_in(d, "git log --format=%s -S JETON").unwrap();
     assert_eq!(out.stdout, "", "-S on a sensitive file must find nothing");
 }
+
+/// Dépôt avec des changements dans l'index et dans l'arbre de travail.
+fn dirty_repo() -> tempfile::TempDir {
+    let dir = diff_repo();
+    let d = dir.path();
+    let w = |p: &str, c: &str| {
+        let full = d.join(p);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, c).unwrap();
+    };
+    std::fs::write(d.join(".gitignore"), "*.log\nbuild/\n").unwrap();
+    git(d, &["add", ".gitignore"]);
+    git(d, &["commit", "-q", "-m", "ignore"]);
+    // Dans l'index : modification, ajout, renommage, suppression.
+    w("a.txt", "indexé\n");
+    w("ajout.txt", "nouveau dans l'index\n");
+    git(d, &["add", "a.txt", "ajout.txt"]);
+    git(d, &["mv", "new.txt", "deplace.txt"]);
+    git(d, &["rm", "-q", "ws.txt"]);
+    // Dans l'arbre de travail seulement : modification (même taille aussi),
+    // suppression, non suivis, ignorés.
+    w("a.txt", "indexé puis modifié\n");
+    w("docs/n.md", "NOUVEAU\nsans fin");
+    std::fs::remove_file(d.join("src/lib.rs")).unwrap();
+    w("libre.txt", "non suivi\n");
+    w("neuf/dossier/f.txt", "dossier non suivi\n");
+    w("trace.log", "ignoré\n");
+    w("build/out.txt", "ignoré\n");
+    dir
+}
+
+#[test]
+fn worktree_and_index_diffs_match_git() {
+    let dir = dirty_repo();
+    let d = dir.path();
+    for args in [
+        "diff",
+        "diff --stat",
+        "diff --name-status",
+        "diff -- docs",
+        "diff --staged",
+        "diff --cached --stat",
+        "diff --cached --name-status",
+        "diff --staged HEAD~1",
+        "diff HEAD",
+        "diff HEAD --name-status",
+        "diff HEAD~2 --stat",
+        "ls-files",
+        "ls-files -m",
+        "ls-files -o",
+        "ls-files -o --exclude-standard",
+        "ls-files -- src docs",
+        "ls-files -c -o --exclude-standard",
+    ] {
+        same_as_git(d, args);
+    }
+    // Les comparaisons ne portent pas sur des sorties vides.
+    let diff = run_in(d, "git diff").unwrap().stdout;
+    assert!(
+        diff.contains("+indexé puis modifié") && diff.contains("deleted file mode"),
+        "{diff}"
+    );
+    let staged = run_in(d, "git diff --staged --name-status").unwrap().stdout;
+    assert!(staged.contains("R100\tnew.txt\tdeplace.txt"), "{staged}");
+    let others = run_in(d, "git ls-files -o --exclude-standard")
+        .unwrap()
+        .stdout;
+    assert_eq!(others, "libre.txt\nneuf/dossier/f.txt\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn executable_bit_change_is_seen() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = repo_with_commit();
+    let d = dir.path();
+    std::fs::set_permissions(d.join("a.txt"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    same_as_git(d, "diff");
+    same_as_git(d, "ls-files -m");
+}
+
+#[test]
+fn modified_sensitive_file_shows_its_name_only() {
+    let dir = repo_with_commit();
+    let d = dir.path();
+    let secret = format!("CLE={}\n", "secrete-de-test");
+    commit_file(d, ".env", &secret, "env", "2026-01-03T00:00:00+00:00");
+    std::fs::write(d.join(".env"), format!("{secret}PLUS=long\n")).unwrap();
+    for line in [
+        "git diff",
+        "git diff HEAD",
+        "git diff --stat",
+        "git ls-files -m",
+    ] {
+        let out = run_in(d, line).unwrap();
+        assert!(out.stdout.contains(".env"), "{line}: {}", out.stdout);
+        assert!(
+            !out.stdout.contains("secrete") && !out.stdout.contains("PLUS"),
+            "{line}: {}",
+            out.stdout
+        );
+    }
+}
+
+#[test]
+fn nothing_is_written_to_dot_git() {
+    let dir = dirty_repo();
+    let d = dir.path();
+    let snapshot = |root: &Path| {
+        let mut all = Vec::new();
+        for entry in ignore::WalkBuilder::new(root.join(".git"))
+            .hidden(false)
+            .ignore(false)
+            .git_ignore(false)
+            .build()
+        {
+            let entry = entry.unwrap();
+            let meta = entry.metadata().unwrap();
+            all.push((entry.path().to_path_buf(), meta.len(), meta.modified().ok()));
+        }
+        all.sort();
+        all
+    };
+    let before = snapshot(d);
+    for line in [
+        "git diff",
+        "git diff --staged",
+        "git diff HEAD --stat",
+        "git ls-files -m -o",
+        "git log -p -n 2",
+        "git show",
+    ] {
+        run_in(d, line).unwrap();
+    }
+    assert_eq!(before, snapshot(d), ".git changed");
+}

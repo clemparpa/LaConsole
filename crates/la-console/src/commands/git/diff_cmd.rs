@@ -1,9 +1,11 @@
-//! `git diff` (D6.8) : `rév1 rév2`, `rév1..rév2`, `rév1...rév2` (depuis la
-//! base commune), avec `--stat`, `--name-only`, `--name-status`, `-U<n>`,
-//! `-w`, `-- chemin`.
+//! `git diff` (D6.8) : sans révision (index → arbre de travail),
+//! `--staged`/`--cached [rév]` (révision, `HEAD` par défaut → index), `rév`
+//! (révision → arbre de travail), `rév1 rév2`, `rév1..rév2`, `rév1...rév2`
+//! (depuis la base commune), avec `--stat`, `--name-only`, `--name-status`,
+//! `-U<n>`, `-w`, `-- chemin`.
 
 use super::diff::{self, DiffOpts};
-use super::{paths, rev, unsupported, Git};
+use super::{paths, rev, unsupported, worktree, Git};
 use crate::commands::ExecError;
 
 pub(super) fn run(git: &Git, args: &[&str]) -> Result<String, ExecError> {
@@ -48,21 +50,42 @@ pub(super) fn run(git: &Git, args: &[&str]) -> Result<String, ExecError> {
         opts.patch = true;
     }
     let (old, new) = match (staged, revs.as_slice()) {
-        (false, [range]) if range.contains("..") => range_trees(git, range)?,
-        (false, [a, b]) => (tree_of(git, a)?, tree_of(git, b)?),
-        (_, revs) if revs.len() > 2 => {
-            return Err(ExecError::Fail(
-                "git diff: at most two revisions".to_string(),
-            ))
+        (false, [range]) if range.contains("..") => {
+            (Some(range_trees(git, range)?.0), range_trees(git, range)?.1)
+        }
+        (false, [a, b]) => (Some(tree_of(git, a)?), tree_of(git, b)?),
+        // Index → arbre de travail.
+        (false, []) => {
+            let index = worktree::read_index(git)?;
+            (
+                Some(worktree::tree_of_index(git, &index, false)?),
+                worktree::tree_of_index(git, &index, true)?,
+            )
+        }
+        // Révision → arbre de travail.
+        (false, [rev]) => {
+            let index = worktree::read_index(git)?;
+            (
+                Some(tree_of(git, rev)?),
+                worktree::tree_of_index(git, &index, true)?,
+            )
+        }
+        // Révision (HEAD par défaut) → index.
+        (true, [] | [_]) => {
+            let index = worktree::read_index(git)?;
+            let old = match revs.first() {
+                Some(rev) => Some(tree_of(git, rev)?),
+                None => tree_of(git, "HEAD").ok(),
+            };
+            (old, worktree::tree_of_index(git, &index, false)?)
         }
         _ => {
             return Err(ExecError::Fail(
-                "git diff: comparison with the working tree or the index is not available yet"
-                    .to_string(),
+                "git diff: at most two revisions (one with --staged)".to_string(),
             ))
         }
     };
-    let changes = diff::tree_changes(git, Some(old), Some(new), &opts.paths)?;
+    let changes = diff::tree_changes(git, old, Some(new), &opts.paths)?;
     let mut out = String::new();
     diff::render(git, &changes, &opts, &mut out)?;
     Ok(out)

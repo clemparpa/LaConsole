@@ -167,8 +167,12 @@ format de git. Disponible :
   n'affichent que les fichiers trouvés ; ils ne fouillent jamais un fichier
   sensible, binaire ou au-delà de la borne de lecture. `--follow -- <fichier>`
   suit le fichier à travers ses renommages ;
-- `git diff <rév1> <rév2>`, `a..b`, `a...b` (depuis la base commune), avec
-  `--stat`, `--name-only`, `--name-status`, `-U<n>`, `-w`, `-- chemin` ;
+- `git diff` : sans révision, index → arbre de travail ; `--staged` ou
+  `--cached [rév]`, révision (`HEAD` par défaut) → index ; `git diff rév`,
+  révision → arbre de travail ; `rév1 rév2`, `a..b`, `a...b` (depuis la
+  base commune) ; avec `--stat`, `--name-only`, `--name-status`, `-U<n>`,
+  `-w`, `-- chemin` ;
+- `git ls-files [-c] [-m] [-o [--exclude-standard]] [chemin…]` ;
 - `git show [rév…]` : commit et son diff (pas de diff combiné pour une
   fusion), tag annoté, arbre ; `-s`, `--stat`, `--name-only`,
   `--name-status`, `--oneline`, `--format` ; `git show rév:chemin` :
@@ -176,6 +180,16 @@ format de git. Disponible :
   dossier. Un blob désigné par son identifiant n'est pas affiché ;
 - `git rev-parse <rév>…`, `--short[=N]`, `--abbrev-ref HEAD`,
   `--show-toplevel` (répond `/`).
+
+Arbre de travail (D6.23) : la console compare elle-même l'index à
+l'arbre de travail, métadonnées d'abord, puis contenu lu par son accès
+confiné (règles des fichiers sensibles, borne de lecture), sans aucun
+filtre ; l'index n'est ni rafraîchi ni réécrit. Le contenu d'un fichier
+sensible n'est jamais lu : modifié d'après ses métadonnées, il apparaît
+modifié, contenu omis. Limites : un fichier sous filtre (git-lfs, fins de
+ligne converties) touché sans être modifié peut apparaître modifié, et son
+diff montre le contenu non filtré ; un fichier illisible ou au-delà de la
+borne de lecture apparaît modifié, contenu omis.
 
 Diffs (D6.10) : renommages détectés comme dans git ; un fichier sensible,
 dans l'historique comme ailleurs, garde son nom mais jamais son contenu —
