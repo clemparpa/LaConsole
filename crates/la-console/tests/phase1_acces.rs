@@ -146,3 +146,63 @@ fn grep_recursif_ignore_les_fichiers_sensibles() {
     );
     s.close();
 }
+
+/// D6.25 : `.git` est toujours sensible, même retiré de la liste par un
+/// motif `!` ; seule la commande `git` intégrée lit le dépôt.
+#[test]
+fn dot_git_illisible_sauf_par_git() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let run = |args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .current_dir(d)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", d.join(".no-global-gitconfig"))
+            .args([
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "init.defaultBranch=main",
+            ])
+            .args(args)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    run(&["init", "-q"]);
+    std::fs::write(d.join("a.txt"), "un\n").unwrap();
+    run(&["add", "a.txt"]);
+    run(&["commit", "-q", "-m", "premier"]);
+    // L'humain tente de retirer `.git` de la liste : sans effet.
+    let config = la_console::config::DEFAULT_CONFIG.replacen(
+        "patterns = [\n",
+        "patterns = [\n  \"!.git\",\n  \"!.git/config\",\n",
+        1,
+    );
+    assert!(config.contains("\"!.git\""));
+    std::fs::write(d.join(la_console::config::CONFIG_FILE), &config).unwrap();
+
+    let mut s = Session::start(d);
+    for cmd in [
+        "cat .git/config",
+        "cat .GIT/HEAD",
+        "head -n 1 .git/logs/HEAD",
+        "grep main .git/HEAD",
+        "wc -l .git/config",
+        "sed -n 1p .git/config",
+        "cat < .git/config",
+    ] {
+        assert_denied(&s.exec(cmd), "sensitive file");
+    }
+    // Parcours : `.git` jamais lu, compté comme sensible.
+    let resp = s.exec("grep -r --all main .");
+    assert!(!stdout(&resp).contains(".git/"), "{resp}");
+    // Le nom reste visible (D1.4), et `git` intégré lit le dépôt.
+    assert!(stdout(&s.exec("ls -a")).contains(".git"));
+    assert!(stdout(&s.exec("git log --oneline")).contains("premier"));
+    assert!(stdout(&s.exec("git show HEAD:a.txt")).contains("un"));
+    s.close();
+}

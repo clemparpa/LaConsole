@@ -10,6 +10,8 @@
 # - un motif sans `/` s'applique à n'importe quelle profondeur (`.env`) ;
 # - un motif finissant par `/` désigne un dossier et tout son contenu ;
 # - un motif précédé de `!` rend un fichier à nouveau lisible.
+# `.git` est toujours illisible, hors de cette liste : seule la commande
+# `git` de la console lit le dépôt.
 patterns = [
     # Variables d'environnement. Les modèles restent lisibles.
     ".env",

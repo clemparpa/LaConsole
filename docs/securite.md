@@ -79,6 +79,10 @@ avec `gix` (D6.1) :
   D6.19) ; `.git` lien symbolique refusé ; `commondir`, objets et
   alternates hors de la racine refusés (D6.22). Les options globales qui
   changent de dépôt (`-C`, `--git-dir`…) sont refusées ;
+- `.git` toujours sensible pour les autres commandes (D6.25) : `cat`,
+  `grep`, `head`… ne lisent jamais sa configuration ni ses journaux de
+  références ; seule la commande `git` les lit, et refuse `config`,
+  `remote` et `reflog` ;
 - fichiers sensibles (D6.10) : nom affiché, contenu jamais (diff, `show`,
   `blame`, `grep`), quelle que soit la version ; l'arbre de travail est lu
   par le point d'accès de la console (`access`), avec ses règles ;

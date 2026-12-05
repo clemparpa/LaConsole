@@ -39,7 +39,10 @@ est versionné ; **la console ne démarre pas sans lui**. Il contient :
   La liste générée couvre `.env` et `.env.*` (sauf `.env.example`,
   `.env.sample`, `.env.template`), clés et certificats, identifiants npm, pip,
   git, AWS, Azure, GCloud, Kubernetes, Docker, état Terraform, `secrets.*`,
-  `credentials.*`. Elle est entièrement modifiable : c'est la seule liste.
+  `credentials.*`. Elle est entièrement modifiable. Seule exception, hors de
+  la liste : `.git` (dossier ou fichier, à toute profondeur) est toujours
+  sensible, même avec un motif `!` ; seule la commande `git` intégrée lit
+  le dépôt (D6.25).
 - `[secret_masking.formats.<nom>]` : les formats de jetons masqués dans toutes
   les réponses, messages d'erreur compris (`[secret masqué : <nom>]`). Chaque
   format s'active, se désactive (`enabled = false`), se modifie ou s'ajoute.

@@ -109,12 +109,13 @@ fn protected_zones_are_never_written() {
         }
     }
     // Un nouveau fichier dans une zone protégée non plus.
-    assert_denied(&s.exec("echo x > .git/new"), "protected path");
+    // `.git` est aussi sensible (D6.25) : c'est ce refus qui vient d'abord.
+    assert_denied(&s.exec("echo x > .git/new"), "sensitive file");
     assert_denied(&s.exec("echo x > docs/new.md"), "protected path");
     assert_denied(&s.exec("echo x > app/.env.local"), "sensitive file");
-    assert_denied(&s.exec("mkdir .git/new"), "protected path");
+    assert_denied(&s.exec("mkdir .git/new"), "sensitive file");
     assert_denied(&s.exec("mv docs other"), "protected path");
-    assert_denied(&s.exec("rm .git"), "protected path");
+    assert_denied(&s.exec("rm .git"), "sensitive file");
     s.close();
     for rel in protected {
         if rel == "la-console.toml" {

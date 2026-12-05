@@ -241,7 +241,7 @@ impl Config {
             protected_patterns,
             write_limits: raw.write_limits,
             http_ports,
-            sensibles: Sensibles::new(&patterns)?,
+            sensibles: Sensibles::new(&patterns)?.with_dot_git(),
             secret_formats: crate::mask::SecretFormats::new(formats)
                 .map_err(ConfigError::Invalid)?,
         })
@@ -290,6 +290,8 @@ pub fn init(root: &Path) -> Result<PathBuf, ConfigError> {
 #[derive(Debug, Clone)]
 pub struct Sensibles {
     matcher: Gitignore,
+    /// `.git` toujours sensible (D6.25), quels que soient les motifs.
+    dot_git: bool,
 }
 
 impl Default for Sensibles {
@@ -303,6 +305,7 @@ impl Sensibles {
     pub fn none() -> Self {
         Self {
             matcher: Gitignore::empty(),
+            dot_git: false,
         }
     }
 
@@ -319,7 +322,19 @@ impl Sensibles {
         let matcher = builder
             .build()
             .map_err(|err| ConfigError::Invalid(err.to_string()))?;
-        Ok(Self { matcher })
+        Ok(Self {
+            matcher,
+            dot_git: false,
+        })
+    }
+
+    /// Rend `.git` (dossier ou fichier, à toute profondeur, casse ignorée)
+    /// toujours sensible, quels que soient les motifs, `!` compris (D6.25) :
+    /// seule la commande `git` intégrée lit le dépôt, avec ses propres
+    /// règles (D6.12).
+    pub fn with_dot_git(mut self) -> Self {
+        self.dot_git = true;
+        self
     }
 
     /// Vrai si le chemin `rel`, relatif à la racine et écrit avec des `/`,
@@ -328,6 +343,9 @@ impl Sensibles {
         let rel = rel.trim_start_matches('/');
         if rel.is_empty() {
             return false;
+        }
+        if self.dot_git && rel.split('/').any(|part| part.eq_ignore_ascii_case(".git")) {
+            return true;
         }
         self.matcher
             .matched_path_or_any_parents(Path::new(rel), is_dir)
@@ -341,6 +359,28 @@ mod tests {
 
     fn default_sensibles() -> Sensibles {
         Config::parse(DEFAULT_CONFIG).unwrap().sensibles
+    }
+
+    #[test]
+    fn dot_git_is_always_sensitive() {
+        for config in [
+            DEFAULT_CONFIG,
+            "[sensitive_files]\npatterns = []\n",
+            "[sensitive_files]\npatterns = [\"!.git\", \"!/.git/config\"]\n",
+        ] {
+            let s = Config::parse(config).unwrap().sensibles;
+            for path in [
+                ".git",
+                ".git/config",
+                ".GIT/logs/HEAD",
+                "sub/.git",
+                "sub/.git/config",
+            ] {
+                assert!(s.is_sensitive(path, path.ends_with(".git")), "{path}");
+            }
+            assert!(!s.is_sensitive(".gitignore", false));
+            assert!(!s.is_sensitive(".github/workflows/ci.yml", false));
+        }
     }
 
     #[test]
