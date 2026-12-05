@@ -34,6 +34,10 @@ pub enum ParseError {
     TrailingBackslash,
     #[error("unexpected operator '{0}'")]
     UnexpectedOperator(String),
+    #[error("brace expansion ('{{a,b}}', '{{1..3}}') is not supported: write each word, or quote the braces for a literal")]
+    BraceExpansion,
+    #[error("'{{ ... }}' (command group) is not supported: write the commands with ';' or '&&'")]
+    BraceGroup,
     #[error("redirection is missing a target path")]
     MissingRedirectTarget,
     #[error("here-document: missing delimiter after '<<' (write <<'EOF', then the lines, then EOF alone on its line)")]
@@ -374,9 +378,9 @@ impl Word {
                 c,
                 '$' | '(' | ')' | '*' | ',' | ':' | '<' | '>' | '?' | '[' | ']' | '{' | '}'
             );
-            // `,` n'a de sens que dans `{a,b}`, que la console ne développe
-            // pas : toujours littérale.
-            if (quoted && meta) || c == ',' {
+            // `,`, `{` et `}` n'ont de sens que dans `{a,b}`, que la console
+            // ne développe pas (D6.26) : toujours littéraux.
+            if (quoted && meta) || matches!(c, ',' | '{' | '}') {
                 out.push('\\');
             }
             out.push(c);
@@ -410,6 +414,45 @@ fn starts_expansion(next: Option<char>, in_double_quotes: bool) -> bool {
         Some('\'' | '"') => !in_double_quotes,
         Some(_) => false,
     }
+}
+
+/// Vrai si `c` termine un mot hors quotes.
+fn ends_word(c: char) -> bool {
+    matches!(
+        c,
+        ' ' | '\t' | '\n' | '\r' | ';' | '|' | '&' | '<' | '>' | '(' | ')'
+    )
+}
+
+/// Vrai si le `{` en `start` ouvre une expansion d'accolades de bash : un
+/// `}` correspondant dans le même mot, avec une `,` ou un `..` au premier
+/// niveau. Les caractères entre quotes ne comptent pas.
+fn is_brace_expansion(chars: &[char], start: usize) -> bool {
+    let (mut depth, mut found, mut quote) = (0usize, false, None::<char>);
+    let mut j = start;
+    while let Some(&c) = chars.get(j) {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None => match c {
+                '\'' | '"' => quote = Some(c),
+                '\\' => j += 1,
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return found;
+                    }
+                }
+                ',' if depth == 1 => found = true,
+                '.' if depth == 1 && chars.get(j + 1) == Some(&'.') => found = true,
+                _ if ends_word(c) => return false,
+                _ => {}
+            },
+        }
+        j += 1;
+    }
+    false
 }
 
 /// Découpe la ligne en mots et opérateurs, comme le shell POSIX :
@@ -598,7 +641,21 @@ fn lex(input: &str) -> Result<Vec<Tok>, ParseError> {
                     i += 1;
                 }
             }
-            '{' | '}' => return Err(ParseError::UnexpectedOperator(c.to_string())),
+            // D6.26 : `{` et `}` sont littéraux comme dans bash, sauf un
+            // groupe de commandes (`{` ou `}` seuls) et une expansion
+            // d'accolades (`{a,b}`, `{1..3}`), refusés.
+            '{' | '}' => {
+                let alone = !started && chars.get(i + 1).is_none_or(|&n| ends_word(n));
+                if alone {
+                    return Err(ParseError::BraceGroup);
+                }
+                if c == '{' && is_brace_expansion(&chars, i) {
+                    return Err(ParseError::BraceExpansion);
+                }
+                started = true;
+                word.chars.push((c, false));
+                i += 1;
+            }
             '(' | ')' => return Err(ParseError::SubshellParens),
             _ => {
                 started = true;

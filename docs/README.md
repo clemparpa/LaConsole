@@ -130,8 +130,9 @@ n'échappe que `"`, `\`, `$` et `` ` `` ; hors quotes, `\` rend littéral le
 caractère suivant (`a\ b`). Un glob entre quotes ou échappé est un nom
 littéral (`cat 'w[1].txt'`). Il n'existe aucune variable : hors quotes simples
 (et non échappés), `` ` `` et un `$` qui ouvrirait une expansion (`$x`,
-`${`, `$(`, `$?`…) sont refusés, comme les parenthèses et les accolades
-nues ; un autre `$` est littéral, comme sous bash (`grep -c "^$" f`). Une affectation (`NOM=valeur`) n'est refusée qu'avant le nom
+`${`, `$(`, `$?`…) sont refusés, comme les parenthèses nues, un groupe
+`{ …; }` et une expansion d'accolades (`{a,b}`, `{1..3}`) ; ailleurs `{` et
+`}` sont littéraux comme sous bash (`HEAD@{1}`, `{}`, D6.26) ; un autre `$` est littéral, comme sous bash (`grep -c "^$" f`). Une affectation (`NOM=valeur`) n'est refusée qu'avant le nom
 de la commande.
 
 Comme dans un chroot (D5.26), `/` est la racine du dépôt : `cat /src/a.rs`

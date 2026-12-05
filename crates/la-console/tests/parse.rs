@@ -197,12 +197,45 @@ fn stray_paren_close_is_rejected() {
     ));
 }
 
+/// D6.26 : `{` et `}` littéraux comme dans bash quand il n'y a ni groupe
+/// de commandes ni expansion d'accolades.
 #[test]
-fn stray_brace_close_is_rejected() {
-    assert!(matches!(
-        parse_input("echo a}b"),
-        Err(ParseError::UnexpectedOperator(_))
-    ));
+fn braces_are_literal_without_expansion() {
+    for (line, word) in [
+        ("echo a}b", "a}b"),
+        ("git show HEAD@{1}", "HEAD@{1}"),
+        ("echo {}", "{}"),
+        ("echo {a}", "{a}"),
+        ("echo x{", "x{"),
+        ("echo '{a,b}'", "{a,b}"),
+        ("echo {a','b}", "{a,b}"),
+        ("echo \\{a,b}", "{a,b}"),
+    ] {
+        let node = parse_input(line).unwrap_or_else(|e| panic!("{line}: {e}"));
+        let cmds = all_commands(&node);
+        assert_eq!(cmds[0].argv.last().unwrap().text, word, "{line}");
+    }
+}
+
+#[test]
+fn brace_expansion_and_group_are_rejected() {
+    for line in [
+        "echo {a,b}",
+        "echo x{1..3}y",
+        "echo {a,{b,c}}",
+        "ls src/{a,b}.rs",
+    ] {
+        assert!(
+            matches!(parse_input(line), Err(ParseError::BraceExpansion)),
+            "{line}"
+        );
+    }
+    for line in ["{ echo a; }", "echo a; }", "{ ls"] {
+        assert!(
+            matches!(parse_input(line), Err(ParseError::BraceGroup)),
+            "{line}"
+        );
+    }
 }
 
 #[test]
