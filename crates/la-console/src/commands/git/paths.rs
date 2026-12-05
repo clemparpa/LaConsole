@@ -31,6 +31,19 @@ pub(super) fn normalize_all(paths: &[String]) -> Result<Vec<String>, ExecError> 
     Ok(out)
 }
 
+/// Vrai si `path` (chemin d'une entrée, relatif à la racine) est désigné par
+/// l'un des chemins normalisés `specs` (lui-même ou un dossier parent) ;
+/// toujours vrai si `specs` est vide.
+pub(super) fn matches(path: &str, specs: &[String]) -> bool {
+    specs.is_empty()
+        || specs.iter().any(|spec| {
+            path == spec
+                || (path.len() > spec.len()
+                    && path.starts_with(spec.as_str())
+                    && path.as_bytes()[spec.len()] == b'/')
+        })
+}
+
 /// Vrai si `operand` désigne une entrée existante de l'arbre de travail.
 pub(super) fn exists_in_worktree(repo: &Repo, operand: &str) -> bool {
     match normalize_all(&[operand.to_string()]) {
@@ -83,6 +96,11 @@ mod tests {
         let specs = normalize_all(&["./src/".to_string(), "/doc/a.md".to_string()]).unwrap();
         assert_eq!(specs, ["src", "doc/a.md"]);
         assert!(normalize_all(&[".".to_string()]).unwrap().is_empty());
+        assert!(matches("src/main.rs", &specs));
+        assert!(matches("doc/a.md", &specs));
+        assert!(!matches("srcx/main.rs", &specs));
+        assert!(!matches("doc/a.mdx", &specs));
+        assert!(matches("any", &[]));
         assert!(normalize_all(&["../x".to_string()]).is_err());
     }
 }

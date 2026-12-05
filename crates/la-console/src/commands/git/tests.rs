@@ -486,3 +486,210 @@ fn log_on_an_empty_repository_fails() {
     let msg = failed(run_in(dir.path(), "git log"));
     assert!(msg.contains("no commits yet"), "{msg}");
 }
+
+/// Deux commits qui couvrent les cas du diff : deux hunks avec ligne de
+/// fonction, renommage avec modification, renommage pur, changement de
+/// mode, suppression, binaire, nom non ASCII, ajout dans un dossier.
+fn diff_repo() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    git(d, &["init", "-q"]);
+    let w = |p: &str, c: &[u8]| {
+        let full = d.join(p);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, c).unwrap();
+    };
+    let lines: String = (1..=20).map(|i| format!("ligne {i}\n")).collect();
+    w("a.txt", lines.as_bytes());
+    w("src/lib.rs", b"fn a() {\n    1\n}\n");
+    w(
+        "old.txt",
+        b"un\ndeux\ntrois\nquatre\ncinq\nsix\nsept\nhuit\n",
+    );
+    w("pure.txt", b"inchange\n");
+    w("bin.dat", b"\x00\x01\x02");
+    w("caf\u{e9}.txt", b"accent\n");
+    w("ws.txt", b"a b\n");
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-q", "-m", "base"]);
+    w(
+        "a.txt",
+        lines
+            .replace("ligne 2\n", "LIGNE 2\n")
+            .replace("ligne 19\n", "LIGNE 19\n")
+            .as_bytes(),
+    );
+    std::fs::remove_file(d.join("old.txt")).unwrap();
+    w(
+        "new.txt",
+        b"un\ndeux\ntrois\nquatre\ncinq\nsix\nsept\nHUIT\n",
+    );
+    std::fs::create_dir_all(d.join("moved")).unwrap();
+    std::fs::rename(d.join("pure.txt"), d.join("moved/pure.txt")).unwrap();
+    std::fs::remove_file(d.join("caf\u{e9}.txt")).unwrap();
+    w("bin.dat", b"\x00\x01\x03");
+    w("docs/n.md", b"nouveau\nsans fin");
+    w("ws.txt", b"a  b\n");
+    git(d, &["add", "-A"]);
+    git(d, &["update-index", "--chmod=+x", "src/lib.rs"]);
+    git(d, &["commit", "-q", "-m", "changements\n\navec un corps"]);
+    git(d, &["tag", "-a", "v2", "-m", "version 2"]);
+    dir
+}
+
+#[test]
+fn diff_show_and_log_patches_match_git() {
+    let dir = diff_repo();
+    for args in [
+        "diff HEAD~1 HEAD",
+        "diff HEAD~1 HEAD --stat",
+        "diff HEAD~1 HEAD --name-only",
+        "diff HEAD~1 HEAD --name-status",
+        "diff -U1 HEAD~1 HEAD",
+        "diff -U0 HEAD~1 HEAD -- a.txt",
+        "diff --unified=5 HEAD~1 HEAD -- a.txt",
+        "diff -w HEAD~1 HEAD -- ws.txt a.txt",
+        "diff HEAD~1 HEAD -- src",
+        "diff HEAD~1 HEAD src docs",
+        "diff HEAD~1..HEAD --stat",
+        "diff HEAD~1...HEAD --name-only",
+        "diff HEAD HEAD~1",
+        "show",
+        "show HEAD~1",
+        "show --stat",
+        "show -s",
+        "show --name-status HEAD",
+        "show --name-only --oneline",
+        "show --format=%h%n%s -- a.txt",
+        "show HEAD:a.txt",
+        "show HEAD~1:src/lib.rs",
+        "show HEAD:src",
+        "show v2",
+        "log -p",
+        "log --stat",
+        "log --oneline --stat",
+        "log --oneline -p",
+        "log --format=%h -p",
+        "log --pretty=format:%h --name-status",
+        "log --stat -p -n1",
+        "log --oneline --name-only",
+        "log -p -- src",
+        "log --stat --reverse",
+    ] {
+        same_as_git(dir.path(), args);
+    }
+}
+
+#[test]
+fn stat_scales_like_git() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    git(d, &["init", "-q"]);
+    commit_file(d, "petit.txt", "a\n", "un", "2026-01-01T00:00:00+00:00");
+    let many: String = (0..300).map(|i| format!("{i}\n")).collect();
+    std::fs::write(d.join("petit.txt"), "a\nb\n").unwrap();
+    std::fs::create_dir_all(d.join("un/dossier/assez/long/pour/etre/raccourci/dans/la/sortie"))
+        .unwrap();
+    std::fs::write(
+        d.join("un/dossier/assez/long/pour/etre/raccourci/dans/la/sortie/fichier.txt"),
+        &many,
+    )
+    .unwrap();
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-q", "-m", "deux"]);
+    same_as_git(d, "show --stat");
+    same_as_git(d, "diff HEAD~1 HEAD --stat");
+}
+
+#[test]
+fn sensitive_files_keep_their_name_but_never_their_content() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    git(d, &["init", "-q"]);
+    let secret = format!("MOT_{}=valeur-secrete\n", "DE_PASSE");
+    commit_file(
+        d,
+        ".env",
+        &secret,
+        "ajoute env",
+        "2026-01-01T00:00:00+00:00",
+    );
+    commit_file(
+        d,
+        "ok.txt",
+        "visible\n",
+        "ajoute ok",
+        "2026-01-02T00:00:00+00:00",
+    );
+    std::fs::write(d.join(".env"), format!("{secret}AUTRE=x\n")).unwrap();
+    git(d, &["commit", "-q", "-am", "modifie env"]);
+    git(d, &["mv", ".env", "config.txt"]);
+    git(d, &["commit", "-q", "-m", "renomme env"]);
+    let check = |line: &str| {
+        let out = run_in(d, line).unwrap();
+        assert!(
+            !out.stdout.contains("valeur-secrete"),
+            "{line}: {}",
+            out.stdout
+        );
+        assert!(!out.stdout.contains("AUTRE"), "{line}: {}", out.stdout);
+        out.stdout
+    };
+    let log = check("git log -p");
+    assert!(log.contains("diff --git a/.env b/.env"), "{log}");
+    assert!(log.contains("(sensitive file: content omitted)"), "{log}");
+    assert!(log.contains("+visible"), "{log}");
+    // Le renommage d'un fichier sensible : nom affiché, contenu omis.
+    let show = check("git show HEAD");
+    assert!(show.contains("rename from .env"), "{show}");
+    assert!(show.contains("rename to config.txt"), "{show}");
+    assert!(!show.lines().any(|l| l.starts_with("index ")), "{show}");
+    let stat = check("git log --stat");
+    assert!(stat.contains(".env | sensitive, content omitted"), "{stat}");
+    check("git log --name-status");
+    check("git diff HEAD~3 HEAD");
+    check("git diff HEAD~3 HEAD --stat");
+    check("git show HEAD~1 -- .env");
+    // `rév:<sensible>` est refusé.
+    let msg = denied(run_in(d, "git show HEAD~1:.env"));
+    assert!(msg.contains("sensitive"), "{msg}");
+    // Le blob par identifiant n'est pas accepté.
+    let blob = git(d, &["rev-parse", "HEAD~1:ok.txt"]);
+    failed(run_in(d, &format!("git show {}", blob.trim())));
+}
+
+#[test]
+fn trapped_config_never_runs_a_program() {
+    let dir = diff_repo();
+    let d = dir.path();
+    let marker = d.join("PROGRAMME-LANCE");
+    let cmd = format!("sh -c 'echo x > {}'", marker.display());
+    for (key, value) in [
+        ("diff.external", cmd.as_str()),
+        ("diff.piege.textconv", cmd.as_str()),
+        ("diff.piege.command", cmd.as_str()),
+        ("core.fsmonitor", cmd.as_str()),
+        ("core.pager", cmd.as_str()),
+        ("filter.piege.smudge", cmd.as_str()),
+        ("filter.piege.clean", cmd.as_str()),
+        ("filter.piege.process", cmd.as_str()),
+    ] {
+        git(d, &["config", "--local", key, value]);
+    }
+    std::fs::write(d.join(".gitattributes"), "* diff=piege filter=piege\n").unwrap();
+    for line in [
+        "git diff HEAD~1 HEAD",
+        "git diff HEAD~1 HEAD --stat",
+        "git show",
+        "git show HEAD:a.txt",
+        "git log -p",
+        "git log --stat",
+    ] {
+        let out = run_in(d, line).unwrap();
+        assert!(!out.stdout.is_empty(), "{line}");
+    }
+    assert!(!marker.exists(), "a configured program was run");
+    // Le diff montre les blobs tels que stockés, sans textconv.
+    let out = run_in(d, "git diff HEAD~1 HEAD -- a.txt").unwrap();
+    assert!(out.stdout.contains("+LIGNE 2"), "{}", out.stdout);
+}

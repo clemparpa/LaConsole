@@ -491,10 +491,13 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "git",
         syntaxes: &[
-            "git log [-n N] [--oneline] [--pretty=oneline|medium|format:T] [--format=T] [--author=RE] [--grep=RE] [--since=D] [--until=D] [--no-merges] [--first-parent] [--reverse] [--all] [<rev>|<a>..<b>|<a>...<b>|^<rev>]... [-- <path>...]",
+            "git diff [--stat|--name-only|--name-status] [-U<n>] [-w] <rev1> <rev2> | <a>..<b> | <a>...<b> [-- <path>...]",
+            "git log [-p|--stat|--name-only|--name-status] [-n N] [--oneline] [--pretty=oneline|medium|format:T] [--format=T] [--author=RE] [--grep=RE] [--since=D] [--until=D] [--no-merges] [--first-parent] [--reverse] [--all] [<rev>|<a>..<b>|<a>...<b>|^<rev>]... [-- <path>...]",
             "git rev-parse [--short[=N]] <rev>... | --abbrev-ref HEAD | --show-toplevel",
+            "git show [-s|--stat|--name-only|--name-status] [--oneline|--format=T] [<rev>...] [-- <path>...]",
+            "git show <rev>:<path>",
         ],
-        summary: "read-only git run inside the console (no git program, no write to .git, no network); the repository is the one at the root (linked worktrees verified); revisions: HEAD, HEAD~n, HEAD^, branch, tag, abbreviated id (no reflog @{...}); config, remote, reflog, stash refused",
+        summary: "read-only git run inside the console (no git program, no write to .git, no network); the repository is the one at the root (linked worktrees verified); revisions: HEAD, HEAD~n, HEAD^, branch, tag, abbreviated id (no reflog @{...}); sensitive files: name shown, content never (show <rev>:<sensitive> refused); no diff driver, textconv or filter is ever run; config, remote, reflog, stash refused",
         run: git::run,
     },
     CommandSpec {

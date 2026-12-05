@@ -3,9 +3,10 @@
 //! `--since`, `--until`, `--no-merges`, `--first-parent`, `--reverse`,
 //! `-- chemin`. Par défaut 200 commits au plus, `-n` borné (D6.14).
 
+use super::diff::{self, DiffOpts};
 use super::fmt::{render, CommitView, Decorations, Format};
 use super::repo::Repo;
-use super::{paths, rev, unsupported, Budget};
+use super::{paths, rev, unsupported, Git};
 use crate::commands::ExecError;
 
 /// Nombre de commits affichés sans `-n` (D6.14).
@@ -26,13 +27,11 @@ struct Opts {
     all: bool,
     revs: Vec<String>,
     paths: Vec<String>,
+    diff: DiffOpts,
 }
 
-pub(super) fn run(
-    repo: &Repo,
-    args: &[&str],
-    budget: &Budget,
-) -> Result<(String, String), ExecError> {
+pub(super) fn run(git: &Git, args: &[&str]) -> Result<(String, String), ExecError> {
+    let (repo, budget) = (&git.repo, &git.budget);
     let opts = parse(repo, args)?;
     let (tips, hidden) = tips_and_hidden(repo, &opts)?;
     let refs = if opts.format.wants_refs() {
@@ -88,6 +87,20 @@ pub(super) fn run(
     let mut out = String::new();
     for (idx, view) in selected.iter().enumerate() {
         render(&mut out, view, &opts.format, refs.as_ref(), idx == 0);
+        if opts.diff.any() && view.parents.len() <= 1 {
+            budget.check("git log")?;
+            let changes = diff::tree_changes(
+                git,
+                view.parents
+                    .first()
+                    .map(|p| parent_tree(repo, *p))
+                    .transpose()?,
+                Some(view.tree),
+                &opts.diff.paths,
+            )?;
+            out.push_str(separator(&opts.format, &opts.diff));
+            diff::render(git, &changes, &opts.diff, &mut out)?;
+        }
         if out.len() > budget.max_output {
             break;
         }
@@ -100,6 +113,26 @@ pub(super) fn run(
         String::new()
     };
     Ok((out, notice))
+}
+
+/// Arbre d'un commit parent.
+pub(super) fn parent_tree(repo: &Repo, parent: gix::ObjectId) -> Result<gix::ObjectId, ExecError> {
+    repo.repo
+        .find_commit(parent)
+        .and_then(|c| c.tree_id().map(|id| id.detach()))
+        .map_err(|err| ExecError::Fail(format!("git: {}", repo.scrub(err))))
+}
+
+/// Ce qui sépare l'en-tête d'un commit de son diff, comme git.
+pub(super) fn separator(format: &Format, diff: &DiffOpts) -> &'static str {
+    let both = diff.stat && diff.patch && !diff.name_only && !diff.name_status;
+    match format {
+        Format::Medium if both => "---\n",
+        Format::Medium => "\n",
+        Format::Oneline | Format::PrettyOneline if both => "---\n",
+        Format::Oneline | Format::PrettyOneline => "",
+        Format::Template { .. } => "\n",
+    }
 }
 
 fn parse(repo: &Repo, args: &[&str]) -> Result<Opts, ExecError> {
@@ -116,6 +149,7 @@ fn parse(repo: &Repo, args: &[&str]) -> Result<Opts, ExecError> {
         all: false,
         revs: Vec::new(),
         paths: Vec::new(),
+        diff: DiffOpts::default(),
     };
     let mut idx = 0;
     let mut operands = Vec::new();
@@ -139,6 +173,9 @@ fn parse(repo: &Repo, args: &[&str]) -> Result<Opts, ExecError> {
         if arg == "--" {
             opts.paths.extend(args[idx..].iter().map(|p| p.to_string()));
             break;
+        }
+        if opts.diff.parse_arg(arg)? {
+            continue;
         }
         if let Some(n) = value("-n")?.or(value("--max-count")?) {
             opts.max = Some(parse_count(&n)?);
@@ -194,6 +231,7 @@ fn parse(repo: &Repo, args: &[&str]) -> Result<Opts, ExecError> {
         }
     }
     opts.paths = paths::normalize_all(&opts.paths)?;
+    opts.diff.paths = opts.paths.clone();
     Ok(opts)
 }
 

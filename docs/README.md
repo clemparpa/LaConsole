@@ -160,8 +160,26 @@ format de git. Disponible :
   branches fusionnées ne sont pas élaguées comme le fait git (des commits
   d'une branche dont la fusion n'a rien gardé pour ce chemin peuvent
   apparaître) ;
+- `git log -p`, `--stat`, `--name-only`, `--name-status` : le diff de
+  chaque commit avec son premier parent (rien pour une fusion) ;
+- `git diff <rév1> <rév2>`, `a..b`, `a...b` (depuis la base commune), avec
+  `--stat`, `--name-only`, `--name-status`, `-U<n>`, `-w`, `-- chemin` ;
+- `git show [rév…]` : commit et son diff (pas de diff combiné pour une
+  fusion), tag annoté, arbre ; `-s`, `--stat`, `--name-only`,
+  `--name-status`, `--oneline`, `--format` ; `git show rév:chemin` :
+  contenu d'un fichier (borne de lecture, binaire refusé) ou liste d'un
+  dossier. Un blob désigné par son identifiant n'est pas affiché ;
 - `git rev-parse <rév>…`, `--short[=N]`, `--abbrev-ref HEAD`,
   `--show-toplevel` (répond `/`).
+
+Diffs (D6.10) : renommages détectés comme dans git ; un fichier sensible,
+dans l'historique comme ailleurs, garde son nom mais jamais son contenu —
+ni lignes, ni comptes dans `--stat`, ni identifiant de blob — y compris
+quand il est renommé (l'un des deux noms suffit) ; `git show
+rév:<sensible>` est refusé. Les blobs sont comparés tels que stockés :
+aucun driver de diff, `textconv`, `diff.external` ou filtre n'est jamais
+lancé, même configuré. Un fichier au-delà de la borne de lecture n'est pas
+montré.
 
 Les autres sous-commandes de lecture arrivent au fil de la phase. Toujours refusés : `config`, `remote`,
 `reflog`, `stash`, toute sous-commande qui écrit, et les options globales

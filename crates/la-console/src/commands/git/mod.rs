@@ -5,12 +5,15 @@
 //! (D6.17). Sous-commandes et options en liste fermée (D6.6 à D6.8) ; tout le
 //! reste est refusé avec la liste de ce qui est accepté.
 
+mod diff;
+mod diff_cmd;
 mod fmt;
 mod log;
 mod paths;
 mod repo;
 mod rev;
 mod rev_parse;
+mod show;
 
 use std::time::{Duration, Instant};
 
@@ -18,7 +21,7 @@ use super::{Ctx, ExecError, RawOutput};
 use crate::parse::SimpleCommand;
 
 /// Sous-commandes disponibles.
-const SUBCOMMANDS: &[&str] = &["log", "rev-parse"];
+const SUBCOMMANDS: &[&str] = &["diff", "log", "rev-parse", "show"];
 
 /// Sous-commandes refusées dans tous les cas (D6.7) : elles écrivent, lisent
 /// la configuration ou les remotes, ou l'historique local des références.
@@ -45,14 +48,20 @@ pub(crate) fn run(
 ) -> Result<RawOutput, ExecError> {
     let args: Vec<&str> = cmd.argv[1..].iter().map(|a| a.text.as_str()).collect();
     let (sub, rest) = split_global(&args)?;
-    let repo = repo::open(ctx.resolver.root())?;
-    let budget = Budget {
-        deadline: Instant::now() + Duration::from_secs(ctx.limits.command_timeout_secs),
-        max_output: ctx.limits.max_output_bytes,
+    let git = Git {
+        repo: repo::open(ctx.resolver.root())?,
+        sensibles: &ctx.sensibles,
+        budget: Budget {
+            deadline: Instant::now() + Duration::from_secs(ctx.limits.command_timeout_secs),
+            max_output: ctx.limits.max_output_bytes,
+            max_blob: ctx.limits.max_read_bytes,
+        },
     };
     let (stdout, stderr) = match sub {
-        "log" => log::run(&repo, rest, &budget)?,
-        "rev-parse" => (rev_parse::run(&repo, rest)?, String::new()),
+        "diff" => (diff_cmd::run(&git, rest)?, String::new()),
+        "log" => log::run(&git, rest)?,
+        "rev-parse" => (rev_parse::run(&git.repo, rest)?, String::new()),
+        "show" => (show::run(&git, rest)?, String::new()),
         _ => unreachable!("split_global only returns available subcommands"),
     };
     Ok(RawOutput {
@@ -62,12 +71,23 @@ pub(crate) fn run(
     })
 }
 
+/// Contexte d'une commande `git` : dépôt ouvert, fichiers sensibles (D6.10),
+/// budget (D6.14).
+pub(super) struct Git<'a> {
+    pub repo: repo::Repo,
+    pub sensibles: &'a crate::config::Sensibles,
+    pub budget: Budget,
+}
+
 /// Budget d'une commande `git` (D6.14) : temps (celui de toute commande)
 /// et taille de sortie, au-delà de laquelle la production s'arrête (la
 /// sortie est de toute façon tronquée).
 pub(super) struct Budget {
     deadline: Instant,
     pub max_output: usize,
+    /// Taille au-delà de laquelle le contenu d'un blob n'est pas montré
+    /// (borne de lecture de la console).
+    pub max_blob: usize,
 }
 
 impl Budget {
