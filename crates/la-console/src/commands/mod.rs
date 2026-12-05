@@ -491,13 +491,16 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "git",
         syntaxes: &[
+            "git branch [-a|-r] [-v|-vv] [--show-current] [--contains [<rev>]] [--merged [<rev>]] [-l <pattern>...]",
             "git diff [--stat|--name-only|--name-status] [-U<n>] [-w] [--staged|--cached [<rev>] | <rev> | <rev1> <rev2> | <a>..<b> | <a>...<b>] [-- <path>...]",
             "git log [-p|--stat|--name-only|--name-status] [-S TEXT|-G RE] [--follow] [-n N] [--oneline] [--pretty=oneline|medium|format:T] [--format=T] [--author=RE] [--grep=RE] [--since=D] [--until=D] [--no-merges] [--first-parent] [--reverse] [--all] [<rev>|<a>..<b>|<a>...<b>|^<rev>]... [-- <path>...]",
             "git ls-files [-c] [-m] [-o [--exclude-standard]] [[--] <path>...]",
+            "git ls-tree [-r] [--name-only] <rev> [[--] <path>...]",
             "git rev-parse [--short[=N]] <rev>... | --abbrev-ref HEAD | --show-toplevel",
             "git show [-s|--stat|--name-only|--name-status] [--oneline|--format=T] [<rev>...] [-- <path>...]",
             "git show <rev>:<path>",
             "git status [-s|--porcelain] [-b] [-uno|-uall] [[--] <path>...]",
+            "git tag [-l <pattern>...] [--contains [<rev>]]",
         ],
         summary: "read-only git run inside the console (no git program, no write to .git, no network); the repository is the one at the root (linked worktrees verified); revisions: HEAD, HEAD~n, HEAD^, branch, tag, abbreviated id (no reflog @{...}); sensitive files: name shown, content never (show <rev>:<sensitive> refused); no diff driver, textconv or filter is ever run; config, remote, reflog, stash refused",
         run: git::run,

@@ -31,11 +31,11 @@ struct Branch {
     upstream: Option<Upstream>,
 }
 
-struct Upstream {
+pub(super) struct Upstream {
     /// Nom affiché (`origin/main`).
-    name: String,
+    pub name: String,
     /// `(avance, retard)` ; `None` : la branche amont n'existe plus.
-    counts: Option<(usize, usize)>,
+    pub counts: Option<(usize, usize)>,
 }
 
 pub(super) fn run(git: &Git, args: &[&str]) -> Result<String, ExecError> {
@@ -155,7 +155,7 @@ fn branch_info(git: &Git) -> Result<Branch, ExecError> {
 }
 
 /// Branche amont d'après `branch.<nom>.remote` et `branch.<nom>.merge`.
-fn upstream(git: &Git, name: &str, head: gix::ObjectId) -> Option<Upstream> {
+pub(super) fn upstream(git: &Git, name: &str, head: gix::ObjectId) -> Option<Upstream> {
     let repo = &git.repo.repo;
     let config = repo.config_snapshot();
     let remote = config

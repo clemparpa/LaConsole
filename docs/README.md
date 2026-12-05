@@ -172,7 +172,13 @@ format de git. Disponible :
   révision → arbre de travail ; `rév1 rév2`, `a..b`, `a...b` (depuis la
   base commune) ; avec `--stat`, `--name-only`, `--name-status`, `-U<n>`,
   `-w`, `-- chemin` ;
+- `git branch` (`-a`, `-r`, `-v`, `-vv`, `--show-current`,
+  `--contains [rév]`, `--merged [rév]`, `-l motif…`) et `git tag`
+  (`-l motif…`, `--contains [rév]`) : en liste seulement ; créer,
+  supprimer, renommer ou déplacer une référence est refusé ;
 - `git ls-files [-c] [-m] [-o [--exclude-standard]] [chemin…]` ;
+- `git ls-tree [-r] [--name-only] <rév> [chemin…]` : l'identifiant du blob
+  d'un fichier sensible est remplacé par `(sensitive)` ;
 - `git status` : format long, `-s`/`--short`, `--porcelain`, `-b`,
   `-uno`/`-uall` (`--untracked-files=`), `-- chemin` ; branche amont
   (avance, retard) d'après la configuration du dépôt, fusion en cours,

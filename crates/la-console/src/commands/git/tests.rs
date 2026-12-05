@@ -1044,3 +1044,100 @@ fn status_names_a_linked_worktree() {
         out.stdout
     );
 }
+
+#[test]
+fn branch_tag_and_ls_tree_match_git() {
+    let origin = rich_repo();
+    git(origin.path(), &["tag", "v0", "HEAD~3"]);
+    git(origin.path(), &["tag", "autre-tag"]);
+    let parent = tempfile::tempdir().unwrap();
+    let clone = parent.path().join("clone");
+    git(
+        parent.path(),
+        &["clone", "-q", origin.path().to_str().unwrap(), "clone"],
+    );
+    git(&clone, &["branch", "locale", "HEAD~2"]);
+    commit_file(
+        &clone,
+        "src/x.rs",
+        "x\n",
+        "en avance",
+        "2026-02-01T00:00:00+00:00",
+    );
+    for args in [
+        "branch",
+        "branch -a",
+        "branch -r",
+        "branch -v",
+        "branch -vv",
+        "branch -a -v",
+        "branch -r -v",
+        "branch --show-current",
+        "branch --contains v1",
+        "branch -a --contains HEAD~1",
+        "branch --merged",
+        "branch --merged main",
+        "branch --list 'lo*'",
+        "branch -l 'm*' 'l*'",
+        "tag",
+        "tag -l",
+        "tag -l 'v*'",
+        "tag --list 'a*'",
+        "tag --contains v1",
+        "tag --contains HEAD~5",
+        "ls-tree HEAD",
+        "ls-tree -r HEAD",
+        "ls-tree --name-only HEAD",
+        "ls-tree -r --name-only HEAD",
+        "ls-tree HEAD src",
+        "ls-tree HEAD src/",
+        "ls-tree HEAD -- src/lib.rs a.txt",
+        "ls-tree -r HEAD src",
+        "ls-tree v1",
+        "ls-tree HEAD~1 doc/",
+    ] {
+        same_as_git(&clone, args);
+    }
+    git(&clone, &["checkout", "-q", "--detach", "HEAD~1"]);
+    for args in ["branch", "branch -v", "branch --show-current"] {
+        same_as_git(&clone, args);
+    }
+}
+
+#[test]
+fn branch_and_tag_never_write() {
+    let dir = repo_with_commit();
+    let d = dir.path();
+    for line in [
+        "git branch nouvelle",
+        "git branch -d main",
+        "git branch -D main",
+        "git branch -m autre",
+        "git branch -c copie",
+        "git branch -f main HEAD",
+        "git branch --set-upstream-to=origin/main",
+        "git branch -u origin/main",
+        "git branch --unset-upstream",
+        "git tag v9",
+        "git tag -a v9 -m x",
+        "git tag -d v1",
+        "git tag -f v1",
+    ] {
+        let msg = denied(run_in(d, line));
+        assert!(msg.contains("only listing"), "{line}: {msg}");
+    }
+    assert_eq!(git(d, &["branch"]), "* main\n");
+    assert_eq!(git(d, &["tag"]), "");
+}
+
+#[test]
+fn ls_tree_hides_sensitive_blob_ids() {
+    let dir = repo_with_commit();
+    let d = dir.path();
+    commit_file(d, ".env", "SECRET=1\n", "env", "2026-01-03T00:00:00+00:00");
+    let out = run_in(d, "git ls-tree HEAD").unwrap().stdout;
+    let id = git(d, &["rev-parse", "HEAD:.env"]);
+    assert!(out.contains("100644 blob (sensitive)\t.env"), "{out}");
+    assert!(!out.contains(id.trim()), "{out}");
+    assert!(out.contains("a.txt"), "{out}");
+}

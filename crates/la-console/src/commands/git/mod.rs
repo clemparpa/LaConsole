@@ -10,7 +10,9 @@ mod diff_cmd;
 mod fmt;
 mod log;
 mod ls_files;
+mod ls_tree;
 mod paths;
+mod refs;
 mod repo;
 mod rev;
 mod rev_parse;
@@ -24,7 +26,17 @@ use super::{Ctx, ExecError, RawOutput};
 use crate::parse::SimpleCommand;
 
 /// Sous-commandes disponibles.
-const SUBCOMMANDS: &[&str] = &["diff", "log", "ls-files", "rev-parse", "show", "status"];
+const SUBCOMMANDS: &[&str] = &[
+    "branch",
+    "diff",
+    "log",
+    "ls-files",
+    "ls-tree",
+    "rev-parse",
+    "show",
+    "status",
+    "tag",
+];
 
 /// Sous-commandes refusées dans tous les cas (D6.7) : elles écrivent, lisent
 /// la configuration ou les remotes, ou l'historique local des références.
@@ -63,12 +75,15 @@ pub(crate) fn run(
         },
     };
     let (stdout, stderr) = match sub {
+        "branch" => (refs::branch(&git, rest)?, String::new()),
         "diff" => (diff_cmd::run(&git, rest)?, String::new()),
         "log" => log::run(&git, rest)?,
         "ls-files" => (ls_files::run(&git, rest)?, String::new()),
+        "ls-tree" => (ls_tree::run(&git, rest)?, String::new()),
         "rev-parse" => (rev_parse::run(&git.repo, rest)?, String::new()),
         "show" => (show::run(&git, rest)?, String::new()),
         "status" => (status::run(&git, rest)?, String::new()),
+        "tag" => (refs::tag(&git, rest)?, String::new()),
         _ => unreachable!("split_global only returns available subcommands"),
     };
     Ok(RawOutput {
