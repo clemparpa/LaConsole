@@ -191,7 +191,13 @@ format de git. Disponible :
   contenu d'un fichier (borne de lecture, binaire refusé) ou liste d'un
   dossier. Un blob désigné par son identifiant n'est pas affiché ;
 - `git rev-parse <rév>…`, `--short[=N]`, `--abbrev-ref HEAD`,
-  `--show-toplevel` (répond `/`).
+  `--show-toplevel` (répond `/`) ;
+- `git rev-list --count` : révisions et plages comme `log`, `--all`,
+  `--no-merges`, `--first-parent`, `-- chemin` ; la liste des commits
+  passe par `git log` ;
+- `git merge-base <rév1> <rév2>` ;
+- `git describe [rév…]` : `--tags`, `--always`, `--long`, `--abbrev=0`,
+  `--first-parent`, `--exact-match` (pas de `--dirty`).
 
 Arbre de travail (D6.23) : la console compare elle-même l'index à
 l'arbre de travail, métadonnées d'abord, puis contenu lu par son accès

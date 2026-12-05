@@ -1141,3 +1141,54 @@ fn ls_tree_hides_sensitive_blob_ids() {
     assert!(!out.contains(id.trim()), "{out}");
     assert!(out.contains("a.txt"), "{out}");
 }
+
+#[test]
+fn rev_list_merge_base_describe_match_git() {
+    let dir = rich_repo();
+    let d = dir.path();
+    git(d, &["tag", "leger", "HEAD~1"]);
+    for args in [
+        "rev-list --count HEAD",
+        "rev-list --count --all",
+        "rev-list --count --no-merges HEAD",
+        "rev-list --count --first-parent HEAD",
+        "rev-list --count main..cote",
+        "rev-list --count cote..main",
+        "rev-list --count main...cote",
+        "rev-list --count HEAD ^v1",
+        "rev-list --count HEAD -- src",
+        "rev-list --count HEAD -- a.txt",
+        "rev-list --count v1",
+        "merge-base main cote",
+        "merge-base HEAD v1",
+        "describe",
+        "describe --tags",
+        "describe --long",
+        "describe --abbrev=0",
+        "describe --tags --abbrev=0",
+        "describe --first-parent",
+        "describe v1",
+        "describe --exact-match v1",
+        "describe cote",
+        "describe main cote",
+    ] {
+        same_as_git(d, args);
+    }
+}
+
+#[test]
+fn rev_list_merge_base_describe_refusals() {
+    let dir = repo_with_commit();
+    let d = dir.path();
+    // Sans tag : `describe` échoue, sauf avec `--always`.
+    assert!(run_in(d, "git describe").is_err());
+    same_as_git(d, "describe --always");
+    assert!(run_in(d, "git describe --exact-match --always").is_err());
+    assert!(run_in(d, "git describe --dirty").is_err());
+    // `rev-list` ne liste pas : seule la forme `--count`.
+    assert!(run_in(d, "git rev-list HEAD").is_err());
+    assert!(run_in(d, "git rev-list --count").is_err());
+    assert!(run_in(d, "git rev-list --count --objects HEAD").is_err());
+    assert!(run_in(d, "git merge-base HEAD").is_err());
+    assert!(run_in(d, "git merge-base --octopus HEAD HEAD").is_err());
+}

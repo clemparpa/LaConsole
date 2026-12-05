@@ -8,6 +8,7 @@
 mod diff;
 mod diff_cmd;
 mod fmt;
+mod history;
 mod log;
 mod ls_files;
 mod ls_tree;
@@ -28,10 +29,13 @@ use crate::parse::SimpleCommand;
 /// Sous-commandes disponibles.
 const SUBCOMMANDS: &[&str] = &[
     "branch",
+    "describe",
     "diff",
     "log",
     "ls-files",
     "ls-tree",
+    "merge-base",
+    "rev-list",
     "rev-parse",
     "show",
     "status",
@@ -76,10 +80,13 @@ pub(crate) fn run(
     };
     let (stdout, stderr) = match sub {
         "branch" => (refs::branch(&git, rest)?, String::new()),
+        "describe" => (history::describe(&git, rest)?, String::new()),
         "diff" => (diff_cmd::run(&git, rest)?, String::new()),
         "log" => log::run(&git, rest)?,
         "ls-files" => (ls_files::run(&git, rest)?, String::new()),
         "ls-tree" => (ls_tree::run(&git, rest)?, String::new()),
+        "merge-base" => (history::merge_base(&git, rest)?, String::new()),
+        "rev-list" => (history::rev_list(&git, rest)?, String::new()),
         "rev-parse" => (rev_parse::run(&git.repo, rest)?, String::new()),
         "show" => (show::run(&git, rest)?, String::new()),
         "status" => (status::run(&git, rest)?, String::new()),

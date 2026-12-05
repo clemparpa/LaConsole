@@ -35,7 +35,7 @@ struct Opts {
 pub(super) fn run(git: &Git, args: &[&str]) -> Result<(String, String), ExecError> {
     let (repo, budget) = (&git.repo, &git.budget);
     let opts = parse(repo, args)?;
-    let (tips, hidden) = tips_and_hidden(repo, &opts)?;
+    let (tips, hidden) = tips_and_hidden(repo, &opts.revs, opts.all, "log")?;
     let refs = if opts.format.wants_refs() {
         Some(Decorations::load(repo)?)
     } else {
@@ -339,7 +339,7 @@ fn date(value: &str) -> Result<i64, ExecError> {
 
 /// Côtés d'une plage (`a..b`, `a...b`) ou la révision seule ; un côté vide
 /// vaut `HEAD`.
-fn range_parts(spec: &str) -> Vec<&str> {
+pub(super) fn range_parts(spec: &str) -> Vec<&str> {
     fn side(s: &str) -> &str {
         if s.is_empty() {
             "HEAD"
@@ -357,19 +357,23 @@ fn range_parts(spec: &str) -> Vec<&str> {
     }
 }
 
-fn is_revision_or_range(repo: &Repo, spec: &str) -> bool {
+pub(super) fn is_revision_or_range(repo: &Repo, spec: &str) -> bool {
     range_parts(spec)
         .iter()
         .all(|part| rev::resolve_commit(repo, part).is_ok())
 }
 
-fn tips_and_hidden(
+/// Commits de départ et commits cachés d'une liste de révisions et de
+/// plages (`a..b`, `a...b`, `^a`), plus toutes les références avec `--all`.
+pub(super) fn tips_and_hidden(
     repo: &Repo,
-    opts: &Opts,
+    revs: &[String],
+    all: bool,
+    sub: &str,
 ) -> Result<(Vec<gix::ObjectId>, Vec<gix::ObjectId>), ExecError> {
     let mut tips = Vec::new();
     let mut hidden = Vec::new();
-    for spec in &opts.revs {
+    for spec in revs {
         let parts = range_parts(spec);
         if let Some(neg) = spec.strip_prefix('^') {
             hidden.push(rev::resolve_commit(repo, neg)?);
@@ -389,12 +393,12 @@ fn tips_and_hidden(
             tips.push(rev::resolve_commit(repo, spec)?);
         }
     }
-    if opts.all {
+    if all {
         tips.extend(all_ref_commits(repo)?);
     }
-    if tips.is_empty() && !opts.all {
+    if tips.is_empty() && !all {
         let head = repo.repo.head_id().map_err(|_| {
-            ExecError::Fail("git log: the current branch has no commits yet".to_string())
+            ExecError::Fail(format!("git {sub}: the current branch has no commits yet"))
         })?;
         tips.push(head.detach());
     }
