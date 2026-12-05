@@ -277,6 +277,9 @@ sans déclaration dans `trusted.toml` ni moteur de conteneurs : `status`,
 
 **Décisions** (`decisions/phase-6.md`) : D6.1 à D6.26, toutes tranchées.
 
+**Statut** : close le 2026-12-05 (démo sur macOS, démo Windows reportée ;
+voir la clôture dans `decisions/phase-6.md`).
+
 **Critères de sortie** (D6.18) : tests sur dépôts de test (fichier
 sensible dans l'historique, `.git` qui pointe dehors, configuration
 piégée, renommage d'un fichier sensible, worktrees liés) ; CI verte sur

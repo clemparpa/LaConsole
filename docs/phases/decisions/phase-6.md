@@ -8,7 +8,8 @@ décisions détaillées D6.6 à D6.19 tranchées le même jour ; D6.20 à D6.23,
 issues des vérifications dans `gix` au début de l'implémentation (D6.15),
 tranchées le même jour. D6.24 à D6.26, issues de la démo de sortie (D6.18,
 état des lieux 07), tranchées le même jour. Toutes les décisions de la
-phase sont tranchées.
+phase sont tranchées et implémentées ; phase close par l'humain le
+2026-12-05 (voir [Clôture](#clôture)).
 
 L'état des lieux 06 a été rédigé pour une phase 6 « Outils du harness » ;
 le code qu'il décrit est celui qui ouvre cette phase. Ses questions sur
@@ -352,3 +353,40 @@ libres ni filtrage des fichiers sensibles dans l'historique.
   avec un meilleur message ; C. ne rien changer.
 - **Décision (2026-12-05)** : A. Une forme qui serait une expansion
   d'accolades dans bash reste refusée.
+
+## Clôture
+
+### Implémentation
+
+Commits sur `refondation`, de `09229e6` à `ff3c62a`, chacun vérifié avant
+le commit (fmt, clippy `-D warnings`, tests du workspace). Commande `git`
+intégrée dans `crates/la-console/src/commands/git/`, avec `gix` 0.91
+(D6.15, D6.20) ; toutes les sous-commandes de D6.7, sorties comparées
+octet par octet au vrai git dans les tests. `trusted git-*` retirés de
+`trusted.toml` (D6.16, `819f5a4`), nouvelle approbation et installation
+faites par l'humain.
+
+### Démo de sortie (D6.18, 2026-12-05, macOS)
+
+Tâche réelle sur ce dépôt : rédiger l'état des lieux 07
+([07-avant-phase-7.md](../etat-des-lieux/07-avant-phase-7.md)), par un agent
+qui n'a eu accès au dépôt **que par la console**, avec `git` intégré et
+sans `trusted` (bloqué par l'outil de la démo, aucune tentative).
+
+- 131 requêtes, 33 refus ou échecs relus avec l'humain : 24 justifiés,
+  messages clairs.
+- Corrigés après décision (D6.24 à D6.26), chacun avec un test : options
+  hors liste `denied` avec la syntaxe acceptée, messages de `git -c` et de
+  `:/texte` (`d334bbf`) ; `.git` illisible pour les commandes de lecture
+  (`db144b4`) ; accolades littérales comme bash (`e6b0289`) ; `--stat` vide
+  (`1b8eda6`) ; message de motif `grep` (`42b1e49`) ; docs périmées
+  (`b5e0782`).
+
+### Critères de sortie
+
+| Critère | État |
+|---|---|
+| Tests sur dépôts de test : fichier sensible dans l'historique, `.git` qui pointe dehors, configuration piégée, renommage d'un fichier sensible, worktrees liés (D6.19) | Fait : tests de `commands/git/tests.rs` (liste dans l'état des lieux 07) |
+| CI verte sur Linux, macOS et Windows | Fait : verte sur `ff3c62a` (fmt, clippy, deny + audit, tests Ubuntu, macOS, Windows, conteneur Docker), après correction de tests propres à la version de git de la CI (`ed109a5`), à NTFS (`21bcf2f`) et à la casse sous Linux (`ff3c62a`) |
+| Démo : une session agent rédige l'état des lieux 07 avec `git` intégré, sans `trusted` | Fait sur macOS ; chaque refus à tort corrigé et couvert par un test |
+| Démo sur Windows (cycle de `../README.md`) | Non faite : tests de la CI sur Windows seulement ; reportée comme celle de la phase 5 (question 12 de l'état des lieux 07). Phase close par l'humain le 2026-12-05 malgré ce report |
