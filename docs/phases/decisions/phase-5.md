@@ -134,6 +134,8 @@ faite le 2026-12-04 ; phase close par l'humain le 2026-12-05 (voir
 
 - **Décision (2026-12-04)** : phase 6 dédiée, après la phase 5, avec son
   propre état des lieux et ses décisions.
+- **Révision (2026-12-05, D6.2)** : ces outils deviennent la phase 7 ; la
+  phase 6 est git en lecture.
 
 ## D5.12 — Chemin de l'hôte dans un message d'erreur
 
@@ -177,6 +179,8 @@ faite le 2026-12-04 ; phase close par l'humain le 2026-12-05 (voir
 - **Décision (2026-12-04)** : la phase 6 (outils Read et Edit du harness,
   D5.11) est ajoutée à `docs/phases/README.md` ; l'état des lieux final
   devient `07-final.md`, après la phase 6.
+- **Révision (2026-12-05, D6.2)** : outils du harness en phase 7, sondes
+  en phase 8 ; l'état des lieux final devient `09-final.md`.
 
 ## D5.19 — `\|` dans un motif `grep`
 

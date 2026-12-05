@@ -269,15 +269,19 @@ correctes, enchaînements, recherche de fichiers, appels à une API locale.
 
 Ajoutée le 2026-12-05 (décisions de cadrage D6.1 et D6.2).
 
-**Livré** : des commandes `git` intégrées à la console (`status`, `log`,
-`diff`, `show`, et `blame` si possible), en lecture seule, sans
-déclaration dans `trusted.toml` ni moteur de conteneurs.
+**Livré** : une commande `git` intégrée à la console, en lecture seule,
+sans déclaration dans `trusted.toml` ni moteur de conteneurs : `status`,
+`log`, `diff`, `show`, `blame`, `grep`, `ls-files`, `ls-tree`, `branch`,
+`tag`, `rev-parse`, `rev-list --count`, `merge-base`, `describe`,
+`shortlog -s` (D6.7).
 
-**Décisions à trancher** (`decisions/phase-6.md`) : sous-commandes et
-options, format de sortie, traitement des fichiers sensibles dans
-l'historique, après l'état des lieux 06.
+**Décisions** (`decisions/phase-6.md`) : D6.1 à D6.26, toutes tranchées.
 
-**Critères de sortie** : à fixer avec les décisions.
+**Critères de sortie** (D6.18) : tests sur dépôts de test (fichier
+sensible dans l'historique, `.git` qui pointe dehors, configuration
+piégée, renommage d'un fichier sensible, worktrees liés) ; CI verte sur
+Linux, macOS et Windows ; démo : une session agent rédige l'état des
+lieux 07 avec `git` intégré, sans `trusted`.
 
 ### Phase 7 — Outils du harness
 

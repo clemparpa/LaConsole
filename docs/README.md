@@ -6,11 +6,12 @@ L'agent envoie des commandes en texte — une ligne JSON par commande sur stdin 
 et la console répond en JSON, une ligne par réponse sur stdout.
 
 Le projet se reconstruit par phases ([phases/README.md](phases/README.md)).
-Ce document décrit l'état de la **phase 5 (Confort)** : une console qui
+Ce document décrit l'état de la **phase 6 (Git en lecture)** : une console qui
 lit et **modifie** les fichiers du dépôt (redirections, `sed -i`, `tee`,
 `mkdir`, `mv`, `rm`) avec la syntaxe de bash (quotes, `&&`, `||`, `;`,
 pipes), sans jamais toucher aux zones protégées, qui interroge un serveur
-local (`http`), et qui lance **les commandes du projet déclarées par
+local (`http`), qui lit le dépôt git avec sa propre commande `git` en
+lecture seule, et qui lance **les commandes du projet déclarées par
 l'humain** (`trusted build`, `trusted test`…) dans un conteneur.
 
 ## Principes
