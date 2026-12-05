@@ -188,7 +188,6 @@ fn dot_git_illisible_sauf_par_git() {
     let mut s = Session::start(d);
     for cmd in [
         "cat .git/config",
-        "cat .GIT/HEAD",
         "head -n 1 .git/logs/HEAD",
         "grep main .git/HEAD",
         "wc -l .git/config",
@@ -197,6 +196,12 @@ fn dot_git_illisible_sauf_par_git() {
     ] {
         assert_denied(&s.exec(cmd), "sensitive file");
     }
+    // `.GIT` : sur un système sensible à la casse, il n'existe pas ; sinon
+    // il est refusé. Dans les deux cas, rien n'est lu (casse : test
+    // unitaire `dot_git_is_always_sensitive`).
+    let resp = s.exec("cat .GIT/HEAD");
+    assert_eq!(resp["ok"], false, "{resp}");
+    assert_eq!(stdout(&resp), "", "{resp}");
     // Parcours : `.git` jamais lu, compté comme sensible.
     let resp = s.exec("grep -r --all main .");
     assert!(!stdout(&resp).contains(".git/"), "{resp}");
