@@ -4,8 +4,9 @@ Référence : [état des lieux 06](../etat-des-lieux/06-avant-phase-6.md),
 [spec des phases](../README.md#phase-6--git-en-lecture).
 
 Statut : décisions de cadrage tranchées le 2026-12-05 (D6.1 à D6.5) ;
-décisions détaillées D6.6 à D6.19 tranchées le même jour. Toutes les
-décisions de la phase sont tranchées.
+décisions détaillées D6.6 à D6.19 tranchées le même jour ; D6.20 à D6.23,
+issues des vérifications dans `gix` au début de l'implémentation (D6.15),
+tranchées le même jour. Toutes les décisions de la phase sont tranchées.
 
 L'état des lieux 06 a été rédigé pour une phase 6 « Outils du harness » ;
 le code qu'il décrit est celui qui ouvre cette phase. Ses questions sur
@@ -36,6 +37,10 @@ libres ni filtrage des fichiers sensibles dans l'historique.
 | D6.17 | Hors périmètre | ✅ tranchée |
 | D6.18 | Critères de sortie | ✅ tranchée |
 | D6.19 | Worktrees liés | ✅ tranchée |
+| D6.20 | Version de Rust et de `gix` | ✅ tranchée |
+| D6.21 | `blame -w` | ✅ tranchée |
+| D6.22 | Dépôts d'objets annexes (alternates) | ✅ tranchée |
+| D6.23 | `status` et `diff` de l'arbre de travail | ✅ tranchée |
 
 ## D6.1 — Moteur des commandes git
 
@@ -162,7 +167,9 @@ libres ni filtrage des fichiers sensibles dans l'historique.
   `--work-tree` ; `--no-index`, `--output`, `--ext-diff`, `--textconv`.
 - `--follow`, `-S`, `-G` et `blame` sont à vérifier dans `gix` au début de
   l'implémentation ; s'ils n'y sont pas proprement, retour vers l'humain
-  (D6.15). `-S`, `-G`, `--follow` sont soumis au budget de temps (D6.14).
+  (D6.15). Vérifié : `blame` (avec `-L` et renommages) est dans `gix` ;
+  `--follow`, `-S` et `-G` se construisent sur son diff d'arbres avec
+  détection des renommages ; seul `blame -w` manque (D6.21). `-S`, `-G`, `--follow` sont soumis au budget de temps (D6.14).
 
 ## D6.9 — Format de sortie
 
@@ -254,3 +261,50 @@ libres ni filtrage des fichiers sensibles dans l'historique.
   plus de la protection de `.git` en écriture.
 - Critère de sortie ajouté (D6.18) : tests d'un worktree lié valide, et
   d'un `.git` dont le lien retour ne correspond pas (refusé).
+
+## D6.20 — Version de Rust et de `gix`
+
+- **Contexte** : `gix` 0.91, dernière version, demande Rust 1.95 ; la
+  machine de développement avait 1.93, la CI suit `stable`.
+- **Options** : A. mettre à jour Rust stable et prendre `gix` 0.91 ;
+  B. rester en 1.93 avec `gix` 0.90 figé.
+- **Décision (2026-12-05)** : A. Rust stable mis à jour (1.100), `gix` 0.91.
+- Fonctionnalités retenues : `sha1`, `revision`, `blob-diff`, `blame`.
+  `gix-transport` et `gix-protocol` restent tirés par `gix`, mais sans leurs
+  fonctionnalités client : aucun code réseau n'est compilé. `gix-command`
+  (lancement d'un programme) est tiré par `blob-diff` ; seuls les drivers
+  de diff et de filtre configurés y mènent, et la console n'en passe
+  jamais, avec une configuration isolée (D6.12).
+
+## D6.21 — `blame -w`
+
+- **Contexte** : `gix-blame` n'a pas d'option pour ignorer les espaces.
+- **Options** : A. refuser `blame -w` ; B. écrire notre propre blame.
+- **Décision (2026-12-05)** : A. `blame -w` est refusé avec un message
+  clair ; `diff -w` reste prévu (écrit par la console au-dessus du moteur
+  de diff).
+
+## D6.22 — Dépôts d'objets annexes (alternates)
+
+- **Contexte** : un dépôt peut déclarer d'autres dépôts d'objets
+  (`objects/info/alternates`, créé par `git clone --reference` ou
+  `--shared`) ; `gix` les lit toujours, sans option pour les couper. Seul
+  l'humain peut créer ce fichier (`.git` est protégé en écriture).
+- **Options** : A. refus s'ils pointent hors de la racine ; B. accepter ;
+  C. refus dès qu'il y en a un.
+- **Décision (2026-12-05)** : A. Un alternate hors de la racine (et, pour un
+  worktree lié, hors du dossier commun) fait refuser `git` avec un message
+  qui l'explique. Même logique que D6.12.
+
+## D6.23 — `status` et `diff` de l'arbre de travail
+
+- **Contexte** : le module `status` de `gix` lit l'arbre de travail
+  lui-même et peut lancer les filtres configurés dans le dépôt (par exemple
+  git-lfs).
+- **Options** : A. comparaison écrite par la console, sans filtre ;
+  B. `status` de `gix`, filtres retirés.
+- **Décision (2026-12-05)** : A. La console compare l'index à l'arbre de
+  travail : métadonnées d'abord, puis contenu lu par l'accès confiné de la
+  console (règles des fichiers sensibles et bornes de lecture), sans aucun
+  filtre. Limite documentée : un fichier sous filtre (lfs) touché sans être
+  modifié peut apparaître modifié, et son diff montre le pointeur.
