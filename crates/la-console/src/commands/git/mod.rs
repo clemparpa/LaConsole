@@ -9,6 +9,7 @@ mod blame;
 mod diff;
 mod diff_cmd;
 mod fmt;
+mod grep;
 mod history;
 mod log;
 mod ls_files;
@@ -33,6 +34,7 @@ const SUBCOMMANDS: &[&str] = &[
     "branch",
     "describe",
     "diff",
+    "grep",
     "log",
     "ls-files",
     "ls-tree",
@@ -81,6 +83,14 @@ pub(crate) fn run(
             max_blob: ctx.limits.max_read_bytes,
         },
     };
+    if sub == "grep" {
+        let (stdout, stderr, code) = grep::run(&git, rest)?;
+        return Ok(RawOutput {
+            code,
+            stdout: stdout.into_bytes(),
+            stderr: stderr.into_bytes(),
+        });
+    }
     let (stdout, stderr) = match sub {
         "blame" => (blame::run(&git, rest)?, String::new()),
         "branch" => (refs::branch(&git, rest)?, String::new()),

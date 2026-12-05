@@ -1299,3 +1299,72 @@ fn blame_worktree_and_refusals() {
     git(d, &["commit", "-q", "-m", "bin"]);
     assert!(run_in(d, "git blame HEAD bin.dat").is_err());
 }
+
+#[test]
+fn git_grep_matches_git() {
+    let dir = rich_repo();
+    let d = dir.path();
+    commit_file(
+        d,
+        "src/f.c",
+        "int f(x) { return x+1; }\r\nint g;\nsans fin",
+        "c",
+        "2026-01-09T10:00:00+00:00",
+    );
+    commit_file(
+        d,
+        "doc/café b.txt",
+        "fn ici\n",
+        "nom",
+        "2026-01-10T10:00:00+00:00",
+    );
+    for args in [
+        "grep fn HEAD",
+        "grep -n fn HEAD",
+        "grep -i UN HEAD",
+        "grep -w b HEAD",
+        "grep -v fn HEAD -- src",
+        "grep -l fn HEAD",
+        "grep -c fn HEAD",
+        "grep -c -v zzz HEAD",
+        "grep 'f(x)' HEAD",
+        "grep 'x+1' HEAD",
+        "grep -E 'a\\(|b\\(' HEAD",
+        "grep -F 'x+1' HEAD",
+        "grep -e fn -e un HEAD",
+        "grep 'fn \\(a\\|b\\)' HEAD",
+        "grep fn HEAD v1",
+        "grep fn HEAD -- src/lib.rs",
+        "grep fn HEAD src",
+        "grep fin HEAD",
+        "grep -n 'g;' HEAD",
+    ] {
+        same_as_git(d, args);
+    }
+}
+
+#[test]
+fn git_grep_omits_sensitive_and_needs_a_revision() {
+    let dir = repo_with_commit();
+    let d = dir.path();
+    std::fs::write(d.join(".env"), "un=secret\n").unwrap();
+    std::fs::write(d.join("bin.dat"), b"un\0\n").unwrap();
+    git(d, &["add", "-f", ".env", "bin.dat"]);
+    git(d, &["commit", "-q", "-m", "env"]);
+    let out = run_in(d, "git grep un HEAD").unwrap();
+    assert_eq!(
+        out.stdout,
+        "HEAD:a.txt:un\nBinary file HEAD:bin.dat matches\n"
+    );
+    assert!(
+        out.stderr.contains("1 fichier sensible ignoré"),
+        "{}",
+        out.stderr
+    );
+    assert!(!out.stdout.contains("secret"));
+    // Aucune correspondance : code 1.
+    assert_eq!(run_in(d, "git grep zzz HEAD").unwrap().code, 1);
+    assert!(run_in(d, "git grep un").is_err());
+    assert!(run_in(d, "git grep -P un HEAD").is_err());
+    assert!(run_in(d, "git grep --no-index un").is_err());
+}

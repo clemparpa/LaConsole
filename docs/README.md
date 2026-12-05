@@ -207,6 +207,12 @@ format de git. Disponible :
   (lignes nouvelles « Not Committed Yet »). Diff de la console, sans
   driver ni filtre du dépôt ; `-w` refusé (D6.21), fichier sensible ou
   binaire refusé, borne de lecture appliquée. `.mailmap` non appliqué.
+- `git grep [options] [-e] motif <rév>… [[--] chemin…]` : `-n`, `-i`,
+  `-w`, `-v`, `-l`, `-c`, `-F`, `-E`, `-G` (expression basique par
+  défaut, comme git). Une révision est obligatoire : l'arbre de travail se
+  cherche avec le `grep` de la console. Fichiers sensibles et fichiers
+  au-delà de la borne de lecture omis, comptés sur stderr ; code 1 sans
+  correspondance.
 
 Arbre de travail (D6.23) : la console compare elle-même l'index à
 l'arbre de travail, métadonnées d'abord, puis contenu lu par son accès
