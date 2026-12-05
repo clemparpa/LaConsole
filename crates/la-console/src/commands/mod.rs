@@ -491,6 +491,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "git",
         syntaxes: &[
+            "git log [-n N] [--oneline] [--pretty=oneline|medium|format:T] [--format=T] [--author=RE] [--grep=RE] [--since=D] [--until=D] [--no-merges] [--first-parent] [--reverse] [--all] [<rev>|<a>..<b>|<a>...<b>|^<rev>]... [-- <path>...]",
             "git rev-parse [--short[=N]] <rev>... | --abbrev-ref HEAD | --show-toplevel",
         ],
         summary: "read-only git run inside the console (no git program, no write to .git, no network); the repository is the one at the root (linked worktrees verified); revisions: HEAD, HEAD~n, HEAD^, branch, tag, abbreviated id (no reflog @{...}); config, remote, reflog, stash refused",

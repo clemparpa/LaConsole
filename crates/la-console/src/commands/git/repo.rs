@@ -35,6 +35,11 @@ pub(crate) struct Repo {
 }
 
 impl Repo {
+    /// Racine de la console (canonique).
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// Message d'une erreur de `gix`, sans chemin de l'hôte.
     pub fn scrub(&self, msg: impl std::fmt::Display) -> String {
         scrub(&msg.to_string(), &self.root, self.common.as_deref())

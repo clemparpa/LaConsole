@@ -11,13 +11,18 @@ use crate::resolve::Resolver;
 
 /// Lance le vrai `git` dans `dir` (préparation des dépôts de test).
 pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
+    git_at(dir, "2026-01-02T03:04:05+00:00", args)
+}
+
+/// Comme [`git`], avec la date d'auteur et de commit `date`.
+pub(crate) fn git_at(dir: &Path, date: &str, args: &[&str]) -> String {
     let empty = dir.join(".no-global-gitconfig");
     let out = Command::new("git")
         .current_dir(dir)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", &empty)
-        .env("GIT_AUTHOR_DATE", "2026-01-02T03:04:05+00:00")
-        .env("GIT_COMMITTER_DATE", "2026-01-02T03:04:05+00:00")
+        .env("GIT_AUTHOR_DATE", date)
+        .env("GIT_COMMITTER_DATE", date)
         .args([
             "-c",
             "user.name=Test",
@@ -48,6 +53,76 @@ pub(crate) fn repo_with_commit() -> tempfile::TempDir {
     std::fs::write(dir.path().join("a.txt"), "un\n").unwrap();
     git(dir.path(), &["add", "a.txt"]);
     git(dir.path(), &["commit", "-q", "-m", "premier"]);
+    dir
+}
+
+/// Écrit `path` puis committe avec `message` à la date `date`.
+pub(crate) fn commit_file(dir: &Path, path: &str, content: &str, message: &str, date: &str) {
+    let full = dir.join(path);
+    std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+    std::fs::write(full, content).unwrap();
+    git_at(dir, date, &["add", path]);
+    git_at(dir, date, &["commit", "-q", "-m", message]);
+}
+
+/// Historique varié : deux auteurs, dates différentes, une branche fusionnée,
+/// un tag annoté, des fichiers dans des dossiers, un message sur plusieurs
+/// paragraphes.
+pub(crate) fn rich_repo() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    git(d, &["init", "-q"]);
+    commit_file(d, "a.txt", "un\n", "premier", "2026-01-01T10:00:00+00:00");
+    commit_file(
+        d,
+        "src/lib.rs",
+        "fn a() {}\n",
+        "ajoute src\n\ncorps du message\nsur deux lignes\n\nfin",
+        "2026-01-03T10:00:00+01:00",
+    );
+    git_at(
+        d,
+        "2026-01-04T10:00:00+00:00",
+        &["tag", "-a", "v1", "-m", "version 1"],
+    );
+    git(d, &["checkout", "-q", "-b", "cote"]);
+    commit_file(
+        d,
+        "doc/cote.md",
+        "cote\n",
+        "travail de cote",
+        "2026-01-05T10:00:00+00:00",
+    );
+    git(d, &["checkout", "-q", "main"]);
+    let date = "2026-01-06T10:00:00+00:00";
+    std::fs::write(d.join("a.txt"), "un\ndeux\n").unwrap();
+    git_at(d, date, &["add", "a.txt"]);
+    git_at(
+        d,
+        date,
+        &[
+            "-c",
+            "user.name=Autre",
+            "-c",
+            "user.email=autre@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "deuxième ligne",
+        ],
+    );
+    git_at(
+        d,
+        "2026-01-07T10:00:00+00:00",
+        &["merge", "-q", "--no-ff", "cote", "-m", "fusion de cote"],
+    );
+    commit_file(
+        d,
+        "src/lib.rs",
+        "fn a() {}\nfn b() {}\n",
+        "ajoute b",
+        "2026-01-08T10:00:00+00:00",
+    );
     dir
 }
 
@@ -308,4 +383,106 @@ fn dotgit_symlink_is_refused() {
     std::os::unix::fs::symlink(other.path().join(".git"), dir.path().join(".git")).unwrap();
     let msg = denied(run_in(dir.path(), "git rev-parse HEAD"));
     assert!(msg.contains("symbolic link"), "{msg}");
+}
+
+/// Compare la sortie de `git <args>` (console) à celle du vrai git.
+fn same_as_git(dir: &Path, args: &str) {
+    let ours = run_in(dir, &format!("git {args}")).unwrap();
+    let words = crate::parse::parse_input(&format!("git {args}")).unwrap();
+    let crate::parse::Node::Simple(cmd) = words else {
+        panic!("simple command")
+    };
+    let argv: Vec<&str> = cmd.argv[1..].iter().map(|a| a.text.as_str()).collect();
+    assert_eq!(ours.stdout, git(dir, &argv), "git {args}");
+}
+
+#[test]
+fn log_formats_match_git() {
+    let dir = rich_repo();
+    for args in [
+        "log",
+        "log --oneline",
+        "log --pretty=oneline",
+        "log -n 2",
+        "log -3 --oneline",
+        "log --max-count=1",
+        "log --format=%H%n%an%n%ae%n%ad%n%s%n%b",
+        "log --format='%h %p %t %as %ai %aI %at %cn %ce %cs %ct'",
+        "log --pretty=format:%h",
+        "log --pretty=tformat:%s",
+        "log --format=%B",
+        "log --format='%h%d'",
+        "log --format=%D",
+        "log --reverse --oneline",
+        "log --first-parent --oneline",
+        "log --no-merges --oneline",
+        "log --all --oneline",
+        "log --oneline v1",
+        "log --oneline v1..main",
+        "log --oneline main...cote",
+        "log --oneline cote..",
+        "log --oneline ^v1 main",
+        "log --oneline -- src",
+        "log --oneline src/lib.rs",
+        "log --oneline -- doc a.txt",
+        "log --oneline --author=Autre",
+        "log --oneline --author=example",
+        "log --oneline --grep=src",
+        "log --oneline --grep=cote --grep=premier",
+        "log --oneline --since=2026-01-05",
+        "log --oneline --until=2026-01-04",
+        "log --oneline --after=2026-01-02 --before=2026-01-06T12:00:00",
+        "--no-pager log --no-color -n1",
+    ] {
+        same_as_git(dir.path(), args);
+    }
+}
+
+#[test]
+fn log_limits_and_errors() {
+    let dir = rich_repo();
+    let msg = failed(run_in(dir.path(), "git log nope"));
+    assert!(msg.contains("unknown revision"), "{msg}");
+    let msg = failed(run_in(dir.path(), "git log --graph"));
+    assert!(msg.contains("unsupported option"), "{msg}");
+    let msg = failed(run_in(dir.path(), "git log --format=%x00"));
+    assert!(msg.contains("placeholder"), "{msg}");
+    assert!(matches!(
+        run_in(dir.path(), "git log -n 10001"),
+        Err(ExecError::Limit(_))
+    ));
+    denied(run_in(dir.path(), "git log -- ../x"));
+    let msg = failed(run_in(dir.path(), "git log 'HEAD@{1}'"));
+    assert!(msg.contains("not accepted"), "{msg}");
+}
+
+#[test]
+fn log_default_limit_is_announced() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    git(d, &["init", "-q"]);
+    for i in 0..=super::log::DEFAULT_MAX_COMMITS {
+        git(
+            d,
+            &["commit", "-q", "--allow-empty", "-m", &format!("c{i}")],
+        );
+    }
+    let out = run_in(d, "git log --oneline").unwrap();
+    assert_eq!(out.stdout.lines().count(), super::log::DEFAULT_MAX_COMMITS);
+    assert!(
+        out.stderr.contains("limited to 200 commits"),
+        "{}",
+        out.stderr
+    );
+    let out = run_in(d, "git log --oneline -n 201").unwrap();
+    assert_eq!(out.stdout.lines().count(), 201);
+    assert!(out.stderr.is_empty());
+}
+
+#[test]
+fn log_on_an_empty_repository_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    git(dir.path(), &["init", "-q"]);
+    let msg = failed(run_in(dir.path(), "git log"));
+    assert!(msg.contains("no commits yet"), "{msg}");
 }

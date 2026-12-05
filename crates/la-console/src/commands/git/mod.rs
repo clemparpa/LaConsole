@@ -5,15 +5,20 @@
 //! (D6.17). Sous-commandes et options en liste fermée (D6.6 à D6.8) ; tout le
 //! reste est refusé avec la liste de ce qui est accepté.
 
+mod fmt;
+mod log;
+mod paths;
 mod repo;
 mod rev;
 mod rev_parse;
+
+use std::time::{Duration, Instant};
 
 use super::{Ctx, ExecError, RawOutput};
 use crate::parse::SimpleCommand;
 
 /// Sous-commandes disponibles.
-const SUBCOMMANDS: &[&str] = &["rev-parse"];
+const SUBCOMMANDS: &[&str] = &["log", "rev-parse"];
 
 /// Sous-commandes refusées dans tous les cas (D6.7) : elles écrivent, lisent
 /// la configuration ou les remotes, ou l'historique local des références.
@@ -41,15 +46,38 @@ pub(crate) fn run(
     let args: Vec<&str> = cmd.argv[1..].iter().map(|a| a.text.as_str()).collect();
     let (sub, rest) = split_global(&args)?;
     let repo = repo::open(ctx.resolver.root())?;
-    let stdout = match sub {
-        "rev-parse" => rev_parse::run(&repo, rest)?,
+    let budget = Budget {
+        deadline: Instant::now() + Duration::from_secs(ctx.limits.command_timeout_secs),
+        max_output: ctx.limits.max_output_bytes,
+    };
+    let (stdout, stderr) = match sub {
+        "log" => log::run(&repo, rest, &budget)?,
+        "rev-parse" => (rev_parse::run(&repo, rest)?, String::new()),
         _ => unreachable!("split_global only returns available subcommands"),
     };
     Ok(RawOutput {
         code: 0,
         stdout: stdout.into_bytes(),
-        stderr: Vec::new(),
+        stderr: stderr.into_bytes(),
     })
+}
+
+/// Budget d'une commande `git` (D6.14) : temps (celui de toute commande)
+/// et taille de sortie, au-delà de laquelle la production s'arrête (la
+/// sortie est de toute façon tronquée).
+pub(super) struct Budget {
+    deadline: Instant,
+    pub max_output: usize,
+}
+
+impl Budget {
+    /// Refus `limit` quand le temps est écoulé ; appelée dans les boucles.
+    pub(super) fn check(&self, what: &str) -> Result<(), ExecError> {
+        if Instant::now() > self.deadline {
+            return Err(ExecError::Limit(format!("{what}: time budget exceeded")));
+        }
+        Ok(())
+    }
 }
 
 /// Sépare les options globales (seule `--no-pager` est acceptée, sans

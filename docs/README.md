@@ -144,10 +144,26 @@ qui n'est pas un motif valide (`[`) est un nom littéral (D5.25).
 
 `git <sous-commande>` (phase 6) lit le dépôt de la racine, dans le
 processus de la console (`gix`) : aucun programme `git` lancé, aucune
-écriture dans `.git` (ni index ni verrou), aucun accès réseau. Disponible :
-`git rev-parse <rév>…`, `--short[=N]`, `--abbrev-ref HEAD`,
-`--show-toplevel` (répond `/`) ; les autres sous-commandes de lecture
-arrivent au fil de la phase. Toujours refusés : `config`, `remote`,
+écriture dans `.git` (ni index ni verrou), aucun accès réseau. Sortie au
+format de git. Disponible :
+
+- `git log` : révisions et plages (`a..b`, `a...b`, `^a`), `--all`,
+  `-n N` (`-N`, `--max-count`), `--oneline`, `--pretty=oneline|medium`,
+  `--format=<modèle>` et `--pretty=format:<modèle>` (champs `%H %h %T %t
+  %P %p %an %ae %ad %ai %aI %as %at %cn %ce %cd %ci %cI %cs %ct %s %b %B
+  %d %D %n %%`), `--author`, `--grep`, `--since`/`--after`,
+  `--until`/`--before`, `--no-merges`, `--first-parent`, `--reverse`,
+  `-- chemin` (fichier ou dossier ; sans `--`, un chemin existant qui
+  n'est pas une révision). Sans `-n`, 200 commits au plus (signalé dans
+  `stderr`) ; `-n` vaut 10 000 au plus. Avec un chemin, un commit
+  identique à l'un de ses parents pour ce chemin est omis, mais les
+  branches fusionnées ne sont pas élaguées comme le fait git (des commits
+  d'une branche dont la fusion n'a rien gardé pour ce chemin peuvent
+  apparaître) ;
+- `git rev-parse <rév>…`, `--short[=N]`, `--abbrev-ref HEAD`,
+  `--show-toplevel` (répond `/`).
+
+Les autres sous-commandes de lecture arrivent au fil de la phase. Toujours refusés : `config`, `remote`,
 `reflog`, `stash`, toute sous-commande qui écrit, et les options globales
 `-C`, `-c`, `--git-dir`, `--work-tree`. Révisions : `HEAD`, `HEAD~n`,
 `HEAD^`, branches, tags, identifiants abrégés ; pas de reflog (`@{…}`), ni

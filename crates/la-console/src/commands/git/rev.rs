@@ -32,6 +32,17 @@ pub(super) fn resolve(repo: &Repo, spec: &str) -> Result<gix::ObjectId, ExecErro
         .map_err(|_| ExecError::Fail(format!("git: unknown revision '{spec}'")))
 }
 
+/// Résout une révision en commit (un tag annoté est suivi).
+pub(super) fn resolve_commit(repo: &Repo, spec: &str) -> Result<gix::ObjectId, ExecError> {
+    let id = resolve(repo, spec)?;
+    repo.repo
+        .find_object(id)
+        .ok()
+        .and_then(|obj| obj.peel_to_commit().ok())
+        .map(|commit| commit.id)
+        .ok_or_else(|| ExecError::Fail(format!("git: '{spec}' is not a commit")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::check;
