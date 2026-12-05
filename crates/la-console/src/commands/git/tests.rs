@@ -1192,3 +1192,30 @@ fn rev_list_merge_base_describe_refusals() {
     assert!(run_in(d, "git merge-base HEAD").is_err());
     assert!(run_in(d, "git merge-base --octopus HEAD HEAD").is_err());
 }
+
+#[test]
+fn shortlog_matches_git() {
+    let dir = rich_repo();
+    let d = dir.path();
+    // Sans révision, git lit l'entrée standard quand elle n'est pas un
+    // terminal : la comparaison passe `HEAD` explicitement.
+    for args in [
+        "shortlog -s HEAD",
+        "shortlog -sn HEAD",
+        "shortlog -sne HEAD",
+        "shortlog -s -n -e HEAD",
+        "shortlog --summary --numbered --email HEAD",
+        "shortlog -sn --all",
+        "shortlog -sn --no-merges HEAD",
+        "shortlog -sn main..cote",
+        "shortlog -sn HEAD -- src",
+    ] {
+        same_as_git(d, args);
+    }
+    assert_eq!(
+        run_in(d, "git shortlog -sn").unwrap().stdout,
+        run_in(d, "git shortlog -sn HEAD").unwrap().stdout
+    );
+    assert!(run_in(d, "git shortlog HEAD").is_err());
+    assert!(run_in(d, "git shortlog -sc HEAD").is_err());
+}

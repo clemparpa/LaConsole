@@ -1,4 +1,5 @@
-//! `git rev-list --count`, `git merge-base` et `git describe` (D6.7).
+//! `git rev-list --count`, `git merge-base`, `git describe` et
+//! `git shortlog -s` (D6.7).
 //!
 //! `rev-list` : `--count` obligatoire, révisions et plages comme `log`,
 //! `--all`, `--no-merges`, `--first-parent`, `-- chemin`. `merge-base` :
@@ -162,4 +163,90 @@ pub(super) fn describe(git: &Git, args: &[&str]) -> Result<String, ExecError> {
         out.push('\n');
     }
     Ok(out)
+}
+
+/// `git shortlog -s` (D6.8) : nombre de commits par auteur ; `-n` trie par
+/// nombre, `-e` ajoute l'adresse. Révisions et plages comme `log`, `HEAD`
+/// par défaut. Le fichier `.mailmap` n'est pas appliqué.
+pub(super) fn shortlog(git: &Git, args: &[&str]) -> Result<String, ExecError> {
+    let repo = &git.repo;
+    let (mut summary, mut numbered, mut email) = (false, false, false);
+    let (mut all, mut no_merges) = (false, false);
+    let mut revs = Vec::new();
+    let mut raw_paths = Vec::new();
+    let mut idx = 0;
+    while idx < args.len() {
+        let arg = args[idx];
+        idx += 1;
+        match arg {
+            "--" => {
+                raw_paths.extend(args[idx..].iter().map(|p| p.to_string()));
+                break;
+            }
+            "--all" => all = true,
+            "--no-merges" => no_merges = true,
+            "--summary" => summary = true,
+            "--numbered" => numbered = true,
+            "--email" => email = true,
+            _ if arg.len() > 1
+                && arg.starts_with('-')
+                && !arg.starts_with("--")
+                && arg[1..].chars().all(|c| "sne".contains(c)) =>
+            {
+                summary |= arg.contains('s');
+                numbered |= arg.contains('n');
+                email |= arg.contains('e');
+            }
+            _ if arg.starts_with('-') => return Err(unsupported("shortlog", arg)),
+            _ if log::is_revision_or_range(repo, arg) => revs.push(arg.to_string()),
+            _ if paths::exists_in_worktree(repo, arg) => raw_paths.push(arg.to_string()),
+            _ => {
+                return Err(ExecError::Fail(format!(
+                    "git shortlog: unknown revision or path '{arg}'"
+                )))
+            }
+        }
+    }
+    if !summary {
+        return Err(ExecError::Fail(
+            "git shortlog: only the -s form is accepted (use git log --format to list commits)"
+                .to_string(),
+        ));
+    }
+    let specs = paths::normalize_all(&raw_paths)?;
+    let (tips, hidden) = log::tips_and_hidden(repo, &revs, all, "shortlog")?;
+    let walk = repo
+        .repo
+        .rev_walk(tips)
+        .with_hidden(hidden)
+        .all()
+        .map_err(|err| ExecError::Fail(format!("git shortlog: {}", repo.scrub(err))))?;
+    let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
+    for info in walk {
+        git.budget.check("git shortlog")?;
+        let info =
+            info.map_err(|err| ExecError::Fail(format!("git shortlog: {}", repo.scrub(err))))?;
+        if no_merges && info.parent_ids.len() > 1 {
+            continue;
+        }
+        let view = CommitView::load(repo, info.id)?;
+        if !specs.is_empty() && !paths::touches(repo, &view, &specs)? {
+            continue;
+        }
+        let key = if email {
+            format!("{} <{}>", view.author.name, view.author.email)
+        } else {
+            view.author.name.clone()
+        };
+        *counts.entry(key).or_default() += 1;
+    }
+    // Ordre des noms (octets), puis par nombre décroissant avec `-n`.
+    let mut rows: Vec<(String, usize)> = counts.into_iter().collect();
+    if numbered {
+        rows.sort_by_key(|row| std::cmp::Reverse(row.1));
+    }
+    Ok(rows
+        .into_iter()
+        .map(|(name, n)| format!("{n:6}\t{name}\n"))
+        .collect())
 }

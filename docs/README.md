@@ -197,7 +197,10 @@ format de git. Disponible :
   passe par `git log` ;
 - `git merge-base <rév1> <rév2>` ;
 - `git describe [rév…]` : `--tags`, `--always`, `--long`, `--abbrev=0`,
-  `--first-parent`, `--exact-match` (pas de `--dirty`).
+  `--first-parent`, `--exact-match` (pas de `--dirty`) ;
+- `git shortlog -s [-n] [-e]` : commits par auteur, révisions et plages
+  comme `log` (`HEAD` par défaut), `--all`, `--no-merges`, `-- chemin` ;
+  le fichier `.mailmap` n'est pas appliqué.
 
 Arbre de travail (D6.23) : la console compare elle-même l'index à
 l'arbre de travail, métadonnées d'abord, puis contenu lu par son accès

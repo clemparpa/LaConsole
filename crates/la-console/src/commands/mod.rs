@@ -500,6 +500,7 @@ pub static COMMANDS: &[CommandSpec] = &[
             "git merge-base <rev1> <rev2>",
             "git rev-list --count [--all] [--no-merges] [--first-parent] [<rev>|<a>..<b>|<a>...<b>|^<rev>]... [-- <path>...]",
             "git rev-parse [--short[=N]] <rev>... | --abbrev-ref HEAD | --show-toplevel",
+            "git shortlog -s [-n] [-e] [--all] [--no-merges] [<rev>|<a>..<b>|<a>...<b>|^<rev>]... [-- <path>...]",
             "git show [-s|--stat|--name-only|--name-status] [--oneline|--format=T] [<rev>...] [-- <path>...]",
             "git show <rev>:<path>",
             "git status [-s|--porcelain] [-b] [-uno|-uall] [[--] <path>...]",
