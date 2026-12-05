@@ -896,6 +896,13 @@ fn nothing_is_written_to_dot_git() {
         "git ls-files -m -o",
         "git log -p -n 2",
         "git show",
+        "git status",
+        "git status -s -b",
+        "git blame a.txt",
+        "git blame HEAD -- a.txt",
+        "git grep un HEAD",
+        "git branch -vv",
+        "git describe --always",
     ] {
         run_in(d, line).unwrap();
     }
@@ -1400,4 +1407,22 @@ fn git_grep_omits_sensitive_and_needs_a_revision() {
     assert!(run_in(d, "git grep un").is_err());
     assert!(run_in(d, "git grep -P un HEAD").is_err());
     assert!(run_in(d, "git grep --no-index un").is_err());
+}
+
+#[test]
+fn empty_stat_prints_nothing_like_git() {
+    let dir = rich_repo();
+    let d = dir.path();
+    for args in [
+        "diff --stat",
+        "diff --staged --stat",
+        "diff HEAD HEAD --stat",
+        "diff --shortstat HEAD HEAD",
+        "diff --name-only HEAD HEAD",
+    ] {
+        if run_in(d, &format!("git {args}")).is_ok() {
+            same_as_git(d, args);
+        }
+    }
+    assert_eq!(run_in(d, "git diff HEAD HEAD --stat").unwrap().stdout, "");
 }

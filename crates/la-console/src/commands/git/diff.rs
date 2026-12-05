@@ -479,6 +479,10 @@ fn stat(
         git.budget.check("git")?;
         rows.push((stat_name(fc), line_counts(git, fc, opts.ignore_ws)?));
     }
+    // Aucun changement : git n'écrit rien, pas même le résumé.
+    if rows.is_empty() {
+        return Ok(());
+    }
     let max_len = rows
         .iter()
         .map(|(n, _)| n.chars().count())
