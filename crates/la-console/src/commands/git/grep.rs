@@ -100,6 +100,7 @@ pub(super) fn run(git: &Git, args: &[&str]) -> Result<(String, String, u16), Exe
                 .to_string(),
         ));
     }
+    let originals = patterns.clone();
     let patterns: Vec<String> = match dialect {
         Dialect::Basic => patterns.iter().map(|p| basic_to_extended(p)).collect(),
         _ => patterns,
@@ -109,7 +110,9 @@ pub(super) fn run(git: &Git, args: &[&str]) -> Result<(String, String, u16), Exe
         .word(word)
         .fixed_strings(dialect == Dialect::Fixed)
         .build_many(&patterns)
-        .map_err(|err| ExecError::Fail(format!("git grep: invalid pattern: {err}")))?;
+        .map_err(|err| {
+            crate::commands::grep::pattern_error("git grep", &originals, &err.to_string())
+        })?;
     let mut search = Search {
         git,
         matcher,

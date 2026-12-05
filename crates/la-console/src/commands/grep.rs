@@ -473,6 +473,27 @@ fn split_patterns<'a>(
 /// `\|` est le « ou », comme dans GNU grep (D5.19 révisée) : il devient `|`
 /// pour le moteur. `\\|` (barre oblique littérale, puis `|`) et le contenu
 /// des crochets `[...]` ne changent pas.
+/// Motif refusé : le message cite le motif tel qu'écrit et la cause, sans
+/// l'expression réécrite en interne (démo D6.18).
+pub(crate) fn pattern_error(cmd: &str, patterns: &[String], err: &str) -> ExecError {
+    let cause = err
+        .lines()
+        .rev()
+        .find_map(|line| line.trim().strip_prefix("error: "))
+        .unwrap_or_else(|| err.lines().last().unwrap_or(err).trim());
+    let shown = patterns
+        .iter()
+        .map(|p| format!("'{p}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let hint = if cause.contains("group") || cause.contains("parenthes") {
+        " ('(' opens a group in this dialect: write '\\(' for a literal '(')"
+    } else {
+        ""
+    };
+    ExecError::Fail(format!("{cmd}: invalid pattern {shown}: {cause}{hint}"))
+}
+
 fn gnu_alternation(pattern: &str) -> String {
     let mut out = String::with_capacity(pattern.len());
     let mut chars = pattern.chars().peekable();
@@ -581,6 +602,7 @@ pub(crate) fn run(
         opts.excludes.extend(globs);
     }
     let (patterns, path_args) = split_patterns(&opts, positional)?;
+    let originals = patterns.clone();
     let patterns: Vec<String> = if opts.fixed {
         patterns
     } else {
@@ -595,7 +617,7 @@ pub(crate) fn run(
         .fixed_strings(opts.fixed);
     let matcher = mb
         .build_many(&patterns)
-        .map_err(|err| ExecError::Fail(format!("grep: invalid pattern: {err}")))?;
+        .map_err(|err| pattern_error("grep", &originals, &err.to_string()))?;
 
     let mut sb = grep::searcher::SearcherBuilder::new();
     sb.line_number(opts.line_number)
@@ -1905,5 +1927,22 @@ mod tests {
                 Err(other) => return Err(proptest::test_runner::TestCaseError::fail(format!("unexpected error: {other:?}"))),
             }
         }
+    }
+
+    #[test]
+    fn invalid_pattern_message_shows_the_pattern_as_written() {
+        let err = super::pattern_error(
+            "grep",
+            &["7 (\\|phase 7".to_string()],
+            "regex parse error:\n    (?:7 (|phase 7)\n    ^\nerror: unclosed group",
+        );
+        let ExecError::Fail(msg) = err else {
+            panic!("fail attendu")
+        };
+        assert_eq!(
+            msg,
+            "grep: invalid pattern '7 (\\|phase 7': unclosed group ('(' opens a group in this dialect: write '\\(' for a literal '(')"
+        );
+        assert!(!msg.contains("(?:"));
     }
 }
