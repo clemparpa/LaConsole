@@ -6,7 +6,9 @@ Référence : [état des lieux 06](../etat-des-lieux/06-avant-phase-6.md),
 Statut : décisions de cadrage tranchées le 2026-12-05 (D6.1 à D6.5) ;
 décisions détaillées D6.6 à D6.19 tranchées le même jour ; D6.20 à D6.23,
 issues des vérifications dans `gix` au début de l'implémentation (D6.15),
-tranchées le même jour. Toutes les décisions de la phase sont tranchées.
+tranchées le même jour. D6.24 à D6.26, issues de la démo de sortie (D6.18,
+état des lieux 07), tranchées le même jour. Toutes les décisions de la
+phase sont tranchées.
 
 L'état des lieux 06 a été rédigé pour une phase 6 « Outils du harness » ;
 le code qu'il décrit est celui qui ouvre cette phase. Ses questions sur
@@ -41,6 +43,9 @@ libres ni filtrage des fichiers sensibles dans l'historique.
 | D6.21 | `blame -w` | ✅ tranchée |
 | D6.22 | Dépôts d'objets annexes (alternates) | ✅ tranchée |
 | D6.23 | `status` et `diff` de l'arbre de travail | ✅ tranchée |
+| D6.24 | Option de `git` hors liste | ✅ tranchée |
+| D6.25 | Lecture de `.git` par les autres commandes | ✅ tranchée |
+| D6.26 | Accolades sans expansion | ✅ tranchée |
 
 ## D6.1 — Moteur des commandes git
 
@@ -308,3 +313,42 @@ libres ni filtrage des fichiers sensibles dans l'historique.
   console (règles des fichiers sensibles et bornes de lecture), sans aucun
   filtre. Limite documentée : un fichier sous filtre (lfs) touché sans être
   modifié peut apparaître modifié, et son diff montre le pointeur.
+
+## D6.24 — Option de `git` hors liste
+
+- **Contexte** (démo D6.18) : une option hors liste (`--output`,
+  `--ext-diff`, `--no-index`…) sort en `fail` « unsupported option », sans
+  dire ce qui est accepté, alors que D6.6 le demande.
+- **Options** : A. `denied` pour les options refusées explicitement (D6.8),
+  `fail` pour les autres ; B. `denied` pour toute option hors liste ;
+  C. `fail` partout, avec la syntaxe acceptée.
+- **Décision (2026-12-05)** : B. Toute option hors liste est `denied`, avec
+  la syntaxe acceptée de la sous-commande. Une valeur invalide d'une option
+  acceptée (`-n abc`, motif invalide) reste `fail`.
+
+## D6.25 — Lecture de `.git` par les autres commandes
+
+- **Contexte** (démo D6.18) : `git config`, `git remote` et `git reflog`
+  sont refusés (D6.7) parce que la configuration et les journaux de
+  références peuvent contenir des identifiants, mais ces fichiers restaient
+  lisibles sous `.git` par `cat`, `grep`, `head`…
+- **Options** : A. `.git` illisible pour toutes les commandes de lecture,
+  seule la commande `git` intégrée le lit ; B. seulement la configuration
+  et les journaux classés sensibles ; C. accepter et documenter.
+- **Décision (2026-12-05)** : A. `.git` (dossier ou fichier, à toute
+  profondeur, casse ignorée) est toujours sensible, quelle que soit la
+  liste de `la-console.toml` : contenu jamais lu par les commandes de
+  lecture, nom affiché comme tout fichier sensible (D1.4). La commande
+  `git` intégrée lit le dépôt avec ses propres règles (D6.12). `trusted`
+  monte toujours `.git` en lecture seule (D5.4, limite documentée).
+
+## D6.26 — Accolades sans expansion
+
+- **Contexte** (démo D6.18) : `git show HEAD@{1}` sans quotes est refusé
+  par l'analyseur (« unexpected operator '{' »), alors que bash passe le
+  mot tel quel.
+- **Options** : A. accepter `{` et `}` littéraux comme bash quand il n'y a
+  pas d'expansion d'accolades (ni virgule ni `..`) ; B. garder le refus
+  avec un meilleur message ; C. ne rien changer.
+- **Décision (2026-12-05)** : A. Une forme qui serait une expansion
+  d'accolades dans bash reste refusée.
