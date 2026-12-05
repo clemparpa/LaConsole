@@ -61,6 +61,30 @@ Un seul module connaît le système (`platform`) :
 `trusted` tourne dans un conteneur (phase 2) ; sans moteur, elle est refusée
 avec un message clair. Il n'y a pas d'autre bac à sable (D5.7).
 
+## `git` intégré
+
+La commande `git` (phase 6) lit le dépôt dans le processus de la console,
+avec `gix` (D6.1) :
+
+- aucun programme lancé : ni driver de diff, ni `textconv`, ni filtre
+  (`clean`/`smudge`, git-lfs), ni hook. Diffs, `blame` et comparaison de
+  l'arbre de travail passent par le moteur de la console, sans driver
+  (D6.23) ;
+- aucune écriture dans `.git` : ni index (jamais rafraîchi), ni verrou, ni
+  reflog (D6.13) ; aucun accès réseau, `remote` et `config` refusés
+  (D6.7, D6.17) ;
+- ouverture isolée (D6.12) : configuration globale et système, variables
+  `GIT_*` et inclusions ignorées ; `.git` à la racine seulement (dossier,
+  fichier qui désigne un dossier sous la racine, ou worktree lié vérifié,
+  D6.19) ; `.git` lien symbolique refusé ; `commondir`, objets et
+  alternates hors de la racine refusés (D6.22). Les options globales qui
+  changent de dépôt (`-C`, `--git-dir`…) sont refusées ;
+- fichiers sensibles (D6.10) : nom affiché, contenu jamais (diff, `show`,
+  `blame`, `grep`), quelle que soit la version ; l'arbre de travail est lu
+  par le point d'accès de la console (`access`), avec ses règles ;
+- budget (D6.14) : temps de commande, taille de sortie, borne de lecture
+  par fichier ; masquage par format sur toute la sortie (D6.11).
+
 ## Limites connues
 
 - Un lien dur, dans le dépôt, vers un fichier hors du dépôt mais sur le même
@@ -73,6 +97,11 @@ avec un message clair. Il n'y a pas d'autre bac à sable (D5.7).
 - Pour une commande `writes = true`, la création ou le déplacement d'une
   zone protégée est détecté après coup, pas empêché ; la console se
   verrouille alors (D4.7).
+- `git` : le classement sensible porte sur le chemin de chaque version
+  (D6.10). Un contenu sensible commité un jour sous un nom ordinaire reste
+  lisible dans l'historique sous ce nom.
+- `git blame` : le calcul lui-même n'est pas interruptible ; le budget de
+  temps est vérifié avant et après (D6.14).
 - Une commande `trusted` lit tout le dépôt monté, `.git` compris : un
   fichier sensible déjà suivi par git y reste lisible dans l'historique
   (D5.4, voir README.md).
