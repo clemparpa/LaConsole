@@ -28,6 +28,8 @@ struct Opts {
     revs: Vec<String>,
     paths: Vec<String>,
     diff: DiffOpts,
+    pickaxe: Option<diff::Pickaxe>,
+    follow: bool,
 }
 
 pub(super) fn run(git: &Git, args: &[&str]) -> Result<(String, String), ExecError> {
@@ -52,15 +54,39 @@ pub(super) fn run(git: &Git, args: &[&str]) -> Result<(String, String), ExecErro
         .all()
         .map_err(|err| ExecError::Fail(format!("git log: {}", repo.scrub(err))))?;
 
-    let mut selected = Vec::new();
+    // `--follow` : chemin suivi, qui change à chaque renommage rencontré.
+    let mut followed = opts.paths.first().cloned().filter(|_| opts.follow);
+    // Commit retenu, chemins de son diff, et changements déjà filtrés par
+    // `-S`/`-G` (seuls affichés, comme dans git).
+    let mut selected: Vec<(CommitView, Vec<String>, Option<Vec<diff::FileChange>>)> = Vec::new();
     let mut more = false;
     for info in walk {
         budget.check("git log")?;
         let info = info.map_err(|err| ExecError::Fail(format!("git log: {}", repo.scrub(err))))?;
-        if opts.no_merges && info.parent_ids.len() > 1 {
+        let view = CommitView::load(repo, info.id)?;
+        let diff_paths = opts.diff.paths.clone();
+        // `--follow` : le changement du fichier suivi, renommage compris.
+        let mut followed_change = None;
+        if let Some(current) = followed.clone() {
+            // Avant tout autre filtre : un renommage compte même dans un
+            // commit qui ne sera pas affiché.
+            if view.parents.len() > 1
+                || !paths::touches(repo, &view, std::slice::from_ref(&current))?
+            {
+                continue;
+            }
+            let changes = commit_changes(git, &view, &[])?;
+            let Some(hit) = changes.iter().find(|fc| fc.path() == current) else {
+                continue;
+            };
+            if let (diff::Status::Renamed(_), Some(old)) = (hit.status, &hit.old) {
+                followed = Some(old.path.clone());
+            }
+            followed_change = Some(vec![hit.clone()]);
+        }
+        if opts.no_merges && view.parents.len() > 1 {
             continue;
         }
-        let view = CommitView::load(repo, info.id)?;
         let ctime = view.committer.time.seconds;
         if opts.since.is_some_and(|s| ctime < s) || opts.until.is_some_and(|u| ctime > u) {
             continue;
@@ -72,32 +98,42 @@ pub(super) fn run(git: &Git, args: &[&str]) -> Result<(String, String), ExecErro
         if !opts.greps.is_empty() && !opts.greps.iter().any(|r| r.is_match(&view.message)) {
             continue;
         }
-        if !opts.paths.is_empty() && !paths::touches(repo, &view, &opts.paths)? {
+        if !opts.follow && !opts.paths.is_empty() && !paths::touches(repo, &view, &opts.paths)? {
             continue;
+        }
+        let mut matching = followed_change;
+        if let Some(pickaxe) = &opts.pickaxe {
+            if view.parents.len() > 1 {
+                continue;
+            }
+            let changes = match matching.take() {
+                Some(changes) => changes,
+                None => commit_changes(git, &view, &diff_paths)?,
+            };
+            let kept = diff::pickaxe_filter(git, changes, pickaxe)?;
+            if kept.is_empty() {
+                continue;
+            }
+            matching = Some(kept);
         }
         if selected.len() == limit {
             more = true;
             break;
         }
-        selected.push(view);
+        selected.push((view, diff_paths, matching));
     }
     if opts.reverse {
         selected.reverse();
     }
     let mut out = String::new();
-    for (idx, view) in selected.iter().enumerate() {
-        render(&mut out, view, &opts.format, refs.as_ref(), idx == 0);
+    for (idx, (view, diff_paths, matching)) in selected.into_iter().enumerate() {
+        render(&mut out, &view, &opts.format, refs.as_ref(), idx == 0);
         if opts.diff.any() && view.parents.len() <= 1 {
             budget.check("git log")?;
-            let changes = diff::tree_changes(
-                git,
-                view.parents
-                    .first()
-                    .map(|p| parent_tree(repo, *p))
-                    .transpose()?,
-                Some(view.tree),
-                &opts.diff.paths,
-            )?;
+            let changes = match matching {
+                Some(changes) => changes,
+                None => commit_changes(git, &view, &diff_paths)?,
+            };
             out.push_str(separator(&opts.format, &opts.diff));
             diff::render(git, &changes, &opts.diff, &mut out)?;
         }
@@ -113,6 +149,21 @@ pub(super) fn run(git: &Git, args: &[&str]) -> Result<(String, String), ExecErro
         String::new()
     };
     Ok((out, notice))
+}
+
+/// Changements d'un commit par rapport à son premier parent (à l'arbre
+/// vide pour un commit racine).
+fn commit_changes(
+    git: &Git,
+    view: &CommitView,
+    specs: &[String],
+) -> Result<Vec<diff::FileChange>, ExecError> {
+    let parent = view
+        .parents
+        .first()
+        .map(|p| parent_tree(&git.repo, *p))
+        .transpose()?;
+    diff::tree_changes(git, parent, Some(view.tree), specs)
 }
 
 /// Arbre d'un commit parent.
@@ -150,6 +201,8 @@ fn parse(repo: &Repo, args: &[&str]) -> Result<Opts, ExecError> {
         revs: Vec::new(),
         paths: Vec::new(),
         diff: DiffOpts::default(),
+        pickaxe: None,
+        follow: false,
     };
     let mut idx = 0;
     let mut operands = Vec::new();
@@ -186,6 +239,14 @@ fn parse(repo: &Repo, args: &[&str]) -> Result<Opts, ExecError> {
             .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
         {
             opts.max = Some(parse_count(n)?);
+        } else if let Some(v) = value("-S")? {
+            opts.pickaxe = Some(pickaxe_count(&v)?);
+        } else if let Some(v) = arg.strip_prefix("-S").filter(|v| !v.is_empty()) {
+            opts.pickaxe = Some(pickaxe_count(v)?);
+        } else if let Some(v) = value("-G")? {
+            opts.pickaxe = Some(diff::Pickaxe::Lines(regex(&v)?));
+        } else if let Some(v) = arg.strip_prefix("-G").filter(|v| !v.is_empty()) {
+            opts.pickaxe = Some(diff::Pickaxe::Lines(regex(v)?));
         } else if let Some(v) = value("--author")? {
             opts.authors.push(regex(&v)?);
         } else if let Some(v) = value("--grep")? {
@@ -206,6 +267,7 @@ fn parse(repo: &Repo, args: &[&str]) -> Result<Opts, ExecError> {
                 "--first-parent" => opts.first_parent = true,
                 "--reverse" => opts.reverse = true,
                 "--all" => opts.all = true,
+                "--follow" => opts.follow = true,
                 "--no-color" | "--no-decorate" => {}
                 _ if arg.starts_with('-') && !arg.starts_with("^") => {
                     return Err(unsupported("log", arg))
@@ -232,7 +294,21 @@ fn parse(repo: &Repo, args: &[&str]) -> Result<Opts, ExecError> {
     }
     opts.paths = paths::normalize_all(&opts.paths)?;
     opts.diff.paths = opts.paths.clone();
+    if opts.follow && opts.paths.len() != 1 {
+        return Err(ExecError::Fail(
+            "git log: --follow needs exactly one path".to_string(),
+        ));
+    }
     Ok(opts)
+}
+
+fn pickaxe_count(text: &str) -> Result<diff::Pickaxe, ExecError> {
+    if text.is_empty() {
+        return Err(ExecError::Fail(
+            "git log: -S needs a non-empty text".to_string(),
+        ));
+    }
+    Ok(diff::Pickaxe::Count(text.to_string()))
 }
 
 fn parse_count(n: &str) -> Result<usize, ExecError> {

@@ -693,3 +693,65 @@ fn trapped_config_never_runs_a_program() {
     let out = run_in(d, "git diff HEAD~1 HEAD -- a.txt").unwrap();
     assert!(out.stdout.contains("+LIGNE 2"), "{}", out.stdout);
 }
+
+#[test]
+fn pickaxe_and_follow_match_git() {
+    let dir = diff_repo();
+    let d = dir.path();
+    // Deux renommages successifs, avec modifications entre les deux.
+    git(d, &["mv", "new.txt", "renomme.txt"]);
+    git(d, &["commit", "-q", "-m", "renomme"]);
+    commit_file(
+        d,
+        "renomme.txt",
+        "un\ndeux\ntrois\nquatre\ncinq\nsix\nsept\nHUIT\nneuf\n",
+        "ajoute neuf",
+        "2026-01-03T00:00:00+00:00",
+    );
+    git(d, &["mv", "renomme.txt", "dossier-final.txt"]);
+    git(d, &["commit", "-q", "-m", "renomme encore"]);
+    for args in [
+        "log --oneline -S HUIT",
+        "log --oneline -SLIGNE",
+        "log --oneline -S ligne --stat",
+        "log --oneline -G 'LIGNE [0-9]+'",
+        "log --oneline -Gneuf -p",
+        "log --oneline -S HUIT -- new.txt",
+        "log --oneline --follow -- dossier-final.txt",
+        "log --oneline --follow dossier-final.txt",
+        "log --follow -p -- dossier-final.txt",
+        "log --follow --stat --oneline -- dossier-final.txt",
+        "log --follow --name-status --oneline -- dossier-final.txt",
+        "log --oneline -- dossier-final.txt",
+    ] {
+        same_as_git(d, args);
+    }
+    failed(run_in(d, "git log --follow"));
+    failed(run_in(d, "git log --follow -- a.txt src"));
+}
+
+#[test]
+fn pickaxe_never_searches_sensitive_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    git(d, &["init", "-q"]);
+    let secret = format!("JETON={}\n", "abc123");
+    commit_file(d, ".env", &secret, "env", "2026-01-01T00:00:00+00:00");
+    commit_file(
+        d,
+        "ok.txt",
+        "abc123 en clair\n",
+        "ok",
+        "2026-01-02T00:00:00+00:00",
+    );
+    // `-S` et `-G` ne voient que ok.txt : le commit de .env n'apparaît pas.
+    for line in [
+        "git log --format=%s -S abc123",
+        "git log --format=%s -G abc",
+    ] {
+        let out = run_in(d, line).unwrap();
+        assert_eq!(out.stdout, "ok\n", "{line}");
+    }
+    let out = run_in(d, "git log --format=%s -S JETON").unwrap();
+    assert_eq!(out.stdout, "", "-S on a sensitive file must find nothing");
+}

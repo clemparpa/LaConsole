@@ -162,6 +162,11 @@ format de git. Disponible :
   apparaître) ;
 - `git log -p`, `--stat`, `--name-only`, `--name-status` : le diff de
   chaque commit avec son premier parent (rien pour une fusion) ;
+  `-S <texte>` (le nombre d'occurrences change) et `-G <regex>` (une ligne
+  ajoutée ou retirée correspond) ne gardent que les commits concernés et
+  n'affichent que les fichiers trouvés ; ils ne fouillent jamais un fichier
+  sensible, binaire ou au-delà de la borne de lecture. `--follow -- <fichier>`
+  suit le fichier à travers ses renommages ;
 - `git diff <rév1> <rév2>`, `a..b`, `a...b` (depuis la base commune), avec
   `--stat`, `--name-only`, `--name-status`, `-U<n>`, `-w`, `-- chemin` ;
 - `git show [rév…]` : commit et son diff (pas de diff combiné pour une

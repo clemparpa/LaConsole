@@ -151,14 +151,36 @@ pub(super) fn tree_changes(
         },
     )
     .map_err(|e| fail(&e))?;
-    out.retain(|fc| {
-        [&fc.old, &fc.new]
-            .into_iter()
-            .flatten()
-            .any(|side| super::paths::matches(&side.path, paths))
-    });
-    out.sort_by(|a, b| a.path().cmp(b.path()));
-    Ok(out)
+    // Comme git, qui limite aux chemins avant de chercher les renommages :
+    // un renommage dont un seul côté est dans les chemins devient un ajout
+    // ou une suppression.
+    let mut kept = Vec::new();
+    for fc in out {
+        let in_old = fc
+            .old
+            .as_ref()
+            .is_some_and(|s| super::paths::matches(&s.path, paths));
+        let in_new = fc
+            .new
+            .as_ref()
+            .is_some_and(|s| super::paths::matches(&s.path, paths));
+        match (fc.status, in_old, in_new) {
+            (Status::Renamed(_), true, false) => kept.push(FileChange {
+                status: Status::Deleted,
+                old: fc.old,
+                new: None,
+            }),
+            (Status::Renamed(_), false, true) => kept.push(FileChange {
+                status: Status::Added,
+                old: None,
+                new: fc.new,
+            }),
+            (_, false, false) => {}
+            _ => kept.push(fc),
+        }
+    }
+    kept.sort_by(|a, b| a.path().cmp(b.path()));
+    Ok(kept)
 }
 
 fn convert(change: gix::diff::tree_with_rewrites::ChangeRef<'_>) -> Option<FileChange> {
@@ -251,6 +273,60 @@ fn resource_cache() -> gix::diff::blob::Platform {
         Vec::new(),
     );
     Platform::new(Default::default(), pipe, pipeline::Mode::ToGit, stack)
+}
+
+/// Recherche dans les changements (`log -S`, `log -G`).
+pub(super) enum Pickaxe {
+    /// `-S<texte>` : le nombre d'occurrences du texte change.
+    Count(String),
+    /// `-G<regex>` : une ligne ajoutée ou retirée correspond.
+    Lines(regex::Regex),
+}
+
+/// Changements qui correspondent à la recherche (git n'affiche qu'eux).
+/// Les fichiers sensibles, binaires ou trop gros ne sont jamais fouillés :
+/// sinon la recherche révélerait leur contenu (D6.10).
+pub(super) fn pickaxe_filter(
+    git: &Git,
+    changes: Vec<FileChange>,
+    pickaxe: &Pickaxe,
+) -> Result<Vec<FileChange>, ExecError> {
+    let mut kept = Vec::new();
+    for fc in changes {
+        if fc.sensitive(git) {
+            continue;
+        }
+        let (Content::Text(a), Content::Text(b)) =
+            (load(git, fc.old.as_ref())?, load(git, fc.new.as_ref())?)
+        else {
+            continue;
+        };
+        let hit = match pickaxe {
+            Pickaxe::Count(needle) => {
+                let count = |data: &[u8]| data.find_iter(needle.as_bytes()).count();
+                count(&a) != count(&b)
+            }
+            Pickaxe::Lines(re) => {
+                let ld = LineDiff::new(&a, &b, false);
+                let strip = |line: &&[u8]| {
+                    line.strip_suffix(b"\n")
+                        .unwrap_or(line)
+                        .to_str_lossy()
+                        .into_owned()
+                };
+                ld.changes.iter().any(|(old, new)| {
+                    ld.old[old.clone()]
+                        .iter()
+                        .chain(ld.new[new.clone()].iter())
+                        .any(|line| re.is_match(&strip(line)))
+                })
+            }
+        };
+        if hit {
+            kept.push(fc);
+        }
+    }
+    Ok(kept)
 }
 
 /// Contenu d'une version de fichier, tel qu'il sera montré.
