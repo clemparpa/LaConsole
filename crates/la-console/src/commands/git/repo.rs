@@ -40,6 +40,11 @@ impl Repo {
         &self.root
     }
 
+    /// Vrai pour un worktree lié (D6.19).
+    pub fn is_linked_worktree(&self) -> bool {
+        self.common.is_some()
+    }
+
     /// Message d'une erreur de `gix`, sans chemin de l'hôte.
     pub fn scrub(&self, msg: impl std::fmt::Display) -> String {
         scrub(&msg.to_string(), &self.root, self.common.as_deref())

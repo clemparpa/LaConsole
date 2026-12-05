@@ -173,6 +173,12 @@ format de git. Disponible :
   base commune) ; avec `--stat`, `--name-only`, `--name-status`, `-U<n>`,
   `-w`, `-- chemin` ;
 - `git ls-files [-c] [-m] [-o [--exclude-standard]] [chemin…]` ;
+- `git status` : format long, `-s`/`--short`, `--porcelain`, `-b`,
+  `-uno`/`-uall` (`--untracked-files=`), `-- chemin` ; branche amont
+  (avance, retard) d'après la configuration du dépôt, fusion en cours,
+  conflits ; un worktree lié est signalé par une ligne `Linked worktree`
+  (D6.19). Les autres opérations en cours (rebase, cherry-pick, bisect)
+  ne sont pas signalées ;
 - `git show [rév…]` : commit et son diff (pas de diff combiné pour une
   fusion), tag annoté, arbre ; `-s`, `--stat`, `--name-only`,
   `--name-status`, `--oneline`, `--format` ; `git show rév:chemin` :

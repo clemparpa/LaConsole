@@ -112,8 +112,11 @@ pub(super) struct Tracked {
 /// Index lu (jamais rafraîchi ni réécrit).
 pub(super) struct Index {
     pub entries: Vec<Tracked>,
-    /// Chemins en conflit (étapes 1 à 3).
+    /// Chemins en conflit (étapes 1 à 3), triés.
     pub unmerged: Vec<String>,
+    /// Étapes présentes pour chaque chemin en conflit (bits 1, 2, 4 pour
+    /// les étapes 1, 2, 3).
+    pub unmerged_stages: Vec<u8>,
     /// Date de l'index (secondes) : une entrée aussi récente est vérifiée
     /// par son contenu (« racy git »).
     timestamp_secs: u32,
@@ -125,6 +128,7 @@ pub(super) fn read_index(git: &Git) -> Result<Index, ExecError> {
         return Ok(Index {
             entries: Vec::new(),
             unmerged: Vec::new(),
+            unmerged_stages: Vec::new(),
             timestamp_secs: 0,
         });
     }
@@ -136,14 +140,20 @@ pub(super) fn read_index(git: &Git) -> Result<Index, ExecError> {
     })?;
     let mut entries = Vec::new();
     let mut unmerged = Vec::new();
+    let mut unmerged_stages: Vec<u8> = Vec::new();
     for entry in file.entries() {
         let path = entry.path(&file).to_str_lossy().into_owned();
         if !safe_path(&path) {
             continue;
         }
-        if entry.stage_raw() != 0 {
+        let stage = entry.stage_raw();
+        if stage != 0 {
             if unmerged.last() != Some(&path) {
                 unmerged.push(path);
+                unmerged_stages.push(0);
+            }
+            if let Some(mask) = unmerged_stages.last_mut() {
+                *mask |= 1 << (stage.min(3) - 1);
             }
             continue;
         }
@@ -170,6 +180,7 @@ pub(super) fn read_index(git: &Git) -> Result<Index, ExecError> {
     Ok(Index {
         entries,
         unmerged,
+        unmerged_stages,
         timestamp_secs,
     })
 }
@@ -403,6 +414,36 @@ pub(super) fn untracked(
     }
     out.sort();
     Ok(out)
+}
+
+/// Regroupe les non suivis comme `git status` : un dossier qui ne contient
+/// aucun fichier suivi s'affiche `dossier/`.
+pub(super) fn collapse_untracked(index: &Index, files: &[String]) -> Vec<String> {
+    let mut tracked_dirs: HashSet<&str> = HashSet::new();
+    for entry in &index.entries {
+        let mut path = entry.path.as_str();
+        while let Some((dir, _)) = path.rsplit_once('/') {
+            tracked_dirs.insert(dir);
+            path = dir;
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    for file in files {
+        let mut shown = file.clone();
+        let mut prefix_end = 0;
+        while let Some(pos) = file[prefix_end..].find('/') {
+            let dir = &file[..prefix_end + pos];
+            if !tracked_dirs.contains(dir) {
+                shown = format!("{dir}/");
+                break;
+            }
+            prefix_end += pos + 1;
+        }
+        if out.last() != Some(&shown) {
+            out.push(shown);
+        }
+    }
+    out
 }
 
 #[cfg(test)]

@@ -15,6 +15,7 @@ mod repo;
 mod rev;
 mod rev_parse;
 mod show;
+mod status;
 mod worktree;
 
 use std::time::{Duration, Instant};
@@ -23,7 +24,7 @@ use super::{Ctx, ExecError, RawOutput};
 use crate::parse::SimpleCommand;
 
 /// Sous-commandes disponibles.
-const SUBCOMMANDS: &[&str] = &["diff", "log", "ls-files", "rev-parse", "show"];
+const SUBCOMMANDS: &[&str] = &["diff", "log", "ls-files", "rev-parse", "show", "status"];
 
 /// Sous-commandes refusées dans tous les cas (D6.7) : elles écrivent, lisent
 /// la configuration ou les remotes, ou l'historique local des références.
@@ -67,6 +68,7 @@ pub(crate) fn run(
         "ls-files" => (ls_files::run(&git, rest)?, String::new()),
         "rev-parse" => (rev_parse::run(&git.repo, rest)?, String::new()),
         "show" => (show::run(&git, rest)?, String::new()),
+        "status" => (status::run(&git, rest)?, String::new()),
         _ => unreachable!("split_global only returns available subcommands"),
     };
     Ok(RawOutput {

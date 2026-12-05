@@ -497,6 +497,7 @@ pub static COMMANDS: &[CommandSpec] = &[
             "git rev-parse [--short[=N]] <rev>... | --abbrev-ref HEAD | --show-toplevel",
             "git show [-s|--stat|--name-only|--name-status] [--oneline|--format=T] [<rev>...] [-- <path>...]",
             "git show <rev>:<path>",
+            "git status [-s|--porcelain] [-b] [-uno|-uall] [[--] <path>...]",
         ],
         summary: "read-only git run inside the console (no git program, no write to .git, no network); the repository is the one at the root (linked worktrees verified); revisions: HEAD, HEAD~n, HEAD^, branch, tag, abbreviated id (no reflog @{...}); sensitive files: name shown, content never (show <rev>:<sensitive> refused); no diff driver, textconv or filter is ever run; config, remote, reflog, stash refused",
         run: git::run,

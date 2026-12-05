@@ -20,6 +20,8 @@ pub(crate) fn git_at(dir: &Path, date: &str, args: &[&str]) -> String {
     let out = Command::new("git")
         .current_dir(dir)
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("LC_ALL", "C")
+        .env("LANG", "C")
         .env("GIT_CONFIG_GLOBAL", &empty)
         .env("GIT_AUTHOR_DATE", date)
         .env("GIT_COMMITTER_DATE", date)
@@ -890,4 +892,155 @@ fn nothing_is_written_to_dot_git() {
         run_in(d, line).unwrap();
     }
     assert_eq!(before, snapshot(d), ".git changed");
+}
+
+/// Comme [`git`], sans exiger la réussite (conflit de fusion).
+fn git_may_fail(dir: &Path, args: &[&str]) {
+    let empty = dir.join(".no-global-gitconfig");
+    let _ = Command::new("git")
+        .current_dir(dir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", &empty)
+        .env("LC_ALL", "C")
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+}
+
+const STATUS_FORMS: &[&str] = &[
+    "status",
+    "status -s",
+    "status --porcelain",
+    "status -sb",
+    "status --short --branch",
+    "status -uno",
+    "status -uall",
+    "status -s -uall",
+];
+
+#[test]
+fn status_matches_git() {
+    let dir = dirty_repo();
+    for args in STATUS_FORMS
+        .iter()
+        .chain(&["status -- src docs", "status -s neuf"])
+    {
+        same_as_git(dir.path(), args);
+    }
+    // Propre, puis seulement des non suivis.
+    let dir = repo_with_commit();
+    for args in STATUS_FORMS {
+        same_as_git(dir.path(), args);
+    }
+    std::fs::write(dir.path().join("libre.txt"), "x\n").unwrap();
+    same_as_git(dir.path(), "status");
+    // HEAD détachée.
+    git(dir.path(), &["checkout", "-q", "--detach"]);
+    same_as_git(dir.path(), "status");
+    same_as_git(dir.path(), "status -sb");
+}
+
+#[test]
+fn status_of_an_unborn_branch_matches_git() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    git(d, &["init", "-q"]);
+    for args in STATUS_FORMS {
+        same_as_git(d, args);
+    }
+    std::fs::write(d.join("a.txt"), "a\n").unwrap();
+    same_as_git(d, "status");
+    git(d, &["add", "a.txt"]);
+    for args in STATUS_FORMS {
+        same_as_git(d, args);
+    }
+}
+
+#[test]
+fn status_upstream_matches_git() {
+    let origin = rich_repo();
+    let parent = tempfile::tempdir().unwrap();
+    let clone = parent.path().join("clone");
+    git(
+        parent.path(),
+        &["clone", "-q", origin.path().to_str().unwrap(), "clone"],
+    );
+    same_as_git(&clone, "status");
+    same_as_git(&clone, "status -sb");
+    commit_file(
+        &clone,
+        "x.txt",
+        "x\n",
+        "en avance",
+        "2026-02-01T00:00:00+00:00",
+    );
+    same_as_git(&clone, "status");
+    same_as_git(&clone, "status -sb");
+    git(&clone, &["reset", "-q", "--hard", "HEAD~2"]);
+    same_as_git(&clone, "status");
+    same_as_git(&clone, "status -sb");
+    commit_file(
+        &clone,
+        "y.txt",
+        "y\n",
+        "diverge",
+        "2026-02-02T00:00:00+00:00",
+    );
+    same_as_git(&clone, "status");
+    same_as_git(&clone, "status -sb");
+}
+
+#[test]
+fn status_with_a_conflict_matches_git() {
+    let dir = repo_with_commit();
+    let d = dir.path();
+    git(d, &["checkout", "-q", "-b", "autre"]);
+    commit_file(d, "a.txt", "autre\n", "autre", "2026-01-05T00:00:00+00:00");
+    git(d, &["checkout", "-q", "main"]);
+    commit_file(
+        d,
+        "a.txt",
+        "principal\n",
+        "principal",
+        "2026-01-06T00:00:00+00:00",
+    );
+    git_may_fail(d, &["merge", "-q", "autre"]);
+    for args in STATUS_FORMS {
+        same_as_git(d, args);
+    }
+}
+
+#[test]
+fn status_names_a_linked_worktree() {
+    let main = repo_with_commit();
+    let parent = tempfile::tempdir().unwrap();
+    let wt = parent.path().join("wt");
+    git(
+        main.path(),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "travail",
+            wt.to_str().unwrap(),
+        ],
+    );
+    let out = run_in(&wt, "git status").unwrap();
+    assert!(
+        out.stdout.starts_with("On branch travail\nLinked worktree"),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        out.stdout.contains("nothing to commit, working tree clean"),
+        "{}",
+        out.stdout
+    );
 }
