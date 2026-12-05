@@ -359,7 +359,7 @@ journalisée, les refus sont relus avec l'humain.
 | Session agent complète sur un vrai projet sans commande refusée à tort | Fait sur macOS : chaque refus à tort de la démo est corrigé et couvert par un test |
 | Docs à jour | Fait : `docs/` fait foi (D5.8), README, sécurité, tests, décisions |
 | Démo sur Windows | Non faite : tests de la CI sur Windows seulement (reportée avec Rancher Desktop et Windows avec moteur) |
-| CI de la PR #48 sur le dernier commit | À vérifier après le push |
+| CI de la PR #48 sur le dernier commit | Fait : verte sur `0123ee1` (Ubuntu, macOS, Windows, conteneur Docker), après correction de tests propres à Windows, à D5.2 et d'une course ETXTBSY (`c615427`, `0123ee1`) |
 
 Phase close par l'humain le 2026-12-05, la démo sur Windows restant
 reportée. La phase 6 commence par l'état des lieux 06, rédigé pendant la
