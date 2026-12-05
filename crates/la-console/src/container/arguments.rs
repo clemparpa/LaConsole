@@ -325,7 +325,7 @@ fn check_value(
             } else {
                 Err(format!(
                     "--{name} : identifiant de commit attendu (4 à 40 caractères 0-9a-f, \
-                     comme dans trusted git-log), « {raw} » reçu"
+                     comme dans git log --oneline), « {raw} » reçu"
                 ))
             }
         }

@@ -49,40 +49,6 @@ arguments.suite = { type = "choice", description = "Nom du fichier, sans .rs", r
   "phase1_parcours", "phase1_robustesse", "phase4_ecriture", "stream_filters", "tee",
 ] }
 
-# git en lecture seule (D5.4) : `.git` est dans le repo, monté en lecture
-# seule ; GIT_OPTIONAL_LOCKS=0 évite que `status` tente d'écrire l'index.
-[commands.git-status]
-description = "État du dépôt git (fichiers modifiés, branche)"
-program = "git"
-args = ["status", "--short", "--branch"]
-timeout_secs = 60
-env = { GIT_OPTIONAL_LOCKS = "0", GIT_CONFIG_COUNT = "1", GIT_CONFIG_KEY_0 = "safe.directory", GIT_CONFIG_VALUE_0 = "/work" }
-
-[commands.git-diff]
-description = "Différences non indexées (ou indexées avec --staged)"
-program = "git"
-args = ["diff", "{staged}", "--", "{path}"]
-timeout_secs = 60
-env = { GIT_OPTIONAL_LOCKS = "0", GIT_CONFIG_COUNT = "1", GIT_CONFIG_KEY_0 = "safe.directory", GIT_CONFIG_VALUE_0 = "/work" }
-arguments.staged = { type = "flag", description = "Changements indexés", args = ["--staged"] }
-arguments.path = { type = "path", description = "Limiter à un fichier ou un dossier" }
-
-[commands.git-log]
-description = "Les 50 derniers commits, une ligne chacun"
-program = "git"
-args = ["log", "--oneline", "--max-count=50", "--", "{path}"]
-timeout_secs = 60
-env = { GIT_OPTIONAL_LOCKS = "0", GIT_CONFIG_COUNT = "1", GIT_CONFIG_KEY_0 = "safe.directory", GIT_CONFIG_VALUE_0 = "/work" }
-arguments.path = { type = "path", description = "Limiter à un fichier ou un dossier" }
-
-[commands.git-show]
-description = "Un commit : message et changements (identifiant donné par git-log)"
-program = "git"
-args = ["show", "{commit}"]
-timeout_secs = 60
-env = { GIT_OPTIONAL_LOCKS = "0", GIT_CONFIG_COUNT = "1", GIT_CONFIG_KEY_0 = "safe.directory", GIT_CONFIG_VALUE_0 = "/work" }
-arguments.commit = { type = "commit", description = "Identifiant du commit (4 à 40 caractères 0-9a-f)", required = true }
-
 [container]
 image = "rust:1.93"
 # `la-console install --root .` : télécharge les dépendances (avec réseau) ;
