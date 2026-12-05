@@ -7,6 +7,9 @@
 
 mod common;
 
+use std::path::Path;
+use std::process::Command;
+
 use common::{stderr, stdout, Session};
 use la_console::config::{CONFIG_FILE, DEFAULT_CONFIG};
 
@@ -107,5 +110,64 @@ fn format_ajoute_par_l_utilisateur() {
         stdout(&s.exec("cat a.txt")),
         "id [secret masqué : maison] fin\n"
     );
+    s.close();
+}
+
+/// Vrai `git`, configuration de l'hôte neutralisée.
+fn git(dir: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", dir.join(".no-global-gitconfig"))
+        .env("LC_ALL", "C")
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .args(args)
+        .output()
+        .expect("git binary available for tests");
+    assert!(out.status.success(), "git {args:?}");
+}
+
+/// Phase 6, D6.11 : sortie de la commande `git` intégrée (diffs, `show`,
+/// `blame`, `grep`, messages de commit).
+#[test]
+fn masquage_applique_a_la_sortie_de_git() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let token = github_token();
+    git(d, &["init", "-q"]);
+    std::fs::write(d.join("config.rs"), "let a = 1;\n").unwrap();
+    git(d, &["add", "config.rs"]);
+    git(d, &["commit", "-q", "-m", "premier"]);
+    std::fs::write(d.join("config.rs"), format!("let t = \"{token}\";\n")).unwrap();
+    git(d, &["add", "config.rs"]);
+    git(d, &["commit", "-q", "-m", &format!("ajoute {token}")]);
+
+    let mut s = Session::start(d);
+    for line in [
+        "git log",
+        "git log -p",
+        "git show",
+        "git show HEAD:config.rs",
+        "git diff HEAD~1 HEAD",
+        "git blame config.rs",
+        "git grep ghp_ HEAD",
+    ] {
+        let resp = s.exec(line);
+        let out = stdout(&resp);
+        assert!(!out.contains(&token), "{line}: {resp}");
+        assert!(
+            out.contains("[secret masqué : github-token]"),
+            "{line}: {resp}"
+        );
+    }
     s.close();
 }
