@@ -3,6 +3,7 @@ pub mod cut;
 pub mod echo;
 pub mod files;
 pub mod find;
+pub mod git;
 pub mod grep;
 pub mod head;
 pub mod help;
@@ -488,6 +489,14 @@ pub static COMMANDS: &[CommandSpec] = &[
         run: find::run,
     },
     CommandSpec {
+        name: "git",
+        syntaxes: &[
+            "git rev-parse [--short[=N]] <rev>... | --abbrev-ref HEAD | --show-toplevel",
+        ],
+        summary: "read-only git run inside the console (no git program, no write to .git, no network); the repository is the one at the root (linked worktrees verified); revisions: HEAD, HEAD~n, HEAD^, branch, tag, abbreviated id (no reflog @{...}); config, remote, reflog, stash refused",
+        run: git::run,
+    },
+    CommandSpec {
         name: "grep",
         syntaxes: &[
             "grep <pattern> <path...>",
@@ -647,8 +656,8 @@ pub static COMMANDS: &[CommandSpec] = &[
 /// Depuis la phase 4, l'écriture est disponible : elle passe toujours par
 /// [`crate::write`].
 pub const AVAILABLE_COMMANDS: &[&str] = &[
-    "cat", "cut", "echo", "find", "grep", "head", "help", "json", "ls", "mkdir", "mv", "pwd", "rm",
-    "sed", "sort", "tail", "tee", "tr", "uniq", "wc",
+    "cat", "cut", "echo", "find", "git", "grep", "head", "help", "json", "ls", "mkdir", "mv",
+    "pwd", "rm", "sed", "sort", "tail", "tee", "tr", "uniq", "wc",
 ];
 
 pub fn is_available(name: &str, limits: &Limits) -> bool {

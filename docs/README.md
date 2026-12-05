@@ -142,6 +142,24 @@ n'y trouve simplement rien, et `*` ou `**` ne trouvent pas les noms cachés
 (il faut `.*` ou `.git/*`, D5.24) ; `./*.txt` donne `./a.txt` ; un mot
 qui n'est pas un motif valide (`[`) est un nom littéral (D5.25).
 
+`git <sous-commande>` (phase 6) lit le dépôt de la racine, dans le
+processus de la console (`gix`) : aucun programme `git` lancé, aucune
+écriture dans `.git` (ni index ni verrou), aucun accès réseau. Disponible :
+`git rev-parse <rév>…`, `--short[=N]`, `--abbrev-ref HEAD`,
+`--show-toplevel` (répond `/`) ; les autres sous-commandes de lecture
+arrivent au fil de la phase. Toujours refusés : `config`, `remote`,
+`reflog`, `stash`, toute sous-commande qui écrit, et les options globales
+`-C`, `-c`, `--git-dir`, `--work-tree`. Révisions : `HEAD`, `HEAD~n`,
+`HEAD^`, branches, tags, identifiants abrégés ; pas de reflog (`@{…}`), ni
+`:/texte` ni `rév:chemin` hors de `show`. Ouverture du dépôt (D6.12,
+D6.19, D6.22) : `.git` à la racine, ou fichier `.git` qui désigne un
+dossier sous la racine, ou worktree lié vérifié dans les deux sens (le
+dossier désigné est sous `<commun>/worktrees/` et son lien retour désigne
+bien ce `.git`) ; un `.git` lien symbolique, un `.git` qui pointe ailleurs,
+un dossier commun ou des dépôts d'objets annexes (alternates) hors de la
+racine sont refusés. Configuration globale et système, variables `GIT_*`
+de l'hôte et `include` de configuration sont ignorés.
+
 `trusted <nom> [--arg valeur…]` lance une commande du projet (section
 suivante) ; `help trusted` les liste.
 

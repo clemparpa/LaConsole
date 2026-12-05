@@ -22,6 +22,9 @@ ureq = { version = "3", default-features = false }
 wax = "0.7"
 cap-std = "3"
 same-file = "1"
+# Lecture git intégrée (phase 6, D6.1, D6.15) : sans réseau ni transport
+# client ; aucun driver externe n'est jamais passé à gix.
+gix = { version = "0.91", default-features = false, features = ["sha1", "revision", "blob-diff", "blame"] }
 
 [dev-dependencies]
 proptest = "1"
