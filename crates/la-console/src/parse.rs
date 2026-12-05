@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::path::Path;
 
 pub const DEFAULT_MAX_GLOB_MATCHES: usize = 1024;
@@ -9,15 +8,13 @@ pub enum ParseError {
     MissingCommand,
     #[error("unterminated quote")]
     UnterminatedQuote,
-    #[error("backticks are never allowed (no sub-execution)")]
+    #[error("'`' is not allowed (no command substitution): write it in single quotes or as \\` for a literal backtick")]
     Backticks,
     #[error("background '&' is not allowed")]
     BackgroundAmpersand,
-    #[error("operator '||' is not allowed")]
-    OrOperator,
     #[error("appending stderr ('2>>' / '&>>') is not supported in v1")]
     AppendStderrUnsupported,
-    #[error("parentheses are only allowed as '$(VAR)' variable reference")]
+    #[error("parentheses (subshells) are not allowed")]
     SubshellParens,
     #[error("'trusted' is only allowed as the first command of a pipe (never after '|')")]
     TrustedInPipe,
@@ -27,24 +24,32 @@ pub enum ParseError {
     SedStreamNeedsPipe,
     #[error("'sed -i' is not allowed in stream position (after '|'): in-place rewrite stays a standalone command with file paths")]
     SedInPlaceInPipe,
-    #[error("'sub' is file-only (in-place rewrite) and is denied in stream position (after '|'), e.g. 'cat x | sub a b'")]
-    SubInPipe,
     #[error("'tee' is only allowed in stream position (after '|' in a pipe): there is no terminal stdin in this protocol; usage: <cmd> | tee <path>")]
     TeeNeedsPipe,
     #[error("variable assignment is not allowed")]
     Assignment,
-    #[error("special variable '{0}' is not allowed")]
-    SpecialVariable(String),
-    #[error("invalid variable reference '{0}'")]
-    InvalidVariable(String),
-    #[error("undeclared variable '{0}'")]
-    UndeclaredVariable(String),
+    #[error("'$' is not allowed (no variables, no substitution): write '$x' in single quotes or \\$x for a literal '$'")]
+    Dollar,
+    #[error("a trailing '\\' escapes nothing")]
+    TrailingBackslash,
     #[error("unexpected operator '{0}'")]
     UnexpectedOperator(String),
+    #[error("brace expansion ('{{a,b}}', '{{1..3}}') is not supported: write each word, or quote the braces for a literal")]
+    BraceExpansion,
+    #[error("'{{ ... }}' (command group) is not supported: write the commands with ';' or '&&'")]
+    BraceGroup,
     #[error("redirection is missing a target path")]
     MissingRedirectTarget,
-    #[error("tokenization error: {0}")]
-    Tokenize(String),
+    #[error("here-document: missing delimiter after '<<' (write <<'EOF', then the lines, then EOF alone on its line)")]
+    HereDocNoDelimiter,
+    #[error("here-document: no line '{0}' closes the body")]
+    HereDocUnterminated(String),
+    #[error("here-document: with an unquoted delimiter, bash would expand '$', '`' and '\\' in the body; quote the delimiter (<<'{0}') for a literal body")]
+    HereDocExpansion(String),
+    #[error("'<<-' (here-document with tab stripping) is not supported: write <<'EOF'")]
+    HereDocDash,
+    #[error("'<<<' (here-string) is not supported: write echo '...' | <cmd>")]
+    HereString,
     #[error("invalid glob pattern: {0}")]
     InvalidGlob(String),
     #[error("glob i/o error: {0}")]
@@ -57,9 +62,22 @@ pub enum ParseError {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Node {
-    Seq(Vec<Node>),
+    /// Commandes enchaînées, chacune avec l'opérateur qui la précède (le
+    /// premier lien est [`Link::Then`]).
+    Seq(Vec<(Link, Node)>),
     Pipe(Vec<SimpleCommand>),
     Simple(SimpleCommand),
+}
+
+/// Opérateur entre deux commandes d'une ligne (D5.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Link {
+    /// `;` ou fin de ligne : la commande part toujours.
+    Then,
+    /// `&&` : seulement si la précédente a réussi.
+    And,
+    /// `||` : seulement si la précédente a échoué.
+    Or,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,12 +94,30 @@ pub struct Arg {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Redirect {
-    In { path: String },
-    Out { path: String, append: bool },
-    Err { path: String },
+    In {
+        path: String,
+    },
+    /// Here-document (`<<'EOF'`, D5.27) : le corps, littéral, est l'entrée.
+    Here {
+        body: String,
+    },
+    Out {
+        path: String,
+        append: bool,
+    },
+    Err {
+        path: String,
+    },
     ErrToOut,
-    All { path: String, append: bool },
+    All {
+        path: String,
+        append: bool,
+    },
 }
+
+/// Seul chemin absolu accepté dans une redirection (D5.3) : rien n'y est
+/// écrit, rien n'en est lu.
+pub const DEV_NULL: &str = "/dev/null";
 
 pub fn is_trusted(cmd: &SimpleCommand) -> bool {
     cmd.argv.first().is_some_and(|a| a.text == "trusted")
@@ -93,34 +129,33 @@ fn cmd_name(cmd: &SimpleCommand) -> Option<&str> {
 
 /// Shape of a `sed` argv relevant to the stream-position rule:
 /// `(in_place, has_path_operands)`. Mirrors the leading-flag skipping of
-/// `commands::sed::run`: only leading `-i` flags are consumed, the next word
-/// is the script, the rest are path operands.
+/// `commands::sed::run`: only leading `-i` and `-n` flags are consumed, the
+/// next word is the script, the rest are path operands.
 fn sed_args_shape(argv: &[Arg]) -> (bool, bool) {
     let mut in_place = false;
     let mut i = 1usize;
-    while i < argv.len() && argv[i].text.starts_with('-') {
-        if argv[i].text == "-i" {
-            in_place = true;
-            i += 1;
-        } else {
-            break;
+    while i < argv.len() {
+        match argv[i].text.as_str() {
+            "-i" => in_place = true,
+            "-n" => {}
+            _ => break,
         }
+        i += 1;
     }
     (in_place, argv.len() > i + 1)
 }
 
-/// True when a parsed node violates the stream-position rules (paquets C/E of
-/// `spec/whitelist-expansion.md`): `sub` or `sed -i` after the head of a pipe,
+/// True when a parsed node violates the stream-position rules: `sed -i`
+/// after the head of a pipe,
 /// a path-less `sed` outside a stream position, or a `tee` outside a stream
 /// position. The parser rejects all of these; this predicate lets
 /// proptest/fuzz assert the invariant on any input that parsed successfully.
 pub fn pipe_has_stream_forbidden(node: &Node) -> bool {
     match node {
-        Node::Seq(nodes) => nodes.iter().any(pipe_has_stream_forbidden),
+        Node::Seq(nodes) => nodes.iter().any(|(_, n)| pipe_has_stream_forbidden(n)),
         Node::Pipe(cmds) => cmds.iter().enumerate().any(|(idx, cmd)| {
             let stream = idx > 0;
             match cmd_name(cmd) {
-                Some("sub") if stream => true,
                 Some("tee") if !stream => true,
                 Some("sed") => {
                     let (in_place, has_paths) = sed_args_shape(&cmd.argv);
@@ -145,7 +180,7 @@ pub fn all_commands(node: &Node) -> Vec<&SimpleCommand> {
 fn collect_commands<'a>(node: &'a Node, out: &mut Vec<&'a SimpleCommand>) {
     match node {
         Node::Seq(nodes) => {
-            for n in nodes {
+            for (_, n) in nodes {
                 collect_commands(n, out);
             }
         }
@@ -156,7 +191,7 @@ fn collect_commands<'a>(node: &'a Node, out: &mut Vec<&'a SimpleCommand>) {
 
 pub fn pipe_has_trusted(node: &Node) -> bool {
     match node {
-        Node::Seq(nodes) => nodes.iter().any(pipe_has_trusted),
+        Node::Seq(nodes) => nodes.iter().any(|(_, n)| pipe_has_trusted(n)),
         Node::Pipe(cmds) => cmds.iter().any(is_trusted),
         Node::Simple(_) => false,
     }
@@ -167,19 +202,17 @@ pub fn pipe_has_trusted(node: &Node) -> bool {
 /// closed to piped data (the shell child always runs with stdin null).
 pub fn pipe_has_misplaced_trusted(node: &Node) -> bool {
     match node {
-        Node::Seq(nodes) => nodes.iter().any(pipe_has_misplaced_trusted),
+        Node::Seq(nodes) => nodes.iter().any(|(_, n)| pipe_has_misplaced_trusted(n)),
         Node::Pipe(cmds) => cmds.iter().skip(1).any(is_trusted),
         Node::Simple(_) => false,
     }
 }
 
-pub fn parse_input(input: &str, vars: &HashMap<String, String>) -> Result<Node, ParseError> {
+/// Analyse une ligne de commande (décision D5.1 : lexeur unique, quotes et
+/// échappements du shell POSIX, aucune variable).
+pub fn parse_input(input: &str) -> Result<Node, ParseError> {
     let tokens = lex(input)?;
-    let mut parser = TokenParser {
-        tokens,
-        pos: 0,
-        vars,
-    };
+    let mut parser = TokenParser { tokens, pos: 0 };
     let node = parser.parse_seq()?;
     if parser.pos != parser.tokens.len() {
         return Err(ParseError::UnexpectedOperator(format!(
@@ -193,7 +226,10 @@ pub fn parse_input(input: &str, vars: &HashMap<String, String>) -> Result<Node, 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Op {
     And,
+    Or,
     Semi,
+    /// Fin de ligne hors quotes : sépare deux commandes comme `;` (D5.22).
+    Newline,
     Pipe,
     In,
     Out,
@@ -205,116 +241,353 @@ enum Op {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Tok {
-    Word(RawWord),
+    Word(Word),
     Op(Op),
+    /// Corps d'un here-document, rempli à la fin de la ligne qui l'ouvre.
+    HereDoc(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct RawWord {
-    text: String,
+/// Here-document ouvert, dont le corps commence à la prochaine fin de ligne.
+struct PendingHereDoc {
+    token: usize,
+    delimiter: String,
     quoted: bool,
 }
 
+/// Lit le délimiteur après `<<` : un mot sans espace ni opérateur. Des
+/// quotes ou un `\\` n'importe où le rendent « entre quotes » (corps
+/// littéral, comme bash) ; ils sont retirés du délimiteur.
+fn heredoc_delimiter(chars: &[char], mut i: usize) -> Result<(String, bool, usize), ParseError> {
+    while matches!(chars.get(i), Some(' ' | '\t')) {
+        i += 1;
+    }
+    let mut delimiter = String::new();
+    let mut quoted = false;
+    while let Some(&c) = chars.get(i) {
+        match c {
+            '\'' | '"' => {
+                quoted = true;
+                let len = chars[i + 1..]
+                    .iter()
+                    .position(|&q| q == c)
+                    .ok_or(ParseError::UnterminatedQuote)?;
+                delimiter.extend(&chars[i + 1..i + 1 + len]);
+                i += len + 2;
+            }
+            '\\' => {
+                quoted = true;
+                if let Some(&next) = chars.get(i + 1) {
+                    delimiter.push(next);
+                }
+                i += 2;
+            }
+            _ if c.is_whitespace() || ";|&<>()".contains(c) => break,
+            _ => {
+                delimiter.push(c);
+                i += 1;
+            }
+        }
+    }
+    if delimiter.is_empty() || delimiter.contains('\n') {
+        return Err(ParseError::HereDocNoDelimiter);
+    }
+    Ok((delimiter, quoted, i))
+}
+
+/// Lit les corps des here-documents ouverts, dans l'ordre, à partir de `i`
+/// (juste après la fin de ligne) ; rend la position après le dernier
+/// délimiteur.
+fn heredoc_bodies(
+    chars: &[char],
+    mut i: usize,
+    pending: &mut Vec<PendingHereDoc>,
+    tokens: &mut [Tok],
+) -> Result<usize, ParseError> {
+    for doc in pending.drain(..) {
+        let mut body = String::new();
+        loop {
+            if i >= chars.len() {
+                return Err(ParseError::HereDocUnterminated(doc.delimiter));
+            }
+            let end = chars[i..]
+                .iter()
+                .position(|&c| c == '\n')
+                .map_or(chars.len(), |n| i + n);
+            let line: String = chars[i..end].iter().collect();
+            i = (end + 1).min(chars.len());
+            if line == doc.delimiter {
+                break;
+            }
+            body.push_str(&line);
+            body.push('\n');
+        }
+        if !doc.quoted && body.contains(['$', '`', '\\']) {
+            return Err(ParseError::HereDocExpansion(doc.delimiter));
+        }
+        tokens[doc.token] = Tok::HereDoc(body);
+    }
+    Ok(i)
+}
+
+/// Un mot sorti du lexeur : chaque caractère avec son statut. Un caractère
+/// entre quotes ou échappé (`quoted`) est littéral : il ne forme jamais un
+/// glob ni une affectation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Word {
+    chars: Vec<(char, bool)>,
+}
+
+impl Word {
+    fn text(&self) -> String {
+        self.chars.iter().map(|&(c, _)| c).collect()
+    }
+
+    /// Le mot contient un métacaractère de glob hors quotes.
+    fn has_active_glob(&self) -> bool {
+        self.chars
+            .iter()
+            .any(|&(c, quoted)| !quoted && matches!(c, '*' | '?' | '['))
+    }
+
+    /// `NOM=valeur` avec le nom et le `=` hors quotes (forme d'affectation
+    /// POSIX).
+    fn is_assignment(&self) -> bool {
+        let Some(eq) = self
+            .chars
+            .iter()
+            .position(|&(c, quoted)| c == '=' && !quoted)
+        else {
+            return false;
+        };
+        let name = &self.chars[..eq];
+        name.iter().all(|&(_, quoted)| !quoted)
+            && is_valid_var_name(&name.iter().map(|&(c, _)| c).collect::<String>())
+    }
+
+    /// Motif `wax` d'un mot qui contient un glob actif : les caractères
+    /// littéraux que `wax` lirait comme métacaractères sont échappés.
+    fn glob_pattern(&self) -> Result<String, ParseError> {
+        let mut out = String::new();
+        for &(c, quoted) in &self.chars {
+            if c == '\\' {
+                return Err(ParseError::InvalidGlob(
+                    "a backslash cannot appear in a glob pattern".to_string(),
+                ));
+            }
+            let meta = matches!(
+                c,
+                '$' | '(' | ')' | '*' | ',' | ':' | '<' | '>' | '?' | '[' | ']' | '{' | '}'
+            );
+            // `,`, `{` et `}` n'ont de sens que dans `{a,b}`, que la console
+            // ne développe pas (D6.26) : toujours littéraux.
+            if (quoted && meta) || matches!(c, ',' | '{' | '}') {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+        Ok(out)
+    }
+
+    fn into_arg(self) -> Result<Arg, ParseError> {
+        if self.has_active_glob() {
+            Ok(Arg {
+                text: self.glob_pattern()?,
+                glob: true,
+            })
+        } else {
+            Ok(Arg {
+                text: self.text(),
+                glob: false,
+            })
+        }
+    }
+}
+
+/// Vrai si un `$` suivi de `next` ouvrirait une expansion sous bash (nom,
+/// paramètre spécial, `${`, `$(`, et hors quotes `$'…'` ou `$"…"`) : refusé.
+/// Sinon (`^$`, `"a$"`, `$ `), le `$` est littéral, comme sous bash.
+fn starts_expansion(next: Option<char>, in_double_quotes: bool) -> bool {
+    match next {
+        None => false,
+        Some(c) if c.is_ascii_alphanumeric() => true,
+        Some('_' | '{' | '(' | '@' | '*' | '#' | '?' | '$' | '!' | '-') => true,
+        Some('\'' | '"') => !in_double_quotes,
+        Some(_) => false,
+    }
+}
+
+/// Vrai si `c` termine un mot hors quotes.
+fn ends_word(c: char) -> bool {
+    matches!(
+        c,
+        ' ' | '\t' | '\n' | '\r' | ';' | '|' | '&' | '<' | '>' | '(' | ')'
+    )
+}
+
+/// Vrai si le `{` en `start` ouvre une expansion d'accolades de bash : un
+/// `}` correspondant dans le même mot, avec une `,` ou un `..` au premier
+/// niveau. Les caractères entre quotes ne comptent pas.
+fn is_brace_expansion(chars: &[char], start: usize) -> bool {
+    let (mut depth, mut found, mut quote) = (0usize, false, None::<char>);
+    let mut j = start;
+    while let Some(&c) = chars.get(j) {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None => match c {
+                '\'' | '"' => quote = Some(c),
+                '\\' => j += 1,
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return found;
+                    }
+                }
+                ',' if depth == 1 => found = true,
+                '.' if depth == 1 && chars.get(j + 1) == Some(&'.') => found = true,
+                _ if ends_word(c) => return false,
+                _ => {}
+            },
+        }
+        j += 1;
+    }
+    false
+}
+
+/// Découpe la ligne en mots et opérateurs, comme le shell POSIX :
+///
+/// - entre quotes simples, tout est littéral ;
+/// - entre quotes doubles, `\` n'échappe que `"`, `\`, `$`, `` ` `` et la
+///   fin de ligne ; `` ` `` et un `$` qui ouvrirait une expansion sont
+///   refusés ;
+/// - hors quotes, `\` rend littéral le caractère suivant ;
+/// - `` ` `` et un `$` qui ouvrirait une expansion sont refusés : aucune
+///   variable, aucune substitution ; un autre `$` (`^$`) est littéral.
 fn lex(input: &str) -> Result<Vec<Tok>, ParseError> {
     let chars: Vec<char> = input.chars().collect();
     let mut tokens = Vec::new();
-    let mut cur = String::new();
-    let mut quoted = false;
-    let mut brace_var = false;
-    let mut cmd_subst = 0usize;
+    let mut word = Word::default();
+    // Une paire de quotes vide (`''`) forme quand même un mot.
+    let mut started = false;
     let mut i = 0usize;
+    let mut pending: Vec<PendingHereDoc> = Vec::new();
     macro_rules! flush {
         () => {
-            if !cur.is_empty() || quoted {
-                tokens.push(Tok::Word(RawWord {
-                    text: std::mem::take(&mut cur),
-                    quoted: std::mem::take(&mut quoted),
-                }));
+            if started {
+                tokens.push(Tok::Word(std::mem::take(&mut word)));
+                started = false;
             }
         };
     }
     while i < chars.len() {
         let c = chars[i];
         match c {
+            '\\' => match chars.get(i + 1) {
+                None => return Err(ParseError::TrailingBackslash),
+                // Continuation de ligne : retirée.
+                Some('\n') => i += 2,
+                Some(&next) => {
+                    started = true;
+                    word.chars.push((next, true));
+                    i += 2;
+                }
+            },
+            '\'' => {
+                started = true;
+                let len = chars[i + 1..]
+                    .iter()
+                    .position(|&c| c == '\'')
+                    .ok_or(ParseError::UnterminatedQuote)?;
+                word.chars
+                    .extend(chars[i + 1..i + 1 + len].iter().map(|&c| (c, true)));
+                i += len + 2;
+            }
+            '"' => {
+                started = true;
+                i += 1;
+                loop {
+                    match chars.get(i) {
+                        None => return Err(ParseError::UnterminatedQuote),
+                        Some('"') => {
+                            i += 1;
+                            break;
+                        }
+                        Some('\\') => match chars.get(i + 1) {
+                            Some('\n') => i += 2,
+                            Some(&next @ ('"' | '\\' | '$' | '`')) => {
+                                word.chars.push((next, true));
+                                i += 2;
+                            }
+                            _ => {
+                                word.chars.push(('\\', true));
+                                i += 1;
+                            }
+                        },
+                        Some('$') if starts_expansion(chars.get(i + 1).copied(), true) => {
+                            return Err(ParseError::Dollar)
+                        }
+                        Some('`') => return Err(ParseError::Backticks),
+                        Some(&c) => {
+                            word.chars.push((c, true));
+                            i += 1;
+                        }
+                    }
+                }
+            }
+            '`' => return Err(ParseError::Backticks),
+            '$' if starts_expansion(chars.get(i + 1).copied(), false) => {
+                return Err(ParseError::Dollar)
+            }
+            // `$` qui n'ouvre aucune expansion (`^$`, `a$ b`) : littéral,
+            // comme bash.
+            '$' => {
+                started = true;
+                word.chars.push(('$', true));
+                i += 1;
+            }
+            // Commentaire (D5.21) : `#` en début de mot, jusqu'à la fin de
+            // la ligne.
+            '#' if !started => {
+                while i < chars.len() && chars[i] != '\n' {
+                    i += 1;
+                }
+            }
+            '\n' => {
+                flush!();
+                tokens.push(Tok::Op(Op::Newline));
+                i = heredoc_bodies(&chars, i + 1, &mut pending, &mut tokens)?;
+            }
             _ if c.is_whitespace() => {
                 flush!();
                 i += 1;
             }
-            '\'' => {
-                quoted = true;
-                cur.push(c);
-                i += 1;
-                let mut closed = false;
-                while i < chars.len() {
-                    if chars[i] == '`' {
-                        return Err(ParseError::Backticks);
-                    }
-                    cur.push(chars[i]);
-                    if chars[i] == '\'' {
-                        closed = true;
-                        i += 1;
-                        break;
-                    }
-                    i += 1;
-                }
-                if !closed {
-                    return Err(ParseError::UnterminatedQuote);
-                }
-            }
-            '"' => {
-                quoted = true;
-                cur.push(c);
-                i += 1;
-                let mut closed = false;
-                while i < chars.len() {
-                    if chars[i] == '`' {
-                        return Err(ParseError::Backticks);
-                    }
-                    if chars[i] == '\\' && i + 1 < chars.len() {
-                        if chars[i + 1] == '`' {
-                            return Err(ParseError::Backticks);
-                        }
-                        cur.push(chars[i]);
-                        cur.push(chars[i + 1]);
-                        i += 2;
-                        continue;
-                    }
-                    cur.push(chars[i]);
-                    if chars[i] == '"' {
-                        closed = true;
-                        i += 1;
-                        break;
-                    }
-                    i += 1;
-                }
-                if !closed {
-                    return Err(ParseError::UnterminatedQuote);
-                }
-            }
-            '`' => return Err(ParseError::Backticks),
             '&' => {
-                if i + 1 < chars.len() && chars[i + 1] == '&' {
-                    flush!();
-                    tokens.push(Tok::Op(Op::And));
-                    i += 2;
-                } else if i + 1 < chars.len() && chars[i + 1] == '>' {
-                    flush!();
-                    tokens.push(Tok::Op(Op::AllOut));
-                    i += 2;
-                    if i < chars.len() && chars[i] == '>' {
-                        return Err(ParseError::AppendStderrUnsupported);
+                flush!();
+                match chars.get(i + 1) {
+                    Some('&') => {
+                        tokens.push(Tok::Op(Op::And));
+                        i += 2;
                     }
-                } else {
-                    return Err(ParseError::BackgroundAmpersand);
+                    Some('>') => {
+                        if chars.get(i + 2) == Some(&'>') {
+                            return Err(ParseError::AppendStderrUnsupported);
+                        }
+                        tokens.push(Tok::Op(Op::AllOut));
+                        i += 2;
+                    }
+                    _ => return Err(ParseError::BackgroundAmpersand),
                 }
             }
             '|' => {
-                if i + 1 < chars.len() && chars[i + 1] == '|' {
-                    return Err(ParseError::OrOperator);
-                }
                 flush!();
-                tokens.push(Tok::Op(Op::Pipe));
-                i += 1;
+                if chars.get(i + 1) == Some(&'|') {
+                    tokens.push(Tok::Op(Op::Or));
+                    i += 2;
+                } else {
+                    tokens.push(Tok::Op(Op::Pipe));
+                    i += 1;
+                }
             }
             ';' => {
                 flush!();
@@ -322,12 +595,14 @@ fn lex(input: &str) -> Result<Vec<Tok>, ParseError> {
                 i += 1;
             }
             '>' => {
-                if cur == "2" && !quoted {
-                    cur.clear();
-                    if i + 1 < chars.len() && chars[i + 1] == '>' {
+                // `2>` : le descripteur est un mot `2` hors quotes, collé.
+                if started && word.chars == [('2', false)] {
+                    word = Word::default();
+                    started = false;
+                    if chars.get(i + 1) == Some(&'>') {
                         return Err(ParseError::AppendStderrUnsupported);
                     }
-                    if i + 2 < chars.len() && chars[i + 1] == '&' && chars[i + 2] == '1' {
+                    if chars.get(i + 1) == Some(&'&') && chars.get(i + 2) == Some(&'1') {
                         tokens.push(Tok::Op(Op::ErrToOut));
                         i += 3;
                     } else {
@@ -336,7 +611,7 @@ fn lex(input: &str) -> Result<Vec<Tok>, ParseError> {
                     }
                 } else {
                     flush!();
-                    if i + 1 < chars.len() && chars[i + 1] == '>' {
+                    if chars.get(i + 1) == Some(&'>') {
                         tokens.push(Tok::Op(Op::Append));
                         i += 2;
                     } else {
@@ -347,62 +622,63 @@ fn lex(input: &str) -> Result<Vec<Tok>, ParseError> {
             }
             '<' => {
                 flush!();
-                tokens.push(Tok::Op(Op::In));
+                if chars.get(i + 1) == Some(&'<') {
+                    match chars.get(i + 2) {
+                        Some('<') => return Err(ParseError::HereString),
+                        Some('-') => return Err(ParseError::HereDocDash),
+                        _ => {}
+                    }
+                    let (delimiter, quoted, next) = heredoc_delimiter(&chars, i + 2)?;
+                    pending.push(PendingHereDoc {
+                        token: tokens.len(),
+                        delimiter,
+                        quoted,
+                    });
+                    tokens.push(Tok::HereDoc(String::new()));
+                    i = next;
+                } else {
+                    tokens.push(Tok::Op(Op::In));
+                    i += 1;
+                }
+            }
+            // D6.26 : `{` et `}` sont littéraux comme dans bash, sauf un
+            // groupe de commandes (`{` ou `}` seuls) et une expansion
+            // d'accolades (`{a,b}`, `{1..3}`), refusés.
+            '{' | '}' => {
+                let alone = !started && chars.get(i + 1).is_none_or(|&n| ends_word(n));
+                if alone {
+                    return Err(ParseError::BraceGroup);
+                }
+                if c == '{' && is_brace_expansion(&chars, i) {
+                    return Err(ParseError::BraceExpansion);
+                }
+                started = true;
+                word.chars.push((c, false));
                 i += 1;
             }
-            '{' => {
-                if cur.ends_with('$') && !brace_var {
-                    brace_var = true;
-                    cur.push(c);
-                    i += 1;
-                } else {
-                    return Err(ParseError::UnexpectedOperator("{".to_string()));
-                }
-            }
-            '}' => {
-                if brace_var {
-                    brace_var = false;
-                    cur.push(c);
-                    i += 1;
-                } else {
-                    return Err(ParseError::UnexpectedOperator("}".to_string()));
-                }
-            }
-            '(' => {
-                if cur.ends_with('$') {
-                    cmd_subst += 1;
-                    cur.push(c);
-                    i += 1;
-                } else {
-                    return Err(ParseError::SubshellParens);
-                }
-            }
-            ')' => {
-                if cmd_subst > 0 {
-                    cmd_subst -= 1;
-                    cur.push(c);
-                    i += 1;
-                } else {
-                    return Err(ParseError::SubshellParens);
-                }
-            }
+            '(' | ')' => return Err(ParseError::SubshellParens),
             _ => {
-                cur.push(c);
+                started = true;
+                word.chars.push((c, false));
                 i += 1;
             }
         }
     }
-    flush!();
+    if started {
+        tokens.push(Tok::Word(word));
+    }
+    if let Some(doc) = pending.first() {
+        return Err(ParseError::HereDocUnterminated(doc.delimiter.clone()));
+    }
     Ok(tokens)
 }
 
-struct TokenParser<'a> {
+struct TokenParser {
     tokens: Vec<Tok>,
     pos: usize,
-    vars: &'a HashMap<String, String>,
 }
 
-impl TokenParser<'_> {
+impl TokenParser {
     fn peek(&self) -> Option<&Tok> {
         self.tokens.get(self.pos)
     }
@@ -414,14 +690,35 @@ impl TokenParser<'_> {
         }
     }
 
-    fn parse_seq(&mut self) -> Result<Node, ParseError> {
-        let mut nodes = vec![self.parse_pipe()?];
-        while matches!(self.peek_op(), Some(Op::And) | Some(Op::Semi)) {
+    /// Saute les fins de ligne : permises en tête de ligne, entre deux
+    /// commandes et après `&&`, `||`, `|`, comme dans le shell.
+    fn skip_newlines(&mut self) {
+        while self.peek_op() == Some(Op::Newline) {
             self.pos += 1;
-            nodes.push(self.parse_pipe()?);
+        }
+    }
+
+    fn parse_seq(&mut self) -> Result<Node, ParseError> {
+        let mut nodes = Vec::new();
+        let mut link = Link::Then;
+        self.skip_newlines();
+        loop {
+            nodes.push((link, self.parse_pipe()?));
+            link = match self.peek_op() {
+                Some(Op::And) => Link::And,
+                Some(Op::Or) => Link::Or,
+                Some(Op::Semi | Op::Newline) => Link::Then,
+                _ => break,
+            };
+            self.pos += 1;
+            self.skip_newlines();
+            // `ls;` ou `ls` suivi d'une fin de ligne : la ligne est finie.
+            if link == Link::Then && self.peek().is_none() {
+                break;
+            }
         }
         if nodes.len() == 1 {
-            Ok(nodes.pop().expect("one node was just pushed"))
+            Ok(nodes.pop().expect("one node was just pushed").1)
         } else {
             Ok(Node::Seq(nodes))
         }
@@ -431,18 +728,27 @@ impl TokenParser<'_> {
         let mut cmds = vec![self.parse_simple()?];
         while self.peek_op() == Some(Op::Pipe) {
             self.pos += 1;
+            self.skip_newlines();
             cmds.push(self.parse_simple()?);
         }
         for (idx, cmd) in cmds.iter().enumerate() {
             if cmds.len() > 1 && idx != 0 && is_trusted(cmd) {
                 return Err(ParseError::TrustedInPipe);
             }
-            if idx + 1 < cmds.len() && !cmd.redirects.is_empty() {
+            // Avant un `|`, seules deux redirections laissent stdout au
+            // pipe : `2>/dev/null` (D5.3) et, pour `trusted`, `2>&1` (D3.3).
+            let keeps_stdout = |r: &Redirect| match r {
+                Redirect::Err { path } => path == DEV_NULL,
+                // L'entrée de la tête du pipe (D5.27) : stdout reste au pipe.
+                Redirect::Here { .. } => idx == 0,
+                Redirect::ErrToOut => is_trusted(cmd),
+                _ => false,
+            };
+            if idx + 1 < cmds.len() && !cmd.redirects.iter().all(keeps_stdout) {
                 return Err(ParseError::RedirectInPipe);
             }
             let stream_pos = cmds.len() > 1 && idx > 0;
             match cmd_name(cmd) {
-                Some("sub") if stream_pos => return Err(ParseError::SubInPipe),
                 Some("tee") if !stream_pos => return Err(ParseError::TeeNeedsPipe),
                 Some("sed") => {
                     let (in_place, has_paths) = sed_args_shape(&cmd.argv);
@@ -476,17 +782,16 @@ impl TokenParser<'_> {
                     match op {
                         Op::ErrToOut => redirects.push(Redirect::ErrToOut),
                         Op::In | Op::Out | Op::Append | Op::ErrOut | Op::AllOut => {
-                            let Some(Tok::Word(raw)) = self.peek() else {
+                            let Some(Tok::Word(word)) = self.peek() else {
                                 return Err(ParseError::MissingRedirectTarget);
                             };
-                            let raw = raw.clone();
-                            self.pos += 1;
-                            let path = expand_vars(&unquote_word(&raw)?, self.vars)?;
-                            if has_glob(&path) {
+                            if word.has_active_glob() {
                                 return Err(ParseError::InvalidGlob(
                                     "glob in redirection target".to_string(),
                                 ));
                             }
+                            let path = word.text();
+                            self.pos += 1;
                             redirects.push(match op {
                                 Op::In => Redirect::In { path },
                                 Op::Out => Redirect::Out {
@@ -506,17 +811,18 @@ impl TokenParser<'_> {
                     }
                 }
                 _ => match self.peek() {
-                    Some(Tok::Word(raw)) => {
-                        let raw = raw.clone();
+                    Some(Tok::HereDoc(body)) => {
+                        redirects.push(Redirect::Here { body: body.clone() });
                         self.pos += 1;
-                        let text = unquote_word(&raw)?;
-                        reject_assignment(raw.quoted, &text)?;
-                        let expanded = expand_vars(&text, self.vars)?;
-                        let glob = has_glob(&expanded);
-                        argv.push(Arg {
-                            text: expanded,
-                            glob,
-                        });
+                    }
+                    Some(Tok::Word(word)) => {
+                        // Comme le shell : une affectation n'existe qu'avant
+                        // le nom de la commande.
+                        if argv.is_empty() && word.is_assignment() {
+                            return Err(ParseError::Assignment);
+                        }
+                        argv.push(word.clone().into_arg()?);
+                        self.pos += 1;
                     }
                     _ => break,
                 },
@@ -536,24 +842,6 @@ fn is_redirect(op: Op) -> bool {
     )
 }
 
-fn unquote_word(raw: &RawWord) -> Result<String, ParseError> {
-    let parts = shell_words::split(&raw.text).map_err(|e| ParseError::Tokenize(e.to_string()))?;
-    Ok(parts.into_iter().next().unwrap_or_default())
-}
-
-fn reject_assignment(quoted: bool, text: &str) -> Result<(), ParseError> {
-    if quoted {
-        return Ok(());
-    }
-    if let Some(eq) = text.find('=') {
-        let name = &text[..eq];
-        if !name.is_empty() && is_valid_var_name(name) {
-            return Err(ParseError::Assignment);
-        }
-    }
-    Ok(())
-}
-
 fn is_valid_var_name(name: &str) -> bool {
     let mut chars = name.chars();
     match chars.next() {
@@ -563,116 +851,104 @@ fn is_valid_var_name(name: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-fn lookup_var<'a>(
-    name: &str,
-    raw: &str,
-    vars: &'a HashMap<String, String>,
-) -> Result<&'a str, ParseError> {
-    if !is_valid_var_name(name) {
-        return Err(ParseError::InvalidVariable(raw.to_string()));
-    }
-    vars.get(name)
-        .map(String::as_str)
-        .ok_or_else(|| ParseError::UndeclaredVariable(name.to_string()))
-}
-
-fn expand_vars(text: &str, vars: &HashMap<String, String>) -> Result<String, ParseError> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut out = String::new();
-    let mut i = 0usize;
-    while i < chars.len() {
-        if chars[i] != '$' {
-            out.push(chars[i]);
-            i += 1;
-            continue;
-        }
-        if i + 1 >= chars.len() {
-            return Err(ParseError::InvalidVariable("$".to_string()));
-        }
-        match chars[i + 1] {
-            '{' => {
-                let mut j = i + 2;
-                while j < chars.len() && chars[j] != '}' {
-                    j += 1;
-                }
-                if j >= chars.len() {
-                    let raw: String = chars[i..].iter().collect();
-                    return Err(ParseError::InvalidVariable(raw));
-                }
-                let name: String = chars[i + 2..j].iter().collect();
-                let raw: String = chars[i..=j].iter().collect();
-                out.push_str(lookup_var(&name, &raw, vars)?);
-                i = j + 1;
-            }
-            '(' => {
-                let mut j = i + 2;
-                while j < chars.len() && chars[j] != ')' {
-                    j += 1;
-                }
-                if j >= chars.len() {
-                    let raw: String = chars[i..].iter().collect();
-                    return Err(ParseError::InvalidVariable(raw));
-                }
-                let name: String = chars[i + 2..j].iter().collect();
-                let raw: String = chars[i..=j].iter().collect();
-                out.push_str(lookup_var(&name, &raw, vars)?);
-                i = j + 1;
-            }
-            c if c.is_ascii_alphabetic() || c == '_' => {
-                let mut j = i + 1;
-                while j < chars.len() && (chars[j].is_ascii_alphanumeric() || chars[j] == '_') {
-                    j += 1;
-                }
-                let name: String = chars[i + 1..j].iter().collect();
-                let raw: String = chars[i..j].iter().collect();
-                out.push_str(lookup_var(&name, &raw, vars)?);
-                i = j;
-            }
-            c => return Err(ParseError::SpecialVariable(format!("${c}"))),
-        }
-    }
-    Ok(out)
-}
-
-/// True when `text` looks like a glob. Any raw metacharacter (`*`, `?`, `[`,
-/// `{`) marks the text as a glob even when the expression is invalid — it is
-/// then refused fail-closed at expansion (`InvalidGlob`) instead of being fed
-/// literally to `resolve()`. Without raw metacharacters we defer to the glob
-/// engine itself: `wax::Glob::partition` reports a variant part only when the
-/// expression holds patterns (e.g. a case flag like `(?i)`); expressions that
-/// do not parse at all (e.g. a lone backslash) stay literal so `resolve()`
-/// keeps classifying them (e.g. `denied` Windows-style path).
-pub fn has_glob(text: &str) -> bool {
-    if text.contains(['*', '?', '[', '{']) {
-        return true;
-    }
-    match wax::Glob::new(text) {
-        Ok(glob) => matches!(glob.partition(), (_, Some(_))),
-        Err(_) => false,
-    }
-}
-
 pub fn expand_globs(
     root: &Path,
     pattern: &str,
     max_matches: usize,
 ) -> Result<Vec<String>, ParseError> {
+    // `./*.txt` : `wax` ne comprend pas le préfixe `./` ; il est retiré pour
+    // l'expansion et remis sur chaque résultat, comme bash (`./a.txt`).
+    // `/src/*.rs` : `/` est la racine (D5.26), même traitement.
+    let mut bare = pattern.trim_start_matches('/');
+    while let Some(rest) = bare.strip_prefix("./") {
+        bare = rest.trim_start_matches('/');
+    }
+    if bare.len() == pattern.len() {
+        return expand_bare(root, pattern, max_matches);
+    }
+    let prefix = &pattern[..pattern.len() - bare.len()];
+    Ok(expand_bare(root, bare, max_matches)?
+        .into_iter()
+        .map(|rel| format!("{prefix}{rel}"))
+        .collect())
+}
+
+fn expand_bare(root: &Path, pattern: &str, max_matches: usize) -> Result<Vec<String>, ParseError> {
     use wax::walk::Entry as _;
+    // Refus avant toute expansion, avec une réponse qui ne dépend pas du
+    // contenu du disque : motif absolu, remontée `..`, chemin Windows, `:`,
+    // ou partie fixe du motif qui sort de la racine (lien vers l'extérieur).
+    let outside = || ParseError::GlobDenied(format!("glob leaves root: {pattern}"));
+    if pattern.contains(':') || crate::platform::looks_like_windows_path(pattern) {
+        return Err(outside());
+    }
+    if Path::new(pattern).components().any(|c| {
+        matches!(
+            c,
+            std::path::Component::RootDir
+                | std::path::Component::Prefix(_)
+                | std::path::Component::ParentDir
+        )
+    }) {
+        return Err(outside());
+    }
     let glob = wax::Glob::new(pattern).map_err(|e| ParseError::InvalidGlob(e.to_string()))?;
     let resolver =
         crate::resolve::Resolver::new(root).map_err(|e| ParseError::GlobDenied(e.to_string()))?;
+    let (prefix, _) = glob.clone().partition();
+    if !prefix.as_os_str().is_empty() {
+        let prefix = crate::platform::path_to_slash(&prefix);
+        resolver.resolve_read(&prefix).map_err(|_| outside())?;
+    }
+    let pattern_parts: Vec<&str> = pattern
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect();
     let mut matches = Vec::new();
     for entry in glob.walk(resolver.root()) {
-        let entry = entry.map_err(|e| ParseError::GlobIo(e.to_string()))?;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(err) => {
+                // Message sans chemin de l'hôte (D5.12) : chemin relatif et
+                // type d'erreur seulement.
+                let rel = err
+                    .path()
+                    .and_then(|path| path.strip_prefix(resolver.root()).ok())
+                    .map(crate::platform::path_to_slash)
+                    .unwrap_or_else(|| pattern.to_string());
+                let kind = std::io::Error::from(err).kind();
+                // Comme bash : un dossier absent ou illisible ne donne
+                // simplement aucune correspondance.
+                if matches!(
+                    kind,
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                ) {
+                    continue;
+                }
+                return Err(ParseError::GlobIo(format!("{rel}: {kind}")));
+            }
+        };
         let path = entry.path();
         let Ok(rel) = path.strip_prefix(resolver.root()) else {
             continue;
         };
+        // Un nom non UTF-8 ne peut pas être désigné par l'agent : ignoré.
+        if rel.to_str().is_none() {
+            continue;
+        }
         // Slash-normalized relative path: stable across OS and re-feedable to
         // `resolve()` (accepts `/` everywhere, unlike a native `\` on macOS/Linux).
         let rel_str = crate::platform::path_to_slash(rel);
+        // Le root lui-même (`**` peut le donner) n'est jamais un résultat,
+        // comme sous bash.
+        if rel_str.is_empty() {
+            continue;
+        }
+        if !hidden_allowed(&pattern_parts, &rel_str.split('/').collect::<Vec<_>>()) {
+            continue;
+        }
         resolver
-            .resolve(&rel_str)
+            .resolve_read(&rel_str)
             .map_err(|e| ParseError::GlobDenied(e.to_string()))?;
         matches.push(rel_str);
         if matches.len() > max_matches {
@@ -683,22 +959,45 @@ pub fn expand_globs(
     Ok(matches)
 }
 
+/// Comme bash (D5.24) : un élément caché du chemin (`.git`) n'est trouvé
+/// que par un élément du motif qui commence lui-même par `.` ; `**` ne
+/// traverse pas les dossiers cachés. Le motif a déjà été vérifié par `wax` :
+/// il ne reste qu'à aligner ses éléments sur ceux du chemin.
+fn hidden_allowed(pattern: &[&str], path: &[&str]) -> bool {
+    match pattern.split_first() {
+        None => path.is_empty(),
+        Some((&"**", rest)) => (0..=path.len()).any(|k| {
+            path[..k].iter().all(|part| !part.starts_with('.')) && hidden_allowed(rest, &path[k..])
+        }),
+        Some((part, rest)) => match path.split_first() {
+            None => false,
+            Some((name, tail)) => {
+                (!name.starts_with('.') || part.starts_with('.')) && hidden_allowed(rest, tail)
+            }
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn no_vars() -> HashMap<String, String> {
-        HashMap::new()
+    fn parse(input: &str) -> Result<Node, ParseError> {
+        parse_input(input)
     }
 
-    fn parse(input: &str) -> Result<Node, ParseError> {
-        parse_input(input, &no_vars())
+    /// Les mots d'une commande simple.
+    fn words(input: &str) -> Vec<String> {
+        match parse(input) {
+            Ok(Node::Simple(cmd)) => cmd.argv.into_iter().map(|arg| arg.text).collect(),
+            other => panic!("{input}: {other:?}"),
+        }
     }
 
     fn arg(text: &str) -> Arg {
         Arg {
             text: text.to_string(),
-            glob: has_glob(text),
+            glob: text.contains(['*', '?', '[']),
         }
     }
 
@@ -851,80 +1150,72 @@ mod tests {
     }
 
     #[test]
-    fn rejects_backticks_even_quoted() {
+    fn rejects_backticks_outside_single_quotes() {
         assert!(matches!(parse("ls `rm -rf /`"), Err(ParseError::Backticks)));
         assert!(matches!(parse("echo \"a`b\""), Err(ParseError::Backticks)));
+        assert_eq!(
+            words("echo 'a`b' \"c\\`d\" e\\`f"),
+            ["echo", "a`b", "c`d", "e`f"]
+        );
     }
 
     #[test]
     fn rejects_subshell_parens() {
         assert!(matches!(parse("(ls)"), Err(ParseError::SubshellParens)));
-        assert!(matches!(
-            parse("ls $(rm -rf /)"),
-            Err(ParseError::InvalidVariable(_)) | Err(ParseError::UndeclaredVariable(_))
-        ));
+        assert!(matches!(parse("ls $(rm -rf /)"), Err(ParseError::Dollar)));
     }
 
     #[test]
-    fn rejects_special_variables() {
-        assert!(matches!(
-            parse("echo $?"),
-            Err(ParseError::SpecialVariable(_))
-        ));
-        assert!(matches!(
-            parse("echo $0"),
-            Err(ParseError::SpecialVariable(_))
-        ));
-        assert!(matches!(
-            parse("echo $$"),
-            Err(ParseError::SpecialVariable(_))
-        ));
+    fn rejects_every_expansion_outside_single_quotes() {
+        for input in [
+            "echo $?",
+            "echo $0",
+            "echo $$",
+            "ls $ROOT",
+            "ls ${ROOT}",
+            "ls $(ROOT)",
+            "echo $_x",
+            "echo $'a'",
+            "echo $\"a\"",
+            "echo \"$x\"",
+            "echo \"$(x)\"",
+            "echo \"a$-\"",
+        ] {
+            assert_eq!(parse(input), Err(ParseError::Dollar), "{input}");
+        }
     }
 
+    /// Démo D5.10 : comme bash, un `$` qui n'ouvre aucune expansion est
+    /// littéral (`grep -c "^$" f`).
     #[test]
-    fn rejects_undeclared_variable() {
-        assert!(matches!(
-            parse("ls $ROOT"),
-            Err(ParseError::UndeclaredVariable(_))
-        ));
-        assert!(matches!(
-            parse("ls ${ROOT}"),
-            Err(ParseError::UndeclaredVariable(_))
-        ));
-        assert!(matches!(
-            parse("ls $(ROOT)"),
-            Err(ParseError::UndeclaredVariable(_))
-        ));
-    }
-
-    #[test]
-    fn expands_declared_variables() {
-        let mut vars = no_vars();
-        vars.insert("ROOT".to_string(), "src".to_string());
-        let node = parse_input("ls $ROOT/${SUB}/$(FILE)", &vars).unwrap_err();
-        assert!(matches!(node, ParseError::UndeclaredVariable(_)));
-        vars.insert("SUB".to_string(), "sub".to_string());
-        vars.insert("FILE".to_string(), "a.txt".to_string());
-        let node = parse_input("ls $ROOT/${SUB}/$(FILE)", &vars).unwrap();
-        let Node::Simple(cmd) = node else {
-            panic!("expected Simple");
+    fn dollar_without_expansion_is_literal() {
+        assert_eq!(words("grep -c \"^$\" f"), ["grep", "-c", "^$", "f"]);
+        assert_eq!(words("grep ^$ f"), ["grep", "^$", "f"]);
+        assert_eq!(words("echo a$ \"b$ c\" $"), ["echo", "a$", "b$ c", "$"]);
+        let Node::Pipe(cmds) = parse("echo a$|cat").unwrap() else {
+            panic!()
         };
-        assert_eq!(cmd.argv[1].text, "src/sub/a.txt");
+        assert_eq!(cmds[0].argv[1].text, "a$");
+        let Node::Simple(cmd) = parse("ls *$").unwrap() else {
+            panic!()
+        };
+        assert!(cmd.argv[1].glob);
     }
 
     #[test]
-    fn rejects_assignment() {
-        assert!(matches!(parse("FOO=bar ls"), Err(ParseError::Assignment)));
-        let node = parse("echo \"FOO=bar\"").unwrap();
-        let Node::Simple(cmd) = node else {
-            panic!("expected Simple");
-        };
-        assert_eq!(cmd.argv[1].text, "FOO=bar");
+    fn rejects_assignment_before_the_command_only() {
+        for input in ["FOO=bar ls", "FOO=\"bar\" ls", "FOO= ls", "ls && A=1"] {
+            assert_eq!(parse(input), Err(ParseError::Assignment), "{input}");
+        }
+        // Après le nom de la commande, ou avec un nom entre quotes : un mot.
+        for input in ["echo FOO=bar", "grep key=value f", "'FOO'=bar", "F\\OO=bar"] {
+            assert!(parse(input).is_ok(), "{input}");
+        }
+        assert_eq!(words("echo \"FOO=bar\" a=b"), ["echo", "FOO=bar", "a=b"]);
     }
 
     #[test]
     fn rejects_unsupported_operators() {
-        assert!(matches!(parse("ls || cat"), Err(ParseError::OrOperator)));
         assert!(matches!(
             parse("ls &"),
             Err(ParseError::BackgroundAmpersand)
@@ -952,7 +1243,7 @@ mod tests {
         let Node::Seq(nodes) = node else {
             panic!("expected Seq");
         };
-        let Node::Pipe(cmds) = &nodes[1] else {
+        let (Link::And, Node::Pipe(cmds)) = &nodes[1] else {
             panic!("expected Pipe");
         };
         assert!(is_trusted(&cmds[0]));
@@ -977,7 +1268,7 @@ mod tests {
             panic!("expected Seq");
         };
         assert!(is_trusted(match &nodes[1] {
-            Node::Simple(cmd) => cmd,
+            (Link::And, Node::Simple(cmd)) => cmd,
             _ => panic!("expected Simple"),
         }));
     }
@@ -990,6 +1281,33 @@ mod tests {
         ));
         let node = parse("ls | cat > out.txt").unwrap();
         assert!(matches!(node, Node::Pipe(_)));
+        assert!(matches!(
+            parse("ls 2>&1 | cat"),
+            Err(ParseError::RedirectInPipe)
+        ));
+        let node = parse("trusted test 2>&1 | cat").unwrap();
+        assert!(matches!(node, Node::Pipe(_)));
+        // D5.3 : `2>/dev/null` laisse stdout au pipe ; rien d'autre.
+        for good in [
+            "grep -r x 2>/dev/null | head",
+            "trusted test 2>/dev/null | cat",
+            "trusted test 2>&1 2>/dev/null | cat",
+        ] {
+            assert!(parse(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "trusted test > out | cat",
+            "trusted test 2>&1 < a | cat",
+            "ls > /dev/null | cat",
+            "ls &> /dev/null | cat",
+            "ls < /dev/null | cat",
+            "ls 2> err | cat",
+        ] {
+            assert!(
+                matches!(parse(bad), Err(ParseError::RedirectInPipe)),
+                "{bad}"
+            );
+        }
     }
 
     #[test]
@@ -1006,6 +1324,72 @@ mod tests {
         assert!(parse("cat a | tee out.txt | grep x").is_ok());
         assert!(parse("cat a | tee out.txt > out2.txt").is_ok());
         assert!(parse("cat a | tee out.txt < in.txt").is_ok());
+    }
+
+    fn cmd(argv: &[&str]) -> SimpleCommand {
+        SimpleCommand {
+            argv: argv.iter().map(|a| arg(a)).collect(),
+            redirects: vec![],
+        }
+    }
+
+    fn pipe_of(cmds: &[&[&str]]) -> Node {
+        Node::Pipe(cmds.iter().map(|argv| cmd(argv)).collect())
+    }
+
+    /// Chaque branche de la garde, sur des arbres construits à la main (le
+    /// parseur refuse déjà ces formes, état des lieux 02).
+    #[test]
+    fn pipe_has_stream_forbidden_covers_every_position_rule() {
+        let forbidden = |node: Node| pipe_has_stream_forbidden(&node);
+        assert!(forbidden(pipe_of(&[
+            &["cat", "a"],
+            &["sed", "-i", "s/a/b/", "f"]
+        ])));
+        assert!(!forbidden(pipe_of(&[&["cat", "a"], &["sed", "s/a/b/"]])));
+        assert!(forbidden(pipe_of(&[&["sed", "s/a/b/"], &["cat"]])));
+        assert!(!forbidden(pipe_of(&[&["sed", "s/a/b/", "f"], &["cat"]])));
+        assert!(!forbidden(pipe_of(&[
+            &["sed", "-i", "s/a/b/", "f"],
+            &["cat"]
+        ])));
+        assert!(!forbidden(pipe_of(&[
+            &["sed", "-n", "s/a/b/", "f"],
+            &["cat"]
+        ])));
+        assert!(forbidden(pipe_of(&[
+            &["sed", "-i", "-i", "s/a/b/"],
+            &["cat"]
+        ])));
+        assert!(forbidden(Node::Simple(cmd(&["sed", "s/a/b/"]))));
+        assert!(!forbidden(Node::Simple(cmd(&["sed", "s/a/b/", "f"]))));
+        assert!(forbidden(Node::Seq(vec![
+            (Link::Then, Node::Simple(cmd(&["ls"]))),
+            (
+                Link::Then,
+                pipe_of(&[&["cat", "a"], &["sed", "-i", "s/a/b/", "f"]])
+            ),
+        ])));
+        assert!(!forbidden(Node::Seq(vec![
+            (Link::Then, Node::Simple(cmd(&["ls"]))),
+            (Link::Then, pipe_of(&[&["cat", "a"], &["tee", "f"]])),
+        ])));
+    }
+
+    #[test]
+    fn pipe_has_misplaced_trusted_covers_every_shape() {
+        let misplaced = |node: Node| pipe_has_misplaced_trusted(&node);
+        assert!(!misplaced(Node::Simple(cmd(&["trusted", "test"]))));
+        assert!(!misplaced(pipe_of(&[&["trusted", "test"], &["cat"]])));
+        assert!(misplaced(pipe_of(&[&["cat", "a"], &["trusted", "test"]])));
+        assert!(misplaced(Node::Seq(vec![
+            (Link::Then, Node::Simple(cmd(&["ls"]))),
+            (Link::Then, pipe_of(&[&["cat", "a"], &["trusted", "test"]])),
+        ])));
+        assert!(!misplaced(Node::Seq(vec![
+            (Link::Then, Node::Simple(cmd(&["trusted", "test"]))),
+            (Link::Then, pipe_of(&[&["trusted", "test"], &["cat"]])),
+        ])));
     }
 
     #[test]
@@ -1044,26 +1428,6 @@ mod tests {
         };
         assert!(cmd.argv[1].glob);
         assert!(!cmd.argv[0].glob);
-    }
-
-    #[test]
-    fn has_glob_matches_wax_metacharacters() {
-        for g in [
-            "*.rs",
-            "a?c",
-            "a[bc].txt",
-            "a{b,c}.txt",
-            "**/*.md",
-            "a[.txt",
-            "?**",
-        ] {
-            assert!(has_glob(g), "expected glob: {g}");
-        }
-        // No raw metacharacter and not a valid variant glob: stays literal so
-        // `resolve()` keeps its own classification (denied Windows-style path).
-        for lit in ["plain.txt", "src/a.rs", "", "a\\b", "C:\\foo"] {
-            assert!(!has_glob(lit), "expected literal: {lit}");
-        }
     }
 
     #[test]
@@ -1112,6 +1476,69 @@ mod tests {
         ));
     }
 
+    /// Comme bash : un dossier absent ou illisible ne correspond à rien ;
+    /// jamais d'erreur qui montre le chemin de l'hôte (D5.12).
+    #[test]
+    fn expand_globs_skips_missing_and_unreadable_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/a.rs"), b"a").unwrap();
+        for pattern in ["nope/*.rs", "w[1].txt", "src/nope/**/*.rs"] {
+            assert_eq!(
+                expand_globs(dir.path(), pattern, DEFAULT_MAX_GLOB_MATCHES).unwrap(),
+                Vec::<String>::new(),
+                "{pattern}"
+            );
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked = dir.path().join("locked");
+            std::fs::create_dir(&locked).unwrap();
+            std::fs::write(locked.join("x.rs"), b"x").unwrap();
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+            // Sous root, le dossier reste lisible : rien à vérifier.
+            let readable = std::fs::read_dir(&locked).is_ok();
+            let found = expand_globs(dir.path(), "*/*.rs", DEFAULT_MAX_GLOB_MATCHES);
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+            if !readable {
+                assert_eq!(found.unwrap(), vec!["src/a.rs".to_string()]);
+            }
+        }
+    }
+
+    /// D5.24 : comme bash, `*` et `**` ne trouvent pas les noms cachés.
+    #[test]
+    fn expand_globs_skips_hidden_names_like_bash() {
+        let dir = tempfile::tempdir().unwrap();
+        for dir_name in [".git", "src", "src/.cache"] {
+            std::fs::create_dir_all(dir.path().join(dir_name)).unwrap();
+        }
+        for file in [
+            ".env",
+            "a.txt",
+            ".git/config",
+            "src/.hidden",
+            "src/b.rs",
+            "src/.cache/c",
+        ] {
+            std::fs::write(dir.path().join(file), b"x").unwrap();
+        }
+        let glob =
+            |pattern: &str| expand_globs(dir.path(), pattern, DEFAULT_MAX_GLOB_MATCHES).unwrap();
+        assert_eq!(glob("*"), ["a.txt", "src"]);
+        assert_eq!(glob("*/*"), ["src/b.rs"]);
+        assert_eq!(glob("**/*"), ["a.txt", "src", "src/b.rs"]);
+        assert_eq!(glob(".*"), [".env", ".git"]);
+        assert_eq!(glob(".git/*"), [".git/config"]);
+        assert_eq!(glob("src/.*"), ["src/.cache", "src/.hidden"]);
+        assert_eq!(glob("src/.cache/*"), ["src/.cache/c"]);
+        assert_eq!(glob("**/.hidden"), ["src/.hidden"]);
+        assert_eq!(glob("./*.txt"), ["./a.txt"]);
+        assert_eq!(glob(".//src/*.rs"), [".//src/b.rs"]);
+        assert_eq!(glob("./.git/*"), ["./.git/config"]);
+    }
+
     #[test]
     fn expand_globs_rejects_invalid_pattern() {
         let dir = tempfile::tempdir().unwrap();
@@ -1119,5 +1546,94 @@ mod tests {
             expand_globs(dir.path(), "[", DEFAULT_MAX_GLOB_MATCHES),
             Err(ParseError::InvalidGlob(_))
         ));
+    }
+
+    fn here_body(node: &Node) -> Option<String> {
+        let cmd = match node {
+            Node::Simple(cmd) => cmd,
+            Node::Pipe(cmds) => &cmds[0],
+            Node::Seq(nodes) => return here_body(&nodes[0].1),
+        };
+        cmd.redirects.iter().find_map(|r| match r {
+            Redirect::Here { body } => Some(body.clone()),
+            _ => None,
+        })
+    }
+
+    /// D5.27 : here-document littéral, comme bash avec un délimiteur entre
+    /// quotes.
+    #[test]
+    fn heredoc_body_is_literal() {
+        let node =
+            parse_input("cat <<'EOF' > a.md\n# Titre\nl'apostrophe, `code`, $x, \\n\nEOF").unwrap();
+        assert_eq!(
+            here_body(&node).unwrap(),
+            "# Titre\nl'apostrophe, `code`, $x, \\n\n"
+        );
+        let Node::Simple(cmd) = &node else { panic!() };
+        assert_eq!(cmd.argv[0].text, "cat");
+        assert!(matches!(&cmd.redirects[1], Redirect::Out { path, .. } if path == "a.md"));
+        // `"EOF"`, `\EOF` : aussi entre quotes ; espace après `<<` permis.
+        for line in ["cat << \"END\"\n$x\nEND\n", "cat <<\\END\n$x\nEND"] {
+            assert_eq!(
+                here_body(&parse_input(line).unwrap()).unwrap(),
+                "$x\n",
+                "{line:?}"
+            );
+        }
+        // Corps vide ; délimiteur sans quotes et sans caractère spécial.
+        assert_eq!(
+            here_body(&parse_input("cat <<'E'\nE").unwrap()).unwrap(),
+            ""
+        );
+        assert_eq!(
+            here_body(&parse_input("cat <<EOF\nsimple text\nEOF").unwrap()).unwrap(),
+            "simple text\n"
+        );
+    }
+
+    #[test]
+    fn heredoc_then_more_commands_and_pipes() {
+        let node = parse_input("cat <<'A' | grep x && echo ok\nx1\ny\nA\necho after").unwrap();
+        let Node::Seq(nodes) = &node else {
+            panic!("{node:?}")
+        };
+        assert_eq!(nodes.len(), 3);
+        assert_eq!(here_body(&nodes[0].1).unwrap(), "x1\ny\n");
+        let Node::Simple(last) = &nodes[2].1 else {
+            panic!()
+        };
+        assert_eq!(last.argv[1].text, "after");
+        // Une ligne qui contient le délimiteur avec autre chose ne ferme pas.
+        let node = parse_input("cat <<'A'\n A\nA \nA").unwrap();
+        assert_eq!(here_body(&node).unwrap(), " A\nA \n");
+    }
+
+    #[test]
+    fn heredoc_errors_are_clear() {
+        for (line, want) in [
+            ("cat <<'EOF'", ParseError::HereDocUnterminated("EOF".into())),
+            (
+                "cat <<'EOF'\nabc\n",
+                ParseError::HereDocUnterminated("EOF".into()),
+            ),
+            ("cat <<", ParseError::HereDocNoDelimiter),
+            ("cat << > f\nx", ParseError::HereDocNoDelimiter),
+            (
+                "cat <<EOF\n$HOME\nEOF",
+                ParseError::HereDocExpansion("EOF".into()),
+            ),
+            (
+                "cat <<EOF\na`b`\nEOF",
+                ParseError::HereDocExpansion("EOF".into()),
+            ),
+            ("cat <<-EOF\nx\nEOF", ParseError::HereDocDash),
+            ("cat <<< x", ParseError::HereString),
+        ] {
+            assert_eq!(parse_input(line), Err(want), "{line:?}");
+        }
+        // Le message dit quoi écrire.
+        let msg = ParseError::HereDocExpansion("EOF".into()).to_string();
+        assert!(msg.contains("<<'EOF'"), "{msg}");
     }
 }

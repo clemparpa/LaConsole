@@ -1,5 +1,13 @@
+//! `http` (D5.6) : requêtes vers les ports de l'hôte déclarés dans
+//! `la-console.toml` (`[http] ports`), sur `localhost`, `127.0.0.1` ou
+//! `[::1]` seulement. Proxy toujours ignoré ; une redirection n'est suivie
+//! que vers le même hôte et le même port. `http://` seulement : la console
+//! n'embarque aucun certificat.
+
 use std::io::Read;
 use std::time::Duration;
+
+use ureq::http::{Method, Request, Uri};
 
 use super::{Ctx, ExecError, RawOutput};
 use crate::parse::SimpleCommand;
@@ -9,7 +17,22 @@ pub const DEFAULT_MAX_HTTP_RESPONSE_BYTES: usize = 1024 * 1024;
 pub const DEFAULT_HTTP_TIMEOUT_SECS: u64 = 10;
 pub const MAX_REDIRECTS: usize = 5;
 
-const ALLOWED_HOSTS: [&str; 1] = ["localhost"];
+const USAGE: &str = "http: usage: http <METHOD> <url> [--data <body>] [--header <k:v>]";
+
+/// Cible d'une requête, vérifiée : hôte local et port déclaré.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Target {
+    host: String,
+    port: u16,
+    /// Chemin et requête (`/a?b=1`).
+    path: String,
+}
+
+impl Target {
+    fn uri(&self) -> String {
+        format!("http://{}:{}{}", self.host, self.port, self.path)
+    }
+}
 
 pub(crate) fn run(
     cmd: &SimpleCommand,
@@ -19,12 +42,10 @@ pub(crate) fn run(
 ) -> Result<RawOutput, ExecError> {
     let args: Vec<&str> = cmd.argv[1..].iter().map(|a| a.text.as_str()).collect();
     if args.len() < 2 {
-        return Err(ExecError::Fail(
-            "http: usage: http <METHOD> <url> [--data <body>] [--header <k:v>]".to_string(),
-        ));
+        return Err(ExecError::Fail(USAGE.to_string()));
     }
     let method = parse_method(args[0])?;
-    let mut url = parse_url(args[1])?;
+    let mut target = parse_target(args[1], &ctx.limits.http_ports)?;
     let mut data: Option<Vec<u8>> = None;
     let mut headers: Vec<(String, String)> = Vec::new();
     let mut i = 2;
@@ -63,27 +84,27 @@ pub(crate) fn run(
         }
     }
 
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(ctx.limits.http_timeout_secs))
-        .redirect(reqwest::redirect::Policy::none())
+    // Proxy ignoré (D5.6) : sans ce réglage, `ureq` suivrait HTTP_PROXY.
+    // Redirections suivies à la main, pour vérifier chaque destination.
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .proxy(None)
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(ctx.limits.http_timeout_secs)))
         .build()
-        .map_err(|err| ExecError::Fail(format!("http: client error: {err}")))?;
+        .into();
 
     let mut redirects_left = ctx.limits.max_http_redirects;
     loop {
-        let mut req = client.request(method.clone(), url.as_str());
+        let mut req = Request::builder().method(method.clone()).uri(target.uri());
         for (k, v) in &headers {
-            let name = reqwest::header::HeaderName::from_bytes(k.as_bytes())
-                .map_err(|_| ExecError::Fail(format!("http: invalid header name '{k}'")))?;
-            let value = reqwest::header::HeaderValue::from_str(v)
-                .map_err(|_| ExecError::Fail(format!("http: invalid header value for '{k}'")))?;
-            req = req.header(name, value);
+            req = req.header(k.as_str(), v.as_str());
         }
-        if let Some(body) = &data {
-            req = req.body(body.clone());
-        }
-        let resp = req
-            .send()
+        let req = req
+            .body(data.clone().unwrap_or_default())
+            .map_err(|err| ExecError::Fail(format!("http: invalid request: {err}")))?;
+        let resp = agent
+            .run(req)
             .map_err(|err| ExecError::Fail(format!("http: request failed: {err}")))?;
         let status = resp.status();
         if status.is_redirection() {
@@ -94,7 +115,7 @@ pub(crate) fn run(
                 )));
             }
             redirects_left -= 1;
-            let Some(location) = resp.headers().get(reqwest::header::LOCATION) else {
+            let Some(location) = resp.headers().get("location") else {
                 return Err(ExecError::Fail(format!(
                     "http: redirect {status} without Location header"
                 )));
@@ -102,14 +123,13 @@ pub(crate) fn run(
             let location = location
                 .to_str()
                 .map_err(|_| ExecError::Fail("http: invalid Location header".to_string()))?;
-            let next = url
-                .join(location)
-                .map_err(|_| ExecError::Fail("http: invalid redirect Location".to_string()))?;
-            url = parse_url(next.as_str())?;
+            target = redirect(&target, location, &ctx.limits.http_ports)?;
             continue;
         }
         let mut body = Vec::new();
-        resp.take((ctx.limits.max_http_response_bytes + 1) as u64)
+        resp.into_body()
+            .into_reader()
+            .take((ctx.limits.max_http_response_bytes + 1) as u64)
             .read_to_end(&mut body)
             .map_err(|err| ExecError::Fail(format!("http: read error: {err}")))?;
         if body.len() > ctx.limits.max_http_response_bytes {
@@ -118,85 +138,145 @@ pub(crate) fn run(
                 ctx.limits.max_http_response_bytes
             )));
         }
-        let code = if status.is_success() { 0 } else { 1 };
-        let stderr = if status.is_success() {
-            Vec::new()
-        } else {
-            format!("http: status {status}\n").into_bytes()
-        };
+        let ok = status.is_success();
         return Ok(RawOutput {
-            code,
+            code: u16::from(!ok),
             stdout: body,
-            stderr,
+            stderr: if ok {
+                Vec::new()
+            } else {
+                format!("http: status {status}\n").into_bytes()
+            },
         });
     }
 }
 
-fn parse_method(raw: &str) -> Result<reqwest::Method, ExecError> {
+fn parse_method(raw: &str) -> Result<Method, ExecError> {
     let upper = raw.to_ascii_uppercase();
     match upper.as_str() {
         "GET" | "POST" | "PUT" | "DELETE" | "PATCH" | "HEAD" | "OPTIONS" => {
-            Ok(reqwest::Method::from_bytes(upper.as_bytes())
-                .map_err(|_| ExecError::Fail(format!("http: invalid method '{raw}'")))?)
+            Method::from_bytes(upper.as_bytes())
+                .map_err(|_| ExecError::Fail(format!("http: invalid method '{raw}'")))
         }
         _ => Err(ExecError::Fail(format!("http: unsupported method '{raw}'"))),
     }
 }
 
-fn parse_url(raw: &str) -> Result<reqwest::Url, ExecError> {
-    let url = reqwest::Url::parse(raw)
+/// Vérifie une URL : `http://`, hôte local, port déclaré (80 si absent).
+fn parse_target(raw: &str, ports: &[u16]) -> Result<Target, ExecError> {
+    let uri: Uri = raw
+        .parse()
         .map_err(|err| ExecError::Fail(format!("http: invalid url: {err}")))?;
-    if url.scheme() != "http" && url.scheme() != "https" {
-        return Err(ExecError::Denied(format!(
-            "http: scheme '{}' not allowed (http/https only)",
-            url.scheme()
-        )));
+    match uri.scheme_str() {
+        Some("http") => {}
+        Some("https") => {
+            return Err(ExecError::Denied(
+                "http: https is not supported (local servers only, over http://)".to_string(),
+            ))
+        }
+        Some(other) => {
+            return Err(ExecError::Denied(format!(
+                "http: scheme '{other}' not allowed (http only)"
+            )))
+        }
+        None => {
+            return Err(ExecError::Fail(format!(
+                "http: invalid url '{raw}': expected http://localhost:<port>/..."
+            )))
+        }
     }
-    let host = url.host_str().unwrap_or("");
-    let host_unbracketed = host
+    if uri.authority().is_some_and(|a| a.as_str().contains('@')) {
+        return Err(ExecError::Denied(
+            "http: credentials in the url are not allowed".to_string(),
+        ));
+    }
+    let host = uri.host().unwrap_or("");
+    let bare = host
         .strip_prefix('[')
         .and_then(|h| h.strip_suffix(']'))
         .unwrap_or(host);
-    let allowed = ALLOWED_HOSTS.contains(&host)
+    let local = host == "localhost"
         || matches!(
-            host_unbracketed.parse::<std::net::IpAddr>(),
-            Ok(std::net::IpAddr::V4(ip)) if ip == std::net::Ipv4Addr::LOCALHOST
-        )
-        || matches!(
-            host_unbracketed.parse::<std::net::IpAddr>(),
-            Ok(std::net::IpAddr::V6(ip)) if ip == std::net::Ipv6Addr::LOCALHOST
+            bare.parse::<std::net::IpAddr>(),
+            Ok(ip) if ip == std::net::Ipv4Addr::LOCALHOST || ip == std::net::Ipv6Addr::LOCALHOST
         );
-    if !allowed {
+    if !local {
         return Err(ExecError::Denied(format!(
-            "http: host '{host}' not in allowlist (v1: localhost/127.0.0.1/[::1] only)"
+            "http: host '{host}' not allowed (localhost, 127.0.0.1, [::1] only)"
         )));
     }
-    Ok(url)
+    let port = uri.port_u16().unwrap_or(80);
+    if !ports.contains(&port) {
+        return Err(ExecError::Denied(format!(
+            "http: port {port} not declared in la-console.toml ([http] ports = {ports:?})"
+        )));
+    }
+    let host = if bare.contains(':') {
+        format!("[{bare}]")
+    } else {
+        host.to_string()
+    };
+    let path = uri
+        .path_and_query()
+        .map_or("/".to_string(), |pq| pq.as_str().to_string());
+    let path = if path.is_empty() {
+        "/".to_string()
+    } else {
+        path
+    };
+    Ok(Target { host, port, path })
+}
+
+/// Destination d'une redirection : même hôte et même port seulement (D5.6).
+fn redirect(from: &Target, location: &str, ports: &[u16]) -> Result<Target, ExecError> {
+    let next = if location.contains("://") {
+        parse_target(location, ports)?
+    } else if let Some(rest) = location.strip_prefix("//") {
+        parse_target(&format!("http://{rest}"), ports)?
+    } else {
+        let path = if location.starts_with('/') {
+            location.to_string()
+        } else {
+            let base = from.path.split('?').next().unwrap_or("/");
+            let dir = &base[..base.rfind('/').map_or(0, |i| i + 1)];
+            format!("{dir}{location}")
+        };
+        parse_target(&format!("http://{}:{}{path}", from.host, from.port), ports)?
+    };
+    if next.host != from.host || next.port != from.port {
+        return Err(ExecError::Denied(format!(
+            "http: redirect to another host or port refused ({}:{})",
+            next.host, next.port
+        )));
+    }
+    Ok(next)
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::{execute, Ctx, ExecError, ExecOutcome, Limits};
-    use super::{parse_url, DEFAULT_MAX_HTTP_BODY_BYTES, MAX_REDIRECTS};
+    use super::{parse_target, redirect, Target, DEFAULT_MAX_HTTP_BODY_BYTES};
     use crate::parse::parse_input;
     use crate::resolve::Resolver;
-    use std::collections::HashMap;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
 
-    fn run_cmd(dir: &tempfile::TempDir, cmd: &str) -> Result<ExecOutcome, ExecError> {
-        let resolver = Resolver::new(dir.path()).unwrap();
+    fn run_ports(cmd: &str, ports: Vec<u16>) -> Result<ExecOutcome, ExecError> {
+        let dir = tempfile::tempdir().unwrap();
         let ctx = Ctx {
-            resolver,
-            sensibles: vec![],
-            secrets: vec![],
-            limits: Limits::default(),
+            resolver: Resolver::new(dir.path()).unwrap(),
+            sensibles: Default::default(),
+            protected: Default::default(),
+            limits: Limits {
+                http_ports: ports,
+                ..Limits::default()
+            },
             trusted: None,
         };
-        let node = parse_input(cmd, &HashMap::new()).unwrap();
-        execute(&node, &ctx)
+        execute(&parse_input(cmd).unwrap(), &ctx)
     }
 
+    /// Serveur local d'un essai ; renvoie son port.
     fn spawn_server(handler: impl Fn(&str) -> String + Send + Sync + 'static) -> u16 {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -210,6 +290,7 @@ mod tests {
                 }
                 let path = request_line.split_whitespace().nth(1).unwrap_or("/");
                 let mut content_length = 0usize;
+                let mut headers = String::new();
                 loop {
                     let mut line = String::new();
                     if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
@@ -218,10 +299,14 @@ mod tests {
                     if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
                         content_length = v.trim().parse().unwrap();
                     }
+                    headers.push_str(&line.to_ascii_lowercase());
                 }
                 let mut body = vec![0u8; content_length];
                 let _ = reader.read_exact(&mut body);
-                let resp = handler(&format!("{path} {}", String::from_utf8_lossy(&body)));
+                let resp = handler(&format!(
+                    "{path} {}\n{headers}",
+                    String::from_utf8_lossy(&body)
+                ));
                 stream.write_all(resp.as_bytes()).unwrap();
                 stream.flush().unwrap();
             }
@@ -237,129 +322,177 @@ mod tests {
         )
     }
 
+    fn found(location: &str) -> String {
+        format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    }
+
     #[test]
-    fn parse_url_allowlist() {
-        for u in [
-            "http://localhost/",
-            "http://localhost:8080/x",
-            "http://127.0.0.1/",
-            "http://127.0.0.1:9000/",
-            "http://[::1]/",
+    fn only_local_hosts_and_declared_ports() {
+        let ports = [80, 3000];
+        for (url, host, port, path) in [
+            ("http://localhost/", "localhost", 80, "/"),
+            ("http://localhost:3000/x?y=1", "localhost", 3000, "/x?y=1"),
+            ("http://127.0.0.1:3000", "127.0.0.1", 3000, "/"),
+            ("http://[::1]:3000/a", "[::1]", 3000, "/a"),
         ] {
-            assert!(parse_url(u).is_ok(), "expected ok for {u}");
+            let target = parse_target(url, &ports).unwrap();
+            assert_eq!(
+                target,
+                Target {
+                    host: host.to_string(),
+                    port,
+                    path: path.to_string()
+                },
+                "{url}"
+            );
         }
-        for u in [
+        for url in [
             "http://169.254.169.254/latest/meta-data",
             "http://192.168.1.1/",
             "http://10.0.0.1/",
             "http://example.com/",
             "http://127.0.0.2/",
-            "file:///etc/passwd",
+            "http://localhost:8080/",
+            "http://user:pw@localhost/",
+            "https://localhost/",
             "ftp://localhost/",
         ] {
             assert!(
-                matches!(parse_url(u), Err(ExecError::Denied(_))),
-                "expected denied for {u}"
+                matches!(parse_target(url, &ports), Err(ExecError::Denied(_))),
+                "expected denied for {url}"
+            );
+        }
+        for url in ["localhost:3000", "file:///etc/passwd"] {
+            assert!(
+                matches!(parse_target(url, &ports), Err(ExecError::Fail(_))),
+                "{url}"
             );
         }
     }
 
     #[test]
-    fn http_get_localhost_ok() {
-        let dir = tempfile::tempdir().unwrap();
-        let port = spawn_server(|_| ok("hello"));
-        let out = run_cmd(&dir, &format!("http GET http://127.0.0.1:{port}/")).unwrap();
-        assert_eq!(out.code, 0);
-        assert_eq!(out.stdout, "hello");
+    fn redirects_stay_on_the_same_host_and_port() {
+        let ports = [3000, 4000];
+        let from = parse_target("http://localhost:3000/a/b?q=1", &ports).unwrap();
+        for (location, path) in [
+            ("/x", "/x"),
+            ("c", "/a/c"),
+            ("http://localhost:3000/y", "/y"),
+            ("//localhost:3000/z", "/z"),
+        ] {
+            assert_eq!(
+                redirect(&from, location, &ports).unwrap().path,
+                path,
+                "{location}"
+            );
+        }
+        for location in [
+            "http://localhost:4000/",
+            "http://127.0.0.1:3000/",
+            "http://example.com/",
+            "//evil.example/",
+        ] {
+            assert!(
+                matches!(redirect(&from, location, &ports), Err(ExecError::Denied(_))),
+                "{location}"
+            );
+        }
     }
 
     #[test]
-    fn http_follows_redirect_within_allowlist() {
-        let dir = tempfile::tempdir().unwrap();
+    fn get_post_status_and_redirect() {
         let port = spawn_server(|req| {
             if req.starts_with("/final") {
                 ok("landed")
+            } else if req.starts_with("/go") {
+                found("/final")
+            } else if req.starts_with("/loop") {
+                found("/loop")
+            } else if req.starts_with("/away") {
+                found("http://localhost:1/")
+            } else if req.starts_with("/missing") {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_string()
+            } else if req.starts_with("/submit") {
+                assert!(req.starts_with("/submit payload"), "{req:?}");
+                assert!(req.contains("x-test: 1"), "{req:?}");
+                ok("ok")
             } else {
-                "HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                ok("hello")
             }
         });
-        let out = run_cmd(&dir, &format!("http GET http://127.0.0.1:{port}/")).unwrap();
-        assert_eq!(out.code, 0);
-        assert_eq!(out.stdout, "landed");
-    }
-
-    #[test]
-    fn http_redirect_to_forbidden_host_is_denied() {
-        let dir = tempfile::tempdir().unwrap();
-        let port = spawn_server(|_| {
-            "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
-        });
-        let err = run_cmd(&dir, &format!("http GET http://127.0.0.1:{port}/")).unwrap_err();
-        assert!(matches!(err, ExecError::Denied(_)));
-    }
-
-    #[test]
-    fn http_too_many_redirects_is_denied() {
-        let dir = tempfile::tempdir().unwrap();
-        let port = spawn_server(|_| {
-            "HTTP/1.1 302 Found\r\nLocation: /loop\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
-        });
-        let err = run_cmd(&dir, &format!("http GET http://127.0.0.1:{port}/")).unwrap_err();
-        match &err {
-            ExecError::Limit(m) => assert!(m.contains("too many redirects"), "got {m}"),
-            other => panic!("expected Denied, got {other:?}"),
-        }
-        let _ = MAX_REDIRECTS;
-    }
-
-    #[test]
-    fn http_non_2xx_is_code_1_with_status() {
-        let dir = tempfile::tempdir().unwrap();
-        let port = spawn_server(|_| {
-            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
-        });
-        let out = run_cmd(&dir, &format!("http GET http://127.0.0.1:{port}/")).unwrap();
+        let run = |cmd: &str| run_ports(&cmd.replace("PORT", &port.to_string()), vec![port]);
+        let out = run("http GET http://127.0.0.1:PORT/").unwrap();
+        assert_eq!((out.code, out.stdout.as_str()), (0, "hello"));
+        let out = run("http GET http://127.0.0.1:PORT/go").unwrap();
+        assert_eq!((out.code, out.stdout.as_str()), (0, "landed"));
+        let out = run("http GET http://127.0.0.1:PORT/missing").unwrap();
         assert_eq!(out.code, 1);
         assert!(out.stderr.contains("404"));
+        let out =
+            run(r#"http POST http://127.0.0.1:PORT/submit --data payload --header "X-Test: 1""#)
+                .unwrap();
+        assert_eq!((out.code, out.stdout.as_str()), (0, "ok"));
+        assert!(matches!(
+            run("http GET http://127.0.0.1:PORT/loop"),
+            Err(ExecError::Limit(m)) if m.contains("too many redirects")
+        ));
+        assert!(matches!(
+            run("http GET http://127.0.0.1:PORT/away"),
+            Err(ExecError::Denied(_))
+        ));
+    }
+
+    /// D5.6 : le proxy du système est toujours ignoré.
+    #[test]
+    fn proxy_is_ignored() {
+        let port = spawn_server(|_| ok("direct"));
+        let proxy = spawn_server(|_| ok("via proxy"));
+        let previous = std::env::var_os("HTTP_PROXY");
+        std::env::set_var("HTTP_PROXY", format!("http://127.0.0.1:{proxy}"));
+        std::env::set_var("http_proxy", format!("http://127.0.0.1:{proxy}"));
+        let out = run_ports(&format!("http GET http://127.0.0.1:{port}/"), vec![port]);
+        std::env::remove_var("http_proxy");
+        match previous {
+            Some(value) => std::env::set_var("HTTP_PROXY", value),
+            None => std::env::remove_var("HTTP_PROXY"),
+        }
+        assert_eq!(out.unwrap().stdout, "direct");
     }
 
     #[test]
-    fn http_post_with_data_and_header() {
-        let dir = tempfile::tempdir().unwrap();
-        let port = spawn_server(|req| {
-            assert!(req.starts_with("/submit payload"), "got {req:?}");
-            ok("ok")
-        });
-        let out = run_cmd(
-            &dir,
-            &format!(
-                r#"http POST http://127.0.0.1:{port}/submit --data payload --header "X-Test: 1""#
-            ),
-        )
-        .unwrap();
-        assert_eq!(out.code, 0);
-        assert_eq!(out.stdout, "ok");
+    fn undeclared_port_is_denied_without_any_connection() {
+        let port = spawn_server(|_| panic!("aucune connexion attendue"));
+        let err = run_ports(&format!("http GET http://127.0.0.1:{port}/"), vec![1]).unwrap_err();
+        assert!(matches!(err, ExecError::Denied(m) if m.contains("not declared")));
     }
 
     #[test]
-    fn http_denies_oversized_data() {
-        let dir = tempfile::tempdir().unwrap();
+    fn bad_arguments_and_oversized_data() {
         let big = "x".repeat(DEFAULT_MAX_HTTP_BODY_BYTES + 1);
-        let err =
-            run_cmd(&dir, &format!("http POST http://127.0.0.1:1/ --data {big}")).unwrap_err();
+        let err = run_ports(
+            &format!("http POST http://127.0.0.1:1/ --data {big}"),
+            vec![1],
+        )
+        .unwrap_err();
         assert!(matches!(err, ExecError::Limit(_)));
-    }
-
-    #[test]
-    fn http_rejects_bad_method_and_args() {
-        let dir = tempfile::tempdir().unwrap();
-        let err = run_cmd(&dir, "http FOO http://127.0.0.1:1/").unwrap_err();
-        assert!(matches!(err, ExecError::Fail(m) if m.contains("unsupported method")));
-        let err = run_cmd(&dir, "http GET").unwrap_err();
-        assert!(matches!(err, ExecError::Fail(m) if m.contains("usage")));
-        let err = run_cmd(&dir, "http GET http://127.0.0.1:1/ --bogus x").unwrap_err();
-        assert!(matches!(err, ExecError::Fail(m) if m.contains("unrecognized argument")));
-        let err = run_cmd(&dir, "http GET http://127.0.0.1:1/ --header nope").unwrap_err();
-        assert!(matches!(err, ExecError::Fail(m) if m.contains("invalid header")));
+        for (cmd, why) in [
+            ("http FOO http://127.0.0.1:1/", "unsupported method"),
+            ("http GET", "usage"),
+            (
+                "http GET http://127.0.0.1:1/ --bogus x",
+                "unrecognized argument",
+            ),
+            (
+                "http GET http://127.0.0.1:1/ --header nope",
+                "invalid header",
+            ),
+        ] {
+            let err = run_ports(cmd, vec![1]).unwrap_err();
+            assert!(
+                matches!(&err, ExecError::Fail(m) if m.contains(why)),
+                "{cmd}: {err:?}"
+            );
+        }
     }
 }

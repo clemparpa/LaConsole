@@ -1,0 +1,21 @@
+# Démo de la phase 3 : un projet Node géré par pnpm (décision D3.9).
+# `la-console approve --root .` puis `la-console install --root .`.
+version = 2
+
+[commands.test]
+description = "Tests du projet (node --test), tous ou un seul fichier"
+program = "node"
+args = ["--test", "{tap}", "{file}"]
+timeout_secs = 300
+arguments.file = { type = "path", description = "Fichier de test à lancer seul" }
+arguments.tap = { type = "flag", description = "Rapport au format TAP", args = ["--test-reporter=tap"] }
+
+[container]
+image = "node:24-alpine"
+# Avec réseau, lancée par l'humain ; à relancer quand pnpm-lock.yaml change.
+# Le store de pnpm va dans le HOME du conteneur (volume) : sans cette option,
+# pnpm le cherche sur le système de fichiers de node_modules et sonde la
+# racine du projet, en lecture seule.
+install = { program = "pnpm", args = ["install", "--frozen-lockfile", "--store-dir=/home/la-console/.pnpm-store"] }
+volumes = ["node_modules"]
+lockfiles = ["pnpm-lock.yaml"]

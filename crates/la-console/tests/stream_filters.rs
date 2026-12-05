@@ -3,19 +3,21 @@
 //! yield a successful read outside the root, and invalid UTF-8 is always a
 //! `fail`.
 
+// Les tests créent et relisent leurs fichiers directement.
+#![allow(clippy::disallowed_methods)]
+
 use la_console::commands::{execute, Ctx, ExecError, Limits};
 use la_console::parse::parse_input;
 use la_console::resolve::Resolver;
 use proptest::prelude::*;
-use std::collections::HashMap;
 
 const FILTERS: [&str; 7] = ["head", "tail", "wc", "sort", "uniq", "cut", "tr"];
 
 fn ctx_for(dir: &tempfile::TempDir) -> Ctx {
     Ctx {
         resolver: Resolver::new(dir.path()).unwrap(),
-        sensibles: vec![],
-        secrets: vec![],
+        sensibles: Default::default(),
+        protected: Default::default(),
         limits: Limits::default(),
         trusted: None,
     }
@@ -25,7 +27,7 @@ fn exec(
     dir: &tempfile::TempDir,
     line: &str,
 ) -> Result<la_console::commands::ExecOutcome, ExecError> {
-    let node = parse_input(line, &HashMap::new()).unwrap();
+    let node = parse_input(line).unwrap();
     execute(&node, &ctx_for(dir))
 }
 
@@ -63,7 +65,7 @@ proptest! {
         let dir = tempfile::tempdir().unwrap();
         for cmd in FILTERS {
             let line = format!("{cmd} {path}");
-            if let Ok(node) = parse_input(&line, &HashMap::new()) {
+            if let Ok(node) = parse_input(&line) {
                 if let Ok(out) = execute(&node, &ctx_for(&dir)) {
                     prop_assert!(
                         out.code != 0,
@@ -96,7 +98,7 @@ fn leading_dash_is_an_option_not_a_path_operand() {
     // is correct behavior, so the random generator must never produce a
     // leading '-' as a "path".
     let dir = tempfile::tempdir().unwrap();
-    let node = parse_input("sort -r", &HashMap::new()).unwrap();
+    let node = parse_input("sort -r").unwrap();
     let la_console::parse::Node::Simple(ref cmd) = node else {
         panic!("expected simple command");
     };

@@ -1,0 +1,9 @@
+# Point d'accès unique aux fichiers (phase 1) : toute lecture de contenu
+# passe par `crate::access`. Les exceptions portent un `#[allow]` motivé.
+disallowed-methods = [
+    { path = "std::fs::File::open", reason = "lire par crate::access (point d'accès unique)" },
+    { path = "std::fs::read", reason = "lire par crate::access (point d'accès unique)" },
+    { path = "std::fs::read_to_string", reason = "lire par crate::access (point d'accès unique)" },
+    { path = "std::fs::OpenOptions::open", reason = "ouvrir par crate::access (point d'accès unique)" },
+    { path = "grep::searcher::Searcher::search_path", reason = "chercher dans un fichier ouvert par crate::access" },
+]
