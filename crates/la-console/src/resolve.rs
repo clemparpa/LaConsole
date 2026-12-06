@@ -142,6 +142,13 @@ fn canonical_within(root: &Path, raw: &Path) -> Result<PathBuf, Denied> {
 /// Forme canonique de `joined` : la plus longue partie existante est rendue
 /// canonique (liens suivis), le reste lui est ajouté tel quel.
 fn canonical(joined: &Path) -> Result<PathBuf, Denied> {
+    canonical_at(joined, 0)
+}
+
+/// Liens suivis au plus, comme `MAXSYMLINKS`.
+const MAX_LINK_HOPS: usize = 40;
+
+fn canonical_at(joined: &Path, hops: usize) -> Result<PathBuf, Denied> {
     let mut probe = joined.to_path_buf();
     while fs::symlink_metadata(&probe).is_err() {
         match probe.parent() {
@@ -149,10 +156,32 @@ fn canonical(joined: &Path) -> Result<PathBuf, Denied> {
             _ => break,
         }
     }
-    let canonical_probe = platform::canonicalize(&probe)?;
     let remainder = joined
         .strip_prefix(&probe)
         .unwrap_or_else(|_| Path::new(""));
+    // Partie absente : `..` n'y serait jamais résolu (cible de lien).
+    if remainder
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(Denied::SymlinkEscape);
+    }
+    let canonical_probe = match platform::canonicalize(&probe) {
+        Ok(path) => path,
+        // D6b.8 (défaut 11) : lien dont la cible manque. Sa cible est
+        // résolue ici, pour que le confinement la juge : un lien sortant est
+        // refusé pareil, que sa cible existe ou non.
+        Err(err) if fs::symlink_metadata(&probe).is_ok_and(|m| m.is_symlink()) => {
+            if hops >= MAX_LINK_HOPS {
+                return Err(Denied::SymlinkEscape);
+            }
+            let link = fs::read_link(&probe).map_err(|_| Denied::Io(err))?;
+            let base = probe.parent().unwrap_or_else(|| Path::new("/"));
+            let target = canonical_at(&base.join(link), hops + 1)?;
+            return Ok(target.join(remainder));
+        }
+        Err(err) => return Err(err.into()),
+    };
     Ok(if remainder.as_os_str().is_empty() {
         canonical_probe
     } else {

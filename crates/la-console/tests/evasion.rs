@@ -235,3 +235,37 @@ mod proptests {
         }
     }
 }
+
+/// D6b.8 (défaut 11) : un lien sortant reçoit le même refus, que sa cible
+/// existe ou non ; un lien pendant dans la racine reste « introuvable ».
+#[cfg(unix)]
+#[test]
+fn outgoing_links_never_reveal_whether_their_target_exists() {
+    use std::os::unix::fs::symlink;
+    let outside = tempfile::tempdir().unwrap();
+    let out = canonical_root(&outside);
+    std::fs::write(out.join("exists.txt"), "x").unwrap();
+    std::fs::create_dir(out.join("dir")).unwrap();
+    let dir = root();
+    let r = canonical_root(&dir);
+    for (name, target) in [
+        ("ok", out.join("exists.txt")),
+        ("ko", out.join("nope.txt")),
+        ("okd", out.join("dir")),
+        ("kod", out.join("nodir/x")),
+        ("loop", r.join("loop")),
+    ] {
+        symlink(&target, r.join(name)).unwrap();
+    }
+    symlink("../../../../../../../../nope", r.join("rel_ko")).unwrap();
+    symlink("missing-inside", r.join("dangling_in")).unwrap();
+    for input in ["ok", "ko", "okd/a", "kod", "kod/y", "rel_ko", "ko/a/b"] {
+        let err = la_console::resolve::resolve(&r, input)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "symlink resolves outside root", "{input}");
+    }
+    assert!(la_console::resolve::resolve(&r, "loop").is_err());
+    let inside = la_console::resolve::resolve(&r, "dangling_in").unwrap();
+    assert!(inside.starts_with(&r), "{}", inside.display());
+}
