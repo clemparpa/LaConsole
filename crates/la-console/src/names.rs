@@ -34,6 +34,13 @@ pub fn variants(rel: &str) -> Vec<String> {
     out
 }
 
+/// Forme pliée puis composée (NFC) de `text` : celle que [`variants`]
+/// contrôle. Les motifs de zone y sont aussi ramenés, car leur comparaison
+/// n'ignore que la casse ASCII.
+pub fn folded(text: &str) -> String {
+    fold(&text.nfd().collect::<String>()).nfc().collect()
+}
+
 /// Premier caractère trompeur de `name`, s'il y en a un.
 pub fn deceptive(name: &str) -> Option<char> {
     name.chars().find(|&c| invisible(c) || folds_to_ascii(c))

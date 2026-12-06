@@ -1161,7 +1161,11 @@ fn writable_commands_keep_protected_zones() {
     std::fs::rename(repo.root.join("web2"), repo.root.join("web")).unwrap();
 
     let mut console = repo.console(None, &[]);
-    assert_denied(&console.exec("trusted case"), "trusted.toml");
+    // macOS : `trusted.toml` réécrit ; Linux : `TRUSTED.toml` créé.
+    let resp = console.exec("trusted case");
+    assert_denied(&resp, "unlock");
+    let stderr = resp["stderr"].as_str().unwrap().to_ascii_lowercase();
+    assert!(stderr.contains("trusted.toml"), "{resp}");
     console.close();
     store.unlock(&repo.root).unwrap();
     // Sous macOS, `TRUSTED.toml` est `trusted.toml` : supprimer d'abord.

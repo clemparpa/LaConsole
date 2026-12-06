@@ -318,6 +318,14 @@ impl Sensibles {
             builder.add_line(None, pattern).map_err(|err| {
                 ConfigError::Invalid(format!("motif invalide « {pattern} » : {err}"))
             })?;
+            // La comparaison n'ignore que la casse ASCII : la forme pliée du
+            // motif couvre `Å`/`å`, `É`/`é`… (D6b.2).
+            let folded = crate::names::folded(pattern);
+            if folded != **pattern {
+                builder.add_line(None, &folded).map_err(|err| {
+                    ConfigError::Invalid(format!("motif invalide « {pattern} » : {err}"))
+                })?;
+            }
         }
         let matcher = builder
             .build()
@@ -540,6 +548,21 @@ mod tests {
             assert!(s.is_sensitive(rel, false), "{rel} devrait être sensible");
         }
         assert!(!s.is_sensitive(".ENV.EXAMPLE", false));
+    }
+
+    /// D6b.2 : la casse non ASCII est ignorée comme la casse ASCII, sur
+    /// tous les systèmes (le comparateur seul ne plie que l'ASCII).
+    #[test]
+    fn non_ascii_case_is_ignored() {
+        let s = Sensibles::new(&["/\u{C5}.txt", "/\u{C9}T\u{C9}/"]).unwrap();
+        for rel in [
+            "\u{C5}.txt",
+            "\u{E5}.txt",
+            "\u{C9}T\u{C9}/a",
+            "\u{E9}t\u{E9}/a",
+        ] {
+            assert!(s.is_sensitive(rel, false), "{rel}");
+        }
     }
 
     #[test]
