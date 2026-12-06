@@ -889,7 +889,14 @@ fn collect<'a>(
         }
         for rel in matches {
             let is_dir = ctx.resolver.root().join(&rel).is_dir();
-            if skip_sensitive && ctx.sensibles.is_sensitive(&rel, is_dir) {
+            // `ls` montre le nom d'un fichier sensible, jamais ce que
+            // contient un dossier sensible (D6b.8).
+            let hidden = if skip_sensitive {
+                ctx.sensibles.is_sensitive(&rel, is_dir)
+            } else {
+                ctx.sensibles.sensitive_parent(&rel).is_some()
+            };
+            if hidden {
                 paths.skipped_sensitive += 1;
             } else {
                 paths.list.push(rel);

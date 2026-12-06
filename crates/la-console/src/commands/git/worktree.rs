@@ -409,10 +409,16 @@ pub(super) fn untracked(
         };
         let rel = crate::platform::path_to_slash(rel);
         if !tracked.contains(rel.as_str()) {
-            out.push(rel);
+            // D6b.8 : le contenu d'un dossier sensible ne se liste pas ; le
+            // dossier seul apparaît, comme `git status` le regroupe.
+            match git.ctx.sensibles.sensitive_parent(&rel) {
+                Some(dir) => out.push(format!("{dir}/")),
+                None => out.push(rel),
+            }
         }
     }
     out.sort();
+    out.dedup();
     Ok(out)
 }
 

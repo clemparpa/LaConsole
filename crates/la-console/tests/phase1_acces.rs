@@ -271,3 +271,47 @@ fn dot_git_illisible_sauf_par_git() {
     assert!(stdout(&s.exec("git show HEAD:a.txt")).contains("un"));
     s.close();
 }
+
+/// D6b.8 (défaut 8) : le nom d'un dossier sensible s'affiche, jamais les
+/// noms qu'il contient, quel que soit le listage.
+#[test]
+fn le_contenu_d_un_dossier_sensible_ne_se_liste_pas() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let git = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(root)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", root.join(".absent"))
+        .status()
+        .unwrap();
+    assert!(git.success());
+    common::ensure_config(root);
+    std::fs::create_dir_all(root.join(".aws/sub")).unwrap();
+    std::fs::write(root.join(".aws/NOMCACHE1"), "s").unwrap();
+    std::fs::write(root.join(".aws/sub/NOMCACHE2"), "s").unwrap();
+    std::fs::write(root.join("a.txt"), "ok").unwrap();
+    let mut s = Session::start(root);
+    for cmd in [
+        "ls .aws/*",
+        "ls -a .aws/*",
+        "ls .aws/*/*",
+        "ls -l .aws/*",
+        "git status -uall",
+        "git status --porcelain -uall",
+        "git ls-files -o",
+        "git ls-files --others --exclude-standard",
+        "find . --all",
+        "cat .aws/*",
+    ] {
+        let resp = s.exec(cmd);
+        let all = format!("{}{}", stdout(&resp), common::stderr(&resp));
+        assert!(!all.contains("NOMCACHE"), "{cmd}: {resp}");
+    }
+    let resp = s.exec("git ls-files -o");
+    assert!(stdout(&resp).contains(".aws/\n"), "{resp}");
+    assert!(stdout(&resp).contains("a.txt"), "{resp}");
+    let resp = s.exec("ls -a");
+    assert!(stdout(&resp).contains(".aws"), "{resp}");
+    s.close();
+}

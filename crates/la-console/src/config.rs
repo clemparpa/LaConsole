@@ -328,6 +328,16 @@ impl Sensibles {
         })
     }
 
+    /// Dossier sensible le plus haut qui contient `rel` (sans `rel`
+    /// lui-même), s'il y en a un : son contenu, noms compris, ne se liste pas
+    /// (D6b.8).
+    pub fn sensitive_parent<'a>(&self, rel: &'a str) -> Option<&'a str> {
+        let rel = rel.trim_start_matches('/');
+        rel.match_indices('/')
+            .map(|(at, _)| &rel[..at])
+            .find(|dir| self.is_sensitive(dir, true))
+    }
+
     /// Rend `.git` (dossier ou fichier, à toute profondeur, casse ignorée)
     /// toujours sensible, quels que soient les motifs, `!` compris (D6.25) :
     /// seule la commande `git` intégrée lit le dépôt, avec ses propres
@@ -359,6 +369,16 @@ mod tests {
 
     fn default_sensibles() -> Sensibles {
         Config::parse(DEFAULT_CONFIG).unwrap().sensibles
+    }
+
+    #[test]
+    fn sensitive_parent_is_the_topmost_sensitive_dir() {
+        let s = Sensibles::new(&[".aws/", "/secrets/"]).unwrap();
+        assert_eq!(s.sensitive_parent(".aws/credentials"), Some(".aws"));
+        assert_eq!(s.sensitive_parent("a/.aws/x/y"), Some("a/.aws"));
+        assert_eq!(s.sensitive_parent("secrets/a/b"), Some("secrets"));
+        assert_eq!(s.sensitive_parent(".aws"), None);
+        assert_eq!(s.sensitive_parent("src/a.rs"), None);
     }
 
     #[test]
