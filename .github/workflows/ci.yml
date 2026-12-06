@@ -55,6 +55,33 @@ jobs:
           toolchain: stable
       - run: cargo test --workspace --all-targets
 
+  # Phase 6 ter : l'extension pi (integrations/pi), contre le binaire
+  # compilé, sur les plateformes livrées (D6t.4) et Linux. Les tests de bout
+  # en bout lancent le vrai pi des devDependencies, avec un modèle factice.
+  pi-extension:
+    name: pi-extension (${{ matrix.os }})
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: integrations/pi
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: cargo build -p la-console
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - run: npm test
+
   # Phase 2 (D2.14) : tests réels du conteneur, sur Linux seulement. Les
   # runners macOS et Windows n'ont pas de moteur Linux : ils ne lancent que
   # les tests sans moteur (refus clair), dans le job `test`.
