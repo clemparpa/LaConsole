@@ -64,6 +64,8 @@ toutes. D6b.8 reste en fin de phase (priorité basse).
     refuse en plus les sosies sans gêner les noms accentués légitimes.
     C bloquerait des projets réels.
   - **Décision (2026-12-06)** : B.
+  - **Précision (2026-12-06)** : `ß` (plié en `ss`) et `ı` (plié en `i`)
+    restent refusés, comme le veut la règle B.
 
 ## D6b.3 — Verrou persistant, vérification qui verrouille
 
@@ -81,6 +83,14 @@ toutes. D6b.8 reste en fin de phase (priorité basse).
   - les volumes. Recommandation : ne pas les inclure. Leur contenu n'est
     pas dans le dépôt de l'hôte et n'est lu que par les conteneurs ;
     D6b.4 empêche `install` de s'y fier. À documenter.
+- **Complément (2026-12-06)** : le relevé avant et après une commande
+  `writes = true` ne voyait pas, sous Windows, la réécriture sur place
+  d'un fichier (pas de date de changement). Décision : l'empreinte SHA-256
+  du contenu de chaque fichier protégé ou sensible entre dans le relevé, sur
+  les trois systèmes.
+- **Vérification du défaut 14 (2026-12-06, macOS)** : confirmé pour les
+  fichiers (`trusted.toml`, `la-console.toml`, `.env` réécrits sous un nom
+  confondu), détecté et verrouillé ; les dossiers (`.git`) résistent.
 
 ## D6b.4 — `install` ne lit que des fichiers contrôlés par l'humain
 
@@ -102,6 +112,16 @@ toutes. D6b.8 reste en fin de phase (priorité basse).
     déclencheur de réinstallation et font partie d'office des entrées ;
   - à vérifier pendant l'implémentation : sur ce dépôt (`cargo fetch`) et sur le projet pnpm
     de la phase 3 que ces outils démarrent avec leurs seules entrées.
+- **Complément (2026-12-06)** : vérifié, `cargo fetch` refuse de démarrer
+  sans les sources des paquets (`src/lib.rs`…), dont il n'utilise pas le
+  contenu. Options : fichiers vides déclarés ; vrais fichiers montés en
+  lecture, non protégés ; sources dans `inputs` (inutilisable). Décision :
+  **vrais fichiers en lecture**, champ `extra_inputs` dans `[container]`,
+  déclaré par l'humain, ni protégé ni approuvé. La documentation dit de n'y
+  mettre aucun fichier de réglage d'outil.
+- L'humain autorise le lancement réel d'`approve` et d'`install` sur des
+  copies jetables (scratchpad, dossier de configuration jetable) pour ces
+  vérifications.
 - **Coût accepté** : téléchargement complet à chaque `install`.
 
 ## D6b.5 — Fichiers des outils de l'hôte
