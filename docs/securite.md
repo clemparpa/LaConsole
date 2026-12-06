@@ -100,7 +100,13 @@ avec `gix` (D6.1) :
   (D1.9).
 - Pour une commande `writes = true`, la création ou le déplacement d'une
   zone protégée est détecté après coup, pas empêché ; la console se
-  verrouille alors (D4.7).
+  verrouille alors (D4.7), jusqu'à `la-console unlock`, y compris après un
+  redémarrage (D6b.3). Sur un système de fichiers insensible à la casse
+  (macOS), la commande peut aussi **réécrire** un fichier protégé existant
+  en l'écrivant sous un autre nom que ce système confond avec le vrai :
+  détecté et verrouillé de même. Sous Windows, la vérification ne relève
+  pas la date de changement d'un fichier : une réécriture sur place n'y
+  est pas encore détectée.
 - `git` : le classement sensible porte sur le chemin de chaque version
   (D6.10). Un contenu sensible commité un jour sous un nom ordinaire reste
   lisible dans l'historique sous ce nom.

@@ -198,6 +198,46 @@ pub fn is_yes(answer: &str) -> bool {
     )
 }
 
+/// Ce que `unlock` a fait.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Unlocked {
+    /// Le dépôt n'était pas verrouillé.
+    NotLocked,
+    /// Verrou levé.
+    Done,
+    /// L'humain a refusé : le verrou reste.
+    Declined,
+}
+
+/// `la-console unlock` (D6b.3) : affiche la raison du verrou, demande
+/// confirmation, puis le lève. Réservée à l'humain.
+pub fn unlock(
+    root: &Path,
+    store: &Store,
+    out: &mut dyn Write,
+    confirm: &mut dyn FnMut() -> bool,
+) -> Result<Unlocked, AdminError> {
+    let Some(reason) = store.locked(root) else {
+        writeln!(out, "{} n'est pas verrouillé.", root.display()).map_err(err)?;
+        return Ok(Unlocked::NotLocked);
+    };
+    write!(
+        out,
+        "Dépôt verrouillé : {reason}\n\
+         Vérifiez le dépôt (git status, fichiers protégés et sensibles) avant de \
+         lever le verrou. Lever le verrou ? [o/N] "
+    )
+    .map_err(err)?;
+    out.flush().map_err(err)?;
+    if !confirm() {
+        writeln!(out, "Refusé : le verrou reste.").map_err(err)?;
+        return Ok(Unlocked::Declined);
+    }
+    store.unlock(root).map_err(err)?;
+    writeln!(out, "Verrou levé.").map_err(err)?;
+    Ok(Unlocked::Done)
+}
+
 /// Ce que `clean` a supprimé.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Cleaned {
@@ -257,6 +297,34 @@ mod tests {
 
     fn missing_engine() -> Engine {
         Engine::new("/nonexistent/la-console-docker")
+    }
+
+    #[test]
+    fn unlock_shows_the_reason_and_asks_first() {
+        let repo = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let store = Store::at(config.path());
+        let mut out = Vec::new();
+        let mut never = || -> bool { panic!("rien à demander") };
+        assert_eq!(
+            unlock(repo.path(), &store, &mut out, &mut never).unwrap(),
+            Unlocked::NotLocked
+        );
+        store.lock(repo.path(), "remplacée : trusted.toml").unwrap();
+        let mut out = Vec::new();
+        assert_eq!(
+            unlock(repo.path(), &store, &mut out, &mut || false).unwrap(),
+            Unlocked::Declined
+        );
+        let shown = String::from_utf8(out).unwrap();
+        assert!(shown.contains("remplacée : trusted.toml"), "{shown}");
+        assert!(store.locked(repo.path()).is_some());
+        let mut out = Vec::new();
+        assert_eq!(
+            unlock(repo.path(), &store, &mut out, &mut || true).unwrap(),
+            Unlocked::Done
+        );
+        assert_eq!(store.locked(repo.path()), None);
     }
 
     #[test]

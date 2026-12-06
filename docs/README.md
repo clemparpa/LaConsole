@@ -349,6 +349,9 @@ lancer) :
   réussit, enregistre l'empreinte des `lockfiles`.
 - `la-console clean --root <dépôt> [--images]` : supprime les volumes du
   dépôt, et ses images avec `--images`.
+- `la-console unlock --root <dépôt>` : affiche la raison du verrou posé
+  après une commande `writes = true` (voir plus bas), puis le lève après
+  confirmation.
 
 **Côté agent** (D3.3) :
 
@@ -389,7 +392,14 @@ trusted lint && trusted test
   les zones avant et après la commande, et répond par un refus qui les nomme
   si l'une a été créée, déplacée ou remplacée. Elle ne peut pas l'annuler :
   elle se **verrouille** et refuse toute requête (lecture comprise) jusqu'à
-  ce que l'humain vérifie le dépôt et la relance. Les écritures de la commande ne comptent pas dans
+  ce que l'humain vérifie le dépôt et lance `la-console unlock`. Le verrou
+  est enregistré dans le dossier de configuration, hors du dépôt : il
+  survit au redémarrage de la console et vaut pour toute console lancée sur
+  ce dépôt ; `install` est refusé tant qu'il est posé (D6b.3). Il est posé
+  **avant** la commande et levé seulement après une vérification propre :
+  une console arrêtée pendant la commande, ou une vérification qui échoue,
+  laisse le dépôt verrouillé. Les volumes ne sont pas vérifiés : leur
+  contenu n'est pas dans le dépôt de l'hôte. Les écritures de la commande ne comptent pas dans
   le quota de la requête. Sous Windows, ce chemin n'est pas encore vérifié
   avec un moteur ;
 - les fichiers et dossiers sensibles sont recouverts par un fichier ou un

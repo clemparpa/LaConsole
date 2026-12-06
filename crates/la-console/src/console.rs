@@ -172,12 +172,13 @@ fn denied(message: String) -> Response {
 }
 
 fn handle_line(line: &str, ctx: &Ctx) -> Response {
-    // D4.7 : après qu'une commande `writes = true` a touché une zone, plus
-    // rien n'est lu ni écrit jusqu'au redémarrage par l'humain.
+    // D4.7, D6b.3 : après qu'une commande `writes = true` a touché une zone,
+    // plus rien n'est lu ni écrit jusqu'à ce que l'humain lève le verrou.
     if let Some(reason) = ctx.trusted.as_ref().and_then(|session| session.locked()) {
         return denied(format!(
             "console verrouillée ({reason}) : l'humain doit vérifier le dépôt, puis \
-             relancer la console"
+             lancer `{}`",
+            crate::container::session::UNLOCK
         ));
     }
     match serde_json::from_str::<Request>(line) {
@@ -242,7 +243,20 @@ mod tests {
                 resp.stderr
             );
             assert!(resp.stderr.contains("créée : web/.git"), "{}", resp.stderr);
+            assert!(resp.stderr.contains("la-console unlock"), "{}", resp.stderr);
         }
+        // D6b.3 : le verrou survit au redémarrage de la console.
+        let restarted = crate::container::session::Session::load(
+            dir.path(),
+            &config,
+            crate::container::engine::Engine::new("/nonexistent/docker"),
+            Ok(crate::container::approval::Store::at(
+                dir.path().join("cfg"),
+            )),
+            1024,
+        );
+        let reason = restarted.locked().expect("verrou relu");
+        assert!(reason.contains("créée : web/.git"), "{reason}");
     }
 
     #[test]

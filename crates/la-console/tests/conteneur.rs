@@ -207,7 +207,13 @@ fn trusted_line_shapes() {
 fn approve_and_install_are_not_in_the_protocol() {
     let repo = Repo::new(SIMPLE_MANIFEST);
     let mut console = repo.console(Some(NO_ENGINE), &[]);
-    for cmd in ["approve", "la-console approve --yes", "install", "clean"] {
+    for cmd in [
+        "approve",
+        "la-console approve --yes",
+        "install",
+        "clean",
+        "unlock",
+    ] {
         let resp = console.exec(cmd);
         assert_eq!(resp["kind"], "denied", "{cmd}: {resp}");
     }
@@ -216,6 +222,56 @@ fn approve_and_install_are_not_in_the_protocol() {
         Store::at(repo.config.path()).approved(&repo.root).unwrap(),
         None
     );
+}
+
+/// D6b.3 : un verrou enregistré bloque toute requête dès le démarrage, et
+/// seul `la-console unlock`, confirmé par l'humain, le lève.
+#[test]
+fn recorded_lock_blocks_until_the_human_unlocks() {
+    let repo = Repo::new(SIMPLE_MANIFEST);
+    let store = Store::at(repo.config.path());
+    store
+        .lock(&repo.root, "trusted fix : remplacée : trusted.toml")
+        .unwrap();
+    let mut console = repo.console(Some(NO_ENGINE), &[]);
+    for cmd in ["ls", "cat trusted.toml", "trusted test"] {
+        let resp = console.exec(cmd);
+        assert_denied(&resp, "console verrouillée");
+        assert_denied(&resp, "la-console unlock");
+    }
+    console.close();
+    let unlock = |answer: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
+            .args(["unlock", "--root"])
+            .arg(&repo.root)
+            .env("LA_CONSOLE_CONFIG_DIR", repo.config.path())
+            .stdin(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        use std::io::Write;
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(answer.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let out = unlock("non\n");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("remplacée : trusted.toml"));
+    assert!(store.locked(&repo.root).is_some());
+    let out = unlock("oui\n");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(store.locked(&repo.root), None);
+    let mut console = repo.console(Some(NO_ENGINE), &[]);
+    assert_eq!(console.exec("ls")["ok"], true);
+    console.close();
 }
 
 #[test]
@@ -848,7 +904,7 @@ fn writable_commands_keep_protected_zones() {
         )
     };
     let manifest = format!(
-        "version = 2\n\n{}{}{}{}[container]\nimage = \"alpine:3.20\"\nvolumes = [\"target\"]\n",
+        "version = 2\n\n{}{}{}{}{}[container]\nimage = \"alpine:3.20\"\nvolumes = [\"target\"]\n",
         sh(
             "fix",
             "echo fixed > src.txt; for f in la-console.toml trusted.toml .git/config \
@@ -858,6 +914,10 @@ fn writable_commands_keep_protected_zones() {
         sh("check", "echo fixed > src.txt", false),
         sh("leak", "echo x > .env.new", true),
         sh("move", "mv web web2", true),
+        // Défaut 14 : un nom que le système de fichiers de l'hôte peut
+        // confondre avec une zone (macOS : réécrit `trusted.toml` ; Linux :
+        // crée un autre fichier). Verrouillé dans les deux cas.
+        sh("case", "echo hack > TRUSTED.toml", true),
     );
     let (repo, _cleanup) = approved_repo(&manifest);
     let config = std::fs::read_to_string(repo.root.join("la-console.toml"))
@@ -890,20 +950,35 @@ fn writable_commands_keep_protected_zones() {
     assert_eq!(read("web/app.lock"), "orig\n");
 
     assert_denied(&console.exec("trusted leak"), "créée : .env.new");
-    // Verrouillée : plus rien n'est lu ni écrit jusqu'au redémarrage.
+    // Verrouillée : plus rien n'est lu ni écrit, même après un redémarrage,
+    // jusqu'à ce que l'humain lève le verrou (D6b.3).
     for cmd in ["cat src.txt", "ls", "trusted fix"] {
         assert_denied(&console.exec(cmd), "console verrouillée");
     }
     console.close();
+    let mut console = repo.console(None, &[]);
+    assert_denied(&console.exec("ls"), "créée : .env.new");
+    console.close();
+    let store = Store::at(repo.config.path());
+    store.unlock(&repo.root).unwrap();
 
     let mut console = repo.console(None, &[]);
     assert_denied(&console.exec("trusted move"), "web/app.lock");
     assert_denied(&console.exec("cat web2/app.lock"), "console verrouillée");
     console.close();
+    store.unlock(&repo.root).unwrap();
+    std::fs::rename(repo.root.join("web2"), repo.root.join("web")).unwrap();
+
+    let mut console = repo.console(None, &[]);
+    assert_denied(&console.exec("trusted case"), "trusted.toml");
+    console.close();
+    store.unlock(&repo.root).unwrap();
+    // Sous macOS, `TRUSTED.toml` est `trusted.toml` : supprimer d'abord.
+    let _ = std::fs::remove_file(repo.root.join("TRUSTED.toml"));
+    std::fs::write(repo.root.join("trusted.toml"), &manifest_before).unwrap();
 
     // Un lien dur vers une zone protégée : refus avant de lancer.
     std::fs::remove_file(repo.root.join(".env.new")).unwrap();
-    std::fs::rename(repo.root.join("web2"), repo.root.join("web")).unwrap();
     std::fs::hard_link(repo.root.join(".git/config"), repo.root.join("cfg")).unwrap();
     let mut console = repo.console(None, &[]);
     assert_denied(&console.exec("trusted fix"), "lien dur");

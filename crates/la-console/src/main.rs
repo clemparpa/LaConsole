@@ -45,6 +45,12 @@ enum CliCommand {
         #[arg(long, value_name = "PATH")]
         root: PathBuf,
     },
+    /// Affiche la raison du verrou posé après une commande `writes = true`,
+    /// puis le lève après confirmation. Réservée à l'humain.
+    Unlock {
+        #[arg(long, value_name = "PATH")]
+        root: PathBuf,
+    },
     /// Supprime les volumes du repo dans le moteur de conteneur.
     Clean {
         #[arg(long, value_name = "PATH")]
@@ -111,6 +117,19 @@ fn admin(command: CliCommand) {
                         std::process::exit(outcome.code.clamp(1, 255));
                     }
                 }
+                Err(err) => fail(err),
+            }
+        }
+        CliCommand::Unlock { root } => {
+            let root = canonical_root(&root);
+            let store = Store::locate().unwrap_or_else(|err| fail(err));
+            let mut confirm = || {
+                let mut answer = String::new();
+                std::io::stdin().read_line(&mut answer).is_ok() && admin::is_yes(&answer)
+            };
+            match admin::unlock(&root, &store, &mut std::io::stderr(), &mut confirm) {
+                Ok(admin::Unlocked::Declined) => std::process::exit(1),
+                Ok(_) => {}
                 Err(err) => fail(err),
             }
         }

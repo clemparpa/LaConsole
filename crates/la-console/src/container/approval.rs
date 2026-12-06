@@ -116,6 +116,15 @@ struct InstallRecord {
     lockfiles: std::collections::BTreeMap<String, String>,
 }
 
+/// Verrou d'un repo (D6b.3) : une commande `writes = true` a touché une zone,
+/// ou sa vérification n'a pas pu conclure. Seul l'humain le lève.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LockRecord {
+    root: String,
+    reason: String,
+}
+
 /// Dossier des approbations, hors de tout repo.
 #[derive(Debug, Clone)]
 pub struct Store {
@@ -206,6 +215,36 @@ impl Store {
             digest: digest.to_string(),
         };
         self.write("approvals", root, &record)
+    }
+
+    /// Pose le verrou du repo (D6b.3), ou remplace sa raison.
+    pub fn lock(&self, root: &Path, reason: &str) -> Result<PathBuf, ApprovalError> {
+        let record = LockRecord {
+            root: root.to_string_lossy().into_owned(),
+            reason: reason.to_string(),
+        };
+        self.write("locks", root, &record)
+    }
+
+    /// Raison du verrou du repo, s'il y en a un. Un verrou illisible ou
+    /// corrompu compte comme posé (refus au doute) : la raison le dit.
+    pub fn locked(&self, root: &Path) -> Option<String> {
+        match self.read("locks", root, |r: &LockRecord| &r.root) {
+            Ok(record) => record.map(|r| r.reason),
+            Err(err) => Some(format!("verrou illisible : {err}")),
+        }
+    }
+
+    /// Lève le verrou du repo. Sans effet s'il n'y en a pas.
+    #[allow(clippy::disallowed_methods)] // commande de l'humain, jamais de l'agent
+    pub fn unlock(&self, root: &Path) -> Result<(), ApprovalError> {
+        let path = self.path("locks", root);
+        match std::fs::remove_file(&path) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                Err(ApprovalError::Io(path.display().to_string(), err))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Empreintes des lockfiles à la dernière installation réussie.
@@ -357,6 +396,25 @@ mod tests {
             store.installed(repo),
             Err(ApprovalError::Corrupt(..))
         ));
+    }
+
+    #[test]
+    fn lock_round_trips_and_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path());
+        let (a, b) = (Path::new("/repo/a"), Path::new("/repo/b"));
+        assert_eq!(store.locked(a), None);
+        store.lock(a, "première").unwrap();
+        store.lock(a, "seconde").unwrap();
+        assert_eq!(store.locked(a).as_deref(), Some("seconde"));
+        assert_eq!(store.locked(b), None, "un verrou par repo");
+        store.unlock(a).unwrap();
+        store.unlock(a).unwrap();
+        assert_eq!(store.locked(a), None);
+        // Corrompu : verrouillé quand même.
+        std::fs::write(store.path("locks", a), "pas du toml = = =").unwrap();
+        let reason = store.locked(a).unwrap();
+        assert!(reason.contains("verrou illisible"), "{reason}");
     }
 
     #[test]

@@ -26,6 +26,9 @@ use crate::protected::Protected;
 use crate::resolve::Resolver;
 use crate::sink::sensitive_match;
 
+/// Commande de l'humain qui lève le verrou (D6b.3).
+pub const UNLOCK: &str = "la-console unlock --root <dépôt>";
+
 /// Délai de `la-console install` (lancée par l'humain).
 pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(24 * 3600);
 
@@ -62,8 +65,8 @@ pub struct Session {
     max_output: usize,
     seq: AtomicU64,
     /// Raison du verrouillage (D4.7) : une commande `writes = true` a
-    /// touché une zone ; la console refuse toute requête jusqu'à ce que
-    /// l'humain la relance.
+    /// touché une zone ; la console refuse toute requête. Copie en mémoire
+    /// du verrou enregistré hors du dépôt (D6b.3), qui survit au redémarrage.
     lock: Mutex<Option<String>>,
 }
 
@@ -203,8 +206,22 @@ impl Session {
         };
         check_hardlinks(&self.root, &protected, &self.sensibles, volumes, &what)?;
         let before = scan()?;
+        // D6b.3 : verrou posé avant de lancer, levé seulement après une
+        // vérification propre. Une console tuée pendant la commande, ou une
+        // vérification qui échoue, laisse le dépôt verrouillé.
+        let pending = format!(
+            "{what} (writes = true) n'a pas été vérifiée jusqu'au bout \
+             (console {} arrêtée pendant la commande ?)",
+            std::process::id()
+        );
+        self.store().lock(&self.root, &pending).map_err(|err| {
+            ExecError::Denied(format!("{what} : verrou impossible à poser : {err}"))
+        })?;
         let outcome = launch(Some(&before));
-        let changes = before.changes(&scan()?);
+        let changes = match scan() {
+            Ok(after) => before.changes(&after),
+            Err(err) => vec![format!("vérification impossible : {err}")],
+        };
         if !changes.is_empty() {
             let reason = format!(
                 "{what} a tourné avec le repo inscriptible et a touché des zones \
@@ -214,24 +231,38 @@ impl Session {
             self.lock(reason.clone());
             return Err(ExecError::Denied(format!(
                 "{reason}. La console ne peut pas l'annuler et refusera toute \
-                 requête jusqu'à ce que l'humain vérifie le dépôt et la relance"
+                 requête jusqu'à ce que l'humain vérifie le dépôt et lève le verrou \
+                 ({UNLOCK})"
             )));
+        }
+        // Seulement notre propre marqueur : une autre console a pu poser un
+        // vrai verrou entre-temps.
+        if self.store().locked(&self.root).as_deref() == Some(pending.as_str()) {
+            if let Err(err) = self.store().unlock(&self.root) {
+                self.lock(format!("{what} : verrou impossible à lever : {err}"));
+            }
         }
         outcome
     }
 
-    /// Verrouille la console (D4.7) : toute requête suivante est refusée.
+    /// Verrouille la console (D4.7, D6b.3) : toute requête suivante est
+    /// refusée, y compris après un redémarrage, jusqu'à `la-console unlock`.
     pub(crate) fn lock(&self, reason: String) {
         let mut lock = self.lock.lock().unwrap_or_else(|err| err.into_inner());
-        lock.get_or_insert(reason);
+        let reason = lock.get_or_insert(reason).clone();
+        if let Some(store) = &self.store {
+            if let Err(err) = store.lock(&self.root, &reason) {
+                *lock = Some(format!("{reason} (verrou non enregistré : {err})"));
+            }
+        }
     }
 
-    /// Raison du verrouillage, si la console est verrouillée.
+    /// Raison du verrouillage, si la console est verrouillée : par cette
+    /// console, ou par une autre sur le même dépôt (relu à chaque requête).
     pub fn locked(&self) -> Option<String> {
-        self.lock
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .clone()
+        let lock = self.lock.lock().unwrap_or_else(|err| err.into_inner());
+        lock.clone()
+            .or_else(|| self.store.as_ref()?.locked(&self.root))
     }
 
     /// Zones protégées du repo : `[protected_files]` et lockfiles du
@@ -314,6 +345,11 @@ impl Session {
     /// réseau (D2.6). Jamais offerte à l'agent.
     pub fn install(&self) -> Result<Outcome, ExecError> {
         let (manifest, image) = self.ready()?;
+        if let Some(reason) = self.locked() {
+            return Err(ExecError::Denied(format!(
+                "dépôt verrouillé ({reason}) : vérifiez-le, puis `{UNLOCK}`"
+            )));
+        }
         let Some(install) = &manifest.container.install else {
             return Err(ExecError::Fail(format!(
                 "{MANIFEST_FILE} : aucune commande `install` dans [container]"
@@ -707,8 +743,12 @@ mod tests {
 
     impl Fixture {
         fn new() -> Self {
+            Self::with(MANIFEST)
+        }
+
+        fn with(manifest: &str) -> Self {
             let repo = tempfile::tempdir().unwrap();
-            std::fs::write(repo.path().join(MANIFEST_FILE), MANIFEST).unwrap();
+            std::fs::write(repo.path().join(MANIFEST_FILE), manifest).unwrap();
             std::fs::create_dir(repo.path().join(".la-console")).unwrap();
             std::fs::write(
                 repo.path().join(DOCKERFILE),
@@ -749,6 +789,107 @@ mod tests {
 
     fn missing_engine() -> Engine {
         Engine::new("/nonexistent/la-console-docker")
+    }
+
+    /// D6b.3, avec un moteur factice : `run` joue la commande du conteneur
+    /// (`body`), directement sur le repo de l'hôte.
+    #[cfg(unix)]
+    mod writes_lock {
+        use super::*;
+
+        const WRITES: &str = "version = 2\n[commands.fix]\ndescription = \"f\"\n\
+            program = \"true\"\ntimeout_secs = 5\nwrites = true\n\
+            [container]\nimage = \"alpine:3.20\"\n";
+
+        fn engine(dir: &Path, body: &str) -> Engine {
+            let path = dir.join("docker");
+            // Écrit par un processus à part (voir `engine::tests::fake`).
+            let status = std::process::Command::new("/bin/sh")
+                .args([
+                    "-c",
+                    "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"",
+                    "sh",
+                ])
+                .arg(format!(
+                    "#!/bin/sh\ncase \"$1\" in\n  version) echo linux ;;\n  \
+                     image) echo sha256:0 ;;\n  run) {body} ;;\nesac\nexit 0\n"
+                ))
+                .arg(&path)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            Engine::new(path)
+        }
+
+        fn fixture(body: &str) -> (Fixture, tempfile::TempDir, Session) {
+            let f = Fixture::with(WRITES);
+            f.approve();
+            std::fs::write(f.repo.path().join(".env"), "SECRET=1\n").unwrap();
+            let bin = tempfile::tempdir().unwrap();
+            let body = body
+                .replace("$REPO", &f.repo.path().display().to_string())
+                .replace("$CONFIG", &f.config.path().display().to_string());
+            let session = f.session(engine(bin.path(), &body));
+            (f, bin, session)
+        }
+
+        #[test]
+        fn a_touched_zone_locks_until_the_human_unlocks() {
+            let (f, bin, session) = fixture("echo hack > \"$REPO/.env\"");
+            let msg = match session.run("fix", &[], 1024) {
+                Err(ExecError::Denied(msg)) => msg,
+                other => panic!("refus attendu : {other:?}"),
+            };
+            assert!(
+                msg.contains("remplacée : .env") && msg.contains(UNLOCK),
+                "{msg}"
+            );
+            // Redémarrage : le verrou est toujours là, `install` aussi refusé.
+            let again = f.session(engine(bin.path(), "true"));
+            let reason = again.locked().expect("verrou relu au démarrage");
+            assert!(reason.contains("remplacée : .env"), "{reason}");
+            assert!(
+                matches!(again.install(), Err(ExecError::Denied(m)) if m.contains("verrouillé"))
+            );
+            f.store().unlock(f.repo.path()).unwrap();
+            assert_eq!(f.session(missing_engine()).locked(), None);
+        }
+
+        #[test]
+        fn a_clean_run_leaves_no_lock_but_was_locked_while_running() {
+            // Le conteneur copie le verrou présent pendant qu'il tourne.
+            let (f, _bin, session) = fixture(
+                "cat \"$CONFIG\"/locks/*.toml > \"$CONFIG/seen\"; echo ok > \"$REPO/src.txt\"",
+            );
+            assert!(session.run("fix", &[], 1024).is_ok());
+            let seen = std::fs::read_to_string(f.config.path().join("seen")).unwrap();
+            assert!(seen.contains("pas été vérifiée jusqu'au bout"), "{seen}");
+            assert_eq!(session.locked(), None);
+            assert_eq!(f.session(missing_engine()).locked(), None);
+        }
+
+        #[test]
+        fn a_check_that_cannot_conclude_locks() {
+            // Un dossier illisible : la vérification d'après échoue.
+            let (f, _bin, session) = fixture("mkdir \"$REPO/d\" && chmod 000 \"$REPO/d\"");
+            let result = session.run("fix", &[], 1024);
+            let unreadable = std::fs::read_dir(f.repo.path().join("d")).is_err();
+            std::process::Command::new("chmod")
+                .arg("755")
+                .arg(f.repo.path().join("d"))
+                .status()
+                .unwrap();
+            if !unreadable {
+                eprintln!("sauté : dossier lisible quand même (root)");
+                return;
+            }
+            assert!(
+                matches!(&result, Err(ExecError::Denied(m)) if m.contains("vérification impossible")),
+                "{result:?}"
+            );
+            let reason = f.session(missing_engine()).locked().unwrap();
+            assert!(reason.contains("vérification impossible"), "{reason}");
+        }
     }
 
     #[test]
