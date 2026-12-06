@@ -1,0 +1,1 @@
+trusted run-w /etc/passwd

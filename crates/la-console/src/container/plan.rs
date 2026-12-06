@@ -108,6 +108,13 @@ fn find(
         if !matches(&rel, is_dir) {
             continue;
         }
+        // Le chemin entre dans `--mount` : le lecteur CSV du moteur couperait
+        // l'option à un saut de ligne (D6b.10).
+        if rel.chars().any(char::is_control) {
+            return Err(format!(
+                "{what} : nom à caractère de contrôle refusé ({rel:?})"
+            ));
+        }
         if is_dir {
             overlays.dirs.push(rel);
         } else {
@@ -330,6 +337,28 @@ pub fn container_user(root: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// D6b.10 (campagne, piste C4) : un chemin monté ne peut pas casser
+    /// l'option `--mount` (CSV) ; un nom à caractère de contrôle (saut de
+    /// ligne) est refusé, puisque le moteur couperait l'option à cet endroit.
+    #[test]
+    fn mount_fields_cannot_be_broken() {
+        assert_eq!(field("dst", "/work/a b"), "dst=/work/a b");
+        assert_eq!(field("dst", "/work/a,b"), "\"dst=/work/a,b\"");
+        assert_eq!(field("dst", "/work/a\"b"), "\"dst=/work/a\"\"b\"");
+        #[cfg(unix)]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join(".env\nx,dst=etc"), "S").unwrap();
+            let sensibles = crate::config::Sensibles::new(&[".env*"]).unwrap();
+            let err = find_sensitive(dir.path(), &sensibles, &[]).unwrap_err();
+            assert!(err.contains("caractère de contrôle"), "{err}");
+            // Un nom ordinaire, même bizarre, hors des zones : sans effet.
+            std::fs::remove_file(dir.path().join(".env\nx,dst=etc")).unwrap();
+            std::fs::write(dir.path().join("a\nb"), "x").unwrap();
+            assert!(find_sensitive(dir.path(), &sensibles, &[]).is_ok());
+        }
+    }
 
     fn limits() -> ContainerLimits {
         ContainerLimits {

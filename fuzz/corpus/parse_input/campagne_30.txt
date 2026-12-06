@@ -1,0 +1,1 @@
+sed 's/\(b\)\(b\)*/x/g' tmp-h2-big.txt | wc -c

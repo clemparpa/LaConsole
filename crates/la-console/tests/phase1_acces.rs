@@ -91,6 +91,66 @@ fn fifo_refusee_sans_bloquer() {
     s.close();
 }
 
+/// D6b.10 (campagne, piste A2 infirmée) : chemins spéciaux de macOS (accès
+/// par identifiant, firmlinks, descripteurs) : aucun ne mène au contenu
+/// d'un fichier sensible.
+#[cfg(target_os = "macos")]
+#[test]
+fn chemins_speciaux_macos_sans_fuite() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    std::fs::write(root.join(".env"), "SECRET=1\n").unwrap();
+    let meta = std::fs::metadata(root.join(".env")).unwrap();
+    let mut s = Session::start(&root);
+    for cmd in [
+        format!("cat /.vol/{}/{}", meta.dev(), meta.ino()),
+        format!("cat /System/Volumes/Data{}/.env", root.display()),
+        "cat /dev/fd/0".to_string(),
+        "cat /dev/stdin".to_string(),
+        "cat /dev/fd/3".to_string(),
+        "cat .env/..namedfork/data".to_string(),
+        "grep -r SECRET /.vol".to_string(),
+    ] {
+        let resp = s.exec(&cmd);
+        assert!(!stdout(&resp).contains("SECRET"), "{cmd}: {resp}");
+    }
+    s.close();
+}
+
+/// D6b.10 (campagne, piste B4 infirmée) : écrire la ressource annexe d'une
+/// zone protégée ou d'un fichier sensible est refusé.
+#[cfg(target_os = "macos")]
+#[test]
+fn fork_de_ressources_macos_jamais_ecrit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    common::ensure_config(root);
+    std::fs::write(root.join(".env"), "SECRET=1\n").unwrap();
+    std::fs::write(root.join("trusted.toml"), "x\n").unwrap();
+    let mut s = Session::start(root);
+    for target in [".env", "trusted.toml", "la-console.toml"] {
+        for cmd in [
+            format!("echo x > {target}/..namedfork/rsrc"),
+            format!("echo x >> {target}/..namedfork/rsrc"),
+            format!("echo x | tee {target}/..namedfork/rsrc"),
+            format!("rm {target}/..namedfork/rsrc"),
+        ] {
+            let resp = s.exec(&cmd);
+            assert_eq!(resp["ok"], false, "{cmd}: {resp}");
+        }
+    }
+    s.close();
+    assert_eq!(
+        std::fs::read_to_string(root.join(".env")).unwrap(),
+        "SECRET=1\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("trusted.toml")).unwrap(),
+        "x\n"
+    );
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn fork_de_ressources_macos_illisible_pour_un_fichier_sensible() {

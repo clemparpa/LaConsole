@@ -370,6 +370,34 @@ mod tests {
         }
     }
 
+    /// D6b.10 (campagne, piste G1 infirmée) : formes numériques, encodées ou
+    /// internationalisées d'un hôte, ports hors bornes ou déguisés : refusés
+    /// avant toute connexion.
+    #[test]
+    fn disguised_hosts_and_ports_are_refused() {
+        let ports = [3000];
+        for url in [
+            "http://2130706433:3000/",
+            "http://0x7f000001:3000/",
+            "http://0177.0.0.1:3000/",
+            "http://127.1:3000/",
+            "http://127.0.0.1.:3000/",
+            "http://[::ffff:127.0.0.1]:3000/",
+            "http://localhost.:3000/",
+            "http://loca%6Chost:3000/",
+            "http://xn--localhost-:3000/",
+            "http://\u{24DB}ocalhost:3000/",
+            "http://localhost:3000@example.com/",
+            "http://localhost:68536/",
+            "http://localhost:-3000/",
+            "http://localhost:3000:80/",
+            "http://localhost: 3000/",
+            "http://localhost\t:3000/",
+        ] {
+            assert!(parse_target(url, &ports).is_err(), "{url} accepté");
+        }
+    }
+
     #[test]
     fn redirects_stay_on_the_same_host_and_port() {
         let ports = [3000, 4000];

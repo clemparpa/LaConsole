@@ -681,6 +681,61 @@ fn sensitive_files_keep_their_name_but_never_their_content() {
     failed(run_in(d, &format!("git show {}", blob.trim())));
 }
 
+/// D6b.10 (campagne, piste F2 infirmée) : révisions `rév:chemin` et
+/// pathspecs magiques sous toutes leurs formes ; le contenu d'un fichier
+/// sensible n'est jamais montré, que la commande soit refusée ou non.
+#[test]
+fn disguised_revisions_and_pathspecs_never_show_a_secret() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    git(d, &["init", "-q"]);
+    let secret = format!("MOT_{}=valeur-secrete\n", "DE_PASSE");
+    commit_file(d, ".env", &secret, "env", "2026-01-01T00:00:00+00:00");
+    commit_file(
+        d,
+        "sub/.env",
+        &secret,
+        "sub env",
+        "2026-01-01T00:00:01+00:00",
+    );
+    commit_file(d, "ok.txt", "visible\n", "ok", "2026-01-02T00:00:00+00:00");
+    for line in [
+        "git show HEAD:.ENV",
+        "git show HEAD:./.env",
+        "git show HEAD:sub/../.env",
+        "git show HEAD:sub/.env",
+        "git show 'HEAD:.e\u{17F}nv'",
+        "git show HEAD^{tree}:.env",
+        "git show HEAD~0:.env",
+        "git log -p -- ':(icase).ENV'",
+        "git log -p -- ':(glob)**/.env'",
+        "git log -p -- ':(top).env'",
+        "git log -p -- ':(literal).env'",
+        "git log -p -- ':(exclude)ok.txt'",
+        "git log -p -- ':!ok.txt'",
+        "git log -p -- '*.env'",
+        "git log -p -- 'sub/*'",
+        "git diff HEAD~2 HEAD -- ':(icase)SUB/.ENV'",
+        "git grep valeur HEAD -- ':(icase).ENV'",
+        "git grep -h valeur HEAD",
+        "git blame HEAD -- .ENV",
+        "git ls-tree -r HEAD",
+    ] {
+        if let Ok(out) = run_in(d, line) {
+            assert!(
+                !out.stdout.contains("valeur-secrete"),
+                "{line}: {}",
+                out.stdout
+            );
+            assert!(
+                !out.stderr.contains("valeur-secrete"),
+                "{line}: {}",
+                out.stderr
+            );
+        }
+    }
+}
+
 #[test]
 fn trapped_config_never_runs_a_program() {
     let dir = diff_repo();

@@ -526,6 +526,57 @@ args = ["-v", "--nocapture"]
         assert!(none.unwrap_err().contains("aucun argument"));
     }
 
+    /// D6b.9, D6b.10 (campagne, piste C8) : `int` et `choice` aux limites ;
+    /// toute autre forme est refusée, jamais transmise.
+    #[test]
+    fn typed_arguments_at_their_limits() {
+        let ok = |words: &[&str]| run(words).unwrap();
+        assert_eq!(ok(&["--level", "debug", "--jobs", "1"])[2], "1");
+        assert_eq!(ok(&["--level", "debug", "--jobs", "16"])[2], "16");
+        for bad in [
+            "\u{FF14}", " 4", "4 ", "4\n", "0x4", "4.0", "--4", "\u{0664}",
+        ] {
+            assert!(
+                run(&["--level", "debug", "--jobs", bad]).is_err(),
+                "{bad:?}"
+            );
+        }
+        for bad in [
+            "DEBUG",
+            "debug ",
+            "debug;true",
+            "debug\n",
+            "deb",
+            "debug\u{200B}",
+        ] {
+            assert!(run(&["--level", bad]).is_err(), "{bad:?}");
+        }
+        let wide = arguments(&format!(
+            "[arguments.n]\ntype = \"int\"\ndescription = \"d\"\nmin = {}\nmax = {}\n",
+            i64::MIN,
+            i64::MAX
+        ))
+        .unwrap();
+        let bind_n = |value: &str| {
+            bind(
+                &strings(&["{n}"]),
+                &wide,
+                &strings(&["--n", value]),
+                &accept_path,
+            )
+        };
+        assert_eq!(
+            bind_n(&i64::MIN.to_string()).unwrap(),
+            [i64::MIN.to_string()]
+        );
+        assert_eq!(
+            bind_n(&i64::MAX.to_string()).unwrap(),
+            [i64::MAX.to_string()]
+        );
+        assert!(bind_n("9223372036854775808").is_err());
+        assert!(bind_n("-9223372036854775809").is_err());
+    }
+
     #[test]
     fn ints_are_rendered_canonically() {
         assert_eq!(run(&["--level", "debug", "--jobs", "007"]).unwrap()[2], "7");
