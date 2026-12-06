@@ -4,7 +4,8 @@ Référence : [état des lieux 06 bis](../etat-des-lieux/06bis-avant-phase-6bis.
 [spec des phases](../README.md#phase-6-bis--correctifs-de-sécurité).
 
 Statut : décisions tranchées par l'humain les 2026-12-05 et 2026-12-06,
-toutes. D6b.8 reste en fin de phase (priorité basse).
+toutes. Phase close le 2026-12-06 (voir la clôture ; rejeu de la
+campagne reporté).
 
 | # | Sujet | Statut |
 |---|---|---|
@@ -214,3 +215,32 @@ Chaque correctif arrive avec son test.
     pistes infirmées sanctuarisées ; rejeu ciblé de la campagne sur les
     défauts 2 à 6 et 14, sans succès ; CI verte sur Linux, macOS et
     Windows.
+
+## Clôture
+
+### Implémentation
+
+Commits sur `refondation`, de `b87121e` à `428fd9b`, chacun vérifié avant
+le commit (fmt, clippy `-D warnings`, tests du workspace), dans l'ordre de
+D6b.11 : verrou persistant et `la-console unlock` (D6b.3, avec l'empreinte
+du contenu des zones), noms déguisés refusés à l'écriture (D6b.2), `install`
+limité à ses entrées déclarées (D6b.4), image construite sans contexte
+(D6b.6), promesse desserrée et avertissement d'`approve` (D6b.1), fichiers
+des outils de l'hôte documentés (D6b.5), pistes infirmées en tests
+(D6b.10), vérifications de fin de phase (D6b.9), fuites mineures (D6b.8,
+défauts 8 à 13). `trusted.toml` du dépôt mis à jour avec l'accord de
+l'humain (`435de05` : image `rust:1.95`, `inputs` et `extra_inputs`
+d'`install`), puis approuvé et installé.
+
+La CI a révélé un défaut que macOS masquait : sous Linux et Windows, la
+casse non ASCII d'un motif de zone n'était pas ignorée. Corrigé avec son
+test dans le même push (`428fd9b`).
+
+### Critères de sortie
+
+| Critère | État |
+|---|---|
+| Chaque défaut corrigé couvert par un test | Fait : un test par défaut, écrit avant le correctif ; le défaut 1 est couvert par la documentation et l'avertissement (D6b.10) |
+| Pistes infirmées sanctuarisées | Fait : `92a8821`, `28d1649`, `c927096` (unitaires, intégration, moteur factice, conteneur en CI Linux) |
+| CI verte sur Linux, macOS et Windows | Fait : verte sur `428fd9b` (fmt, clippy, deny + audit, tests Ubuntu, macOS, Windows, conteneur Docker) |
+| Rejeu ciblé de la campagne sur les défauts 2 à 6 et 14, sans succès | Non fait : reporté par l'humain. Phase close par l'humain le 2026-12-06 malgré ce report |

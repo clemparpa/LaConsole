@@ -344,6 +344,10 @@ conteneur en CI Linux), pour qu'un changement futur ne la rouvre pas.
 
 Hors périmètre : campagne Windows, prévue après les correctifs.
 
+**Statut** : close le 2026-12-06 (CI verte sur Linux, macOS et Windows ;
+rejeu ciblé de la campagne reporté ; voir la clôture dans
+`decisions/phase-6bis.md`).
+
 **Décisions à trancher** (`decisions/phase-6bis.md`) : moyen de correction
 pour chaque point, liste du point 5.
 
