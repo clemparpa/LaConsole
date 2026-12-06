@@ -90,6 +90,7 @@ Chaque phase suit le même cycle, sans exception :
 | 4 | Modifier | L'agent corrige le code sans toucher aux zones protégées |
 | 5 | Confort | L'agent travaille aussi naturellement qu'avec un shell |
 | 6 | Git en lecture | L'agent lit l'état et l'historique git sans rien déclarer |
+| 6 bis | Correctifs de sécurité | Les évasions trouvées par la campagne macOS sont fermées et testées |
 | 7 | Outils du harness | L'agent lit et modifie par les outils Read et Edit de son harness |
 | 8 | Sondes | L'agent exécute du code jetable pour inspecter le projet, dans un bac à sable |
 
@@ -285,6 +286,73 @@ sensible dans l'historique, `.git` qui pointe dehors, configuration
 piégée, renommage d'un fichier sensible, worktrees liés) ; CI verte sur
 Linux, macOS et Windows ; démo : une session agent rédige l'état des
 lieux 07 avec `git` intégré, sans `trusted`.
+
+### Phase 6 bis — Correctifs de sécurité
+
+Ajoutée le 2026-12-05, après une campagne de tests d'évasion sur macOS
+(commit `25580e3`, bancs jetables). Les preuves détaillées restent hors du
+dépôt ; les défauts sont décrits ici par leur effet.
+
+**Livré** : chaque défaut confirmé ou plausible de la campagne est fermé,
+d'abord écrit comme un test qui échoue, puis corrigé.
+
+**Périmètre**, par ordre de priorité :
+
+1. **Recouvrement des fichiers sensibles dans le conteneur** : une
+   variante de casse ou Unicode du nom d'un fichier sensible lit le vrai
+   fichier depuis le conteneur. Orientation du 2026-12-05 : la promesse
+   est desserrée plutôt que corrigée. Le conteneur ne garantit pas que du
+   code hostile ne lise pas un secret du dépôt ; c'est documenté, et
+   l'humain est averti des fichiers sensibles présents.
+2. **Zones protégées en écriture** (critique) : le déplacement et la
+   suppression acceptent une variante Unicode du nom d'une zone protégée
+   ou d'un fichier sensible.
+3. **Verrou et vérification après un conteneur en écriture** (haute) : le
+   verrou est perdu au redémarrage de la console ; la vérification
+   après-coup peut échouer sans verrouiller, et ne couvre pas les volumes.
+4. **Installation avec réseau** (haute) : `install` relit une
+   configuration écrite par l'agent, dans le dépôt ou dans un volume
+   persistant.
+5. **Fichiers repris par les outils de l'hôte** : réglages d'agent,
+   d'éditeur, hooks git, CI… sont modifiables par l'agent. Pas de liste
+   par défaut : c'est à l'humain de les déclarer dans `[protected_files]`
+   (orientation donnée le 2026-12-05) ; la documentation le signale.
+6. **Contexte de construction de l'image** (haute, non testé) : l'agent
+   peut modifier ce qui entre dans l'image lors d'un `approve` (tout le
+   dépôt sert de contexte, filtré par un `.dockerignore` non protégé).
+7. **Fuites mineures** (moyenne à basse) : noms des fichiers d'un dossier
+   sensible, métadonnées d'un fichier sensible, chemins absolus de l'hôte
+   dans les réponses, existence de chemins hors racine, lockfiles non
+   protégés avant approbation, en-têtes HTTP transmis tels quels.
+
+**En fin de phase**, vérifications complémentaires retenues parmi les
+pistes non testées :
+
+- table des variantes de noms qu'APFS confond (casse, `ß`, signe Kelvin,
+  NFC/NFD), qui sert aussi aux tests des points 1 et 2 ;
+- tests dans le dépôt : redirection HTTP vers un autre port, arguments
+  typés `int` et `choice` aux limites ;
+- contenu initial d'un volume déclaré (fichier de l'hôte recopié ou non) ;
+- erreurs du moteur de conteneurs : aucun chemin de l'hôte dans les
+  messages ;
+- filtre seccomp effectivement appliqué au conteneur ;
+- documentation des empreintes git (inhérent à git).
+
+**Sanctuariser les pistes infirmées** : chaque piste que la campagne a
+infirmée devient un test de non-régression (unitaire, intégration, ou
+conteneur en CI Linux), pour qu'un changement futur ne la rouvre pas.
+
+Hors périmètre : campagne Windows, prévue après les correctifs.
+
+**Décisions à trancher** (`decisions/phase-6bis.md`) : moyen de correction
+pour chaque point, liste du point 5.
+
+Écarté le 2026-12-05 : liens symboliques placés sous `.git` (exige un
+dépôt déjà piégé, l'agent ne peut pas écrire dans `.git`).
+
+**Critères de sortie** : tous les défauts confirmés couverts par un test de
+non-régression ; rejeu ciblé de la campagne sur les pistes confirmées, sans
+succès ; CI verte sur Linux, macOS et Windows.
 
 ### Phase 7 — Outils du harness
 
