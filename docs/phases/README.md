@@ -91,6 +91,7 @@ Chaque phase suit le même cycle, sans exception :
 | 5 | Confort | L'agent travaille aussi naturellement qu'avec un shell |
 | 6 | Git en lecture | L'agent lit l'état et l'historique git sans rien déclarer |
 | 6 bis | Correctifs de sécurité | Les évasions trouvées par la campagne macOS sont fermées et testées |
+| 6 ter | Livrer avec pi | On installe pi avec la console en quelques commandes ; l'agent n'accède au dépôt que par la console |
 | 7 | Outils du harness | L'agent lit et modifie par les outils Read et Edit de son harness |
 | 8 | Sondes | L'agent exécute du code jetable pour inspecter le projet, dans un bac à sable |
 
@@ -357,6 +358,22 @@ dépôt déjà piégé, l'agent ne peut pas écrire dans `.git`).
 **Critères de sortie** : tous les défauts confirmés couverts par un test de
 non-régression ; rejeu ciblé de la campagne sur les pistes confirmées, sans
 succès ; CI verte sur Linux, macOS et Windows.
+
+### Phase 6 ter — Livrer avec pi
+
+Ajoutée le 2026-12-07, avant la phase 7 : un vrai harness branché sert de
+banc de test pour décider des outils Read et Edit sur des faits.
+
+**Livré** : un paquet npm `la-console` (extension pi) et des binaires
+publiés en release (macOS, Windows). `pi install npm:la-console`, puis
+l'agent de pi n'a accès au dépôt que par la console.
+
+**Décisions** (`decisions/phase-6ter.md`) : D6t.1 à D6t.9 tranchées,
+D6t.10 à trancher.
+
+**Critères de sortie** (D6t.5) : installation sur une machine vierge,
+macOS et Windows, puis une session pi qui corrige un test rouge sans
+accès hors de la console ; journal relu ; CI verte.
 
 ### Phase 7 — Outils du harness
 
