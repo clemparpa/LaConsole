@@ -1676,6 +1676,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "toml",
+ "unicode-normalization",
  "ureq",
  "wax",
  "winapi-util",

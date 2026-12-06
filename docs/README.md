@@ -474,6 +474,13 @@ la lecture :
 - zones protégées et fichiers sensibles refusés avant toute écriture, avec
   la casse ignorée (`.GIT/config` est `.git/config`) ; un chemin absent est
   comparé aux motifs de fichier et de dossier ;
+- noms déguisés (D6b.2) : le chemin est aussi contrôlé sous les formes
+  qu'un système de fichiers insensible à la casse et à la normalisation
+  Unicode confond avec lui (pliage de casse complet, formes NFC et NFD), et,
+  s'il existe, sous les vrais noms sur le disque de l'entrée qu'il désigne.
+  Un nom contenant un caractère invisible ou de contrôle, ou un caractère
+  non ASCII plié en ASCII (`ſ`, signe Kelvin, `ß`, `ı`, ligatures), est
+  refusé ; les lettres accentuées ordinaires restent permises ;
 - écriture **atomique** : fichier temporaire dans le même dossier, puis
   renommage ; un échec laisse le fichier intact, ses permissions sont
   gardées ; `>>` copie l'existant puis ajoute ;

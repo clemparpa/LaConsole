@@ -8,6 +8,7 @@ pub mod config;
 pub mod console;
 pub mod container;
 pub mod mask;
+pub mod names;
 pub mod parse;
 pub mod platform;
 pub mod protected;

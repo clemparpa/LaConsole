@@ -71,6 +71,34 @@ impl Target {
     }
 }
 
+/// Noms, dans le dossier de `path`, des entrées qui sont `path` lui-même
+/// sous un autre nom (`name` est celui demandé). Sur un système insensible
+/// à la casse, c'est le vrai nom ; un lien dur en est un aussi. Vide si
+/// `path` n'existe pas.
+fn same_entry_names(
+    path: &Path,
+    name: &std::ffi::OsStr,
+) -> Result<Vec<std::ffi::OsString>, String> {
+    let Some((id, _)) = platform::link_info(path) else {
+        return match std::fs::symlink_metadata(path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            _ => Err("identity of an existing entry unreadable".to_string()),
+        };
+    };
+    let dir = path.parent().ok_or("no parent directory")?;
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|err| err.to_string())? {
+        let entry = entry.map_err(|err| err.to_string())?;
+        let other = entry.file_name();
+        if other != name
+            && platform::link_info(&entry.path()).is_some_and(|(other_id, _)| other_id == id)
+        {
+            out.push(other);
+        }
+    }
+    Ok(out)
+}
+
 /// Les règles d'écriture d'une requête.
 pub struct Writer<'a> {
     pub resolver: &'a Resolver,
@@ -117,10 +145,28 @@ impl Writer<'_> {
                 if part.ends_with('.') || part.ends_with(' ') {
                     return Err(denied(&"name ending with '.' or ' ' refused"));
                 }
+                // D6b.2 : un sosie ou un caractère invisible pourrait désigner
+                // une zone pour le système de fichiers sans en avoir l'air.
+                if let Some(c) = crate::names::deceptive(&part) {
+                    return Err(denied(&format!(
+                        "deceptive character U+{:04X} in a name refused",
+                        u32::from(c)
+                    )));
+                }
             }
         }
         let rel_str = platform::path_to_slash(&rel);
         self.check_zone(&rel_str)?;
+        // D6b.2 : les formes que le système de fichiers confond avec ce nom
+        // (casse, normalisation), et les vrais noms sur le disque d'une
+        // entrée existante.
+        for form in crate::names::variants(&rel_str) {
+            self.check_zone(&form)?;
+        }
+        for alias in same_entry_names(&path, name).map_err(|err| denied(&err))? {
+            let alias = platform::path_to_slash(&parent.join(alias));
+            self.check_zone(&alias)?;
+        }
         let existing = match std::fs::symlink_metadata(&path) {
             Ok(meta) if meta.is_file() => Existing::File,
             Ok(meta) if meta.is_dir() => Existing::Dir,

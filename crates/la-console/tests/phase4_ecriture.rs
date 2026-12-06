@@ -130,6 +130,65 @@ fn protected_zones_are_never_written() {
     assert!(!root.join("moved").exists() && !root.join("other").exists());
 }
 
+/// D6b.2 (défaut 2) : un nom déguisé, que le système de fichiers de l'hôte
+/// peut confondre avec une zone (macOS, Windows), est refusé par toutes les
+/// commandes d'écriture. Les noms accentués ordinaires restent permis.
+#[test]
+fn disguised_names_never_reach_a_zone() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ensure_config(root);
+    let config = read(root, "la-console.toml").replace(
+        "patterns = []\n\n[write_limits]",
+        "patterns = [\"/clé.txt\"]\n\n[write_limits]",
+    );
+    fs::write(root.join("la-console.toml"), &config).unwrap();
+    fs::write(root.join("trusted.toml"), "ORIGINAL\n").unwrap();
+    fs::write(root.join(".env"), "ORIGINAL\n").unwrap();
+    fs::write(root.join("clé.txt"), "ORIGINAL\n").unwrap();
+    fs::write(root.join("a.txt"), "ORIGINAL\n").unwrap();
+    let disguised = [
+        "tru\u{17F}ted.toml",    // ſ
+        "la-con\u{17F}ole.toml", // ſ
+        "TRU\u{17F}TED.toml",
+        "tru\u{200B}sted.toml", // espace de largeur nulle
+        ".env\u{FEFF}",
+        "cle\u{301}.txt", // é décomposé : même nom pour APFS
+        "CLE\u{301}.TXT",
+    ];
+    let mut s = Session::start(root);
+    for name in disguised {
+        for cmd in [
+            format!("echo x > {name}"),
+            format!("echo x >> {name}"),
+            format!("sed -i s/ORIGINAL/x/ {name}"),
+            format!("cat a.txt | tee {name}"),
+            format!("rm {name}"),
+            format!("rm -f a.txt {name}"),
+            format!("mv {name} moved"),
+            format!("mv a.txt {name}"),
+            format!("mkdir -p {name}/sub"),
+        ] {
+            let resp = s.exec(&cmd);
+            // `sed -i` lit d'abord : un nom absent échoue avant l'écriture.
+            if cmd.starts_with("sed") {
+                assert_eq!(resp["ok"], false, "{cmd:?} : {resp}");
+            } else {
+                assert_eq!(resp["kind"], "denied", "{cmd:?} : {resp}");
+            }
+        }
+    }
+    assert_ok(&s.exec("echo x > café.md"));
+    assert_ok(&s.exec("echo x > Ωmega.txt"));
+    assert_ok(&s.exec("mv café.md Été.md"));
+    s.close();
+    for rel in ["trusted.toml", ".env", "clé.txt", "a.txt"] {
+        assert_eq!(read(root, rel), "ORIGINAL\n", "{rel} modifié");
+    }
+    assert_eq!(read(root, "la-console.toml"), config);
+    assert!(!root.join("moved").exists());
+}
+
 #[test]
 fn files_are_created_moved_and_removed() {
     let dir = tempfile::tempdir().unwrap();
