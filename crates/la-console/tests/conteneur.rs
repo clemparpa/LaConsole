@@ -789,6 +789,70 @@ fn install_sees_only_its_inputs() {
     assert_eq!(std::fs::read_dir(staging).unwrap().count(), 0);
 }
 
+/// D6b.6 (défaut 6) : sans contexte déclaré, rien du dépôt n'entre dans
+/// l'image ; un contexte déclaré est protégé et approuvé avec son contenu.
+#[test]
+fn build_context_is_empty_unless_declared() {
+    if !docker_tests_enabled() {
+        return;
+    }
+    let repo = Repo::new(SIMPLE_MANIFEST);
+    let _cleanup = EngineCleanup(repo_key(&repo.root));
+    repo.write("status.txt", "0");
+    repo.write("docker/tool.sh", "echo outil\n");
+    repo.write(
+        ".la-console/Dockerfile",
+        &format!(
+            "{}COPY docker/tool.sh /tool.sh\n",
+            default_dockerfile("alpine:3.20")
+        ),
+    );
+    let out = repo.cli(&["approve", "--yes"]);
+    assert!(!out.status.success(), "COPY sans contexte doit échouer");
+    assert_eq!(
+        Store::at(repo.config.path()).approved(&repo.root).unwrap(),
+        None
+    );
+
+    let manifest = SIMPLE_MANIFEST.replace(
+        "volumes = [\"target\"]",
+        "volumes = [\"target\"]\nbuild_context = \"docker\"",
+    );
+    repo.write("trusted.toml", &manifest);
+    repo.write("docker/.dockerignore", "*.tmp\n");
+    repo.write(
+        ".la-console/Dockerfile",
+        &format!(
+            "{}COPY tool.sh /tool.sh\n",
+            default_dockerfile("alpine:3.20")
+        ),
+    );
+    let out = repo.cli(&["approve", "--yes"]);
+    let shown = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{shown}");
+    assert!(
+        shown.contains("docker/.dockerignore, docker/tool.sh"),
+        "{shown}"
+    );
+    let mut console = repo.console(None, &[]);
+    assert_eq!(console.exec("trusted test")["ok"], true);
+    for cmd in [
+        "echo x > docker/tool.sh",
+        "rm docker/.dockerignore",
+        "echo x > docker/new",
+    ] {
+        assert_denied(&console.exec(cmd), "protected path");
+    }
+    console.close();
+    repo.write("docker/.dockerignore", "");
+    let mut console = repo.console(None, &[]);
+    assert_denied(
+        &console.exec("trusted test"),
+        "modifié depuis l'approbation",
+    );
+    console.close();
+}
+
 /// Copie récursive d'un dossier d'exemple (sans `node_modules`).
 fn copy_dir(src: &Path, dst: &Path) {
     std::fs::create_dir_all(dst).unwrap();

@@ -128,6 +128,25 @@ pub struct Container {
     /// approuvés. Aucun fichier de réglage d'outil ici.
     #[serde(default)]
     pub extra_inputs: Vec<String>,
+    /// Sous-dossier du repo servant de contexte à la construction de l'image
+    /// (D6b.6). Absent : aucun contexte, rien du repo n'entre dans l'image.
+    /// Déclaré : protégé en écriture (son `.dockerignore` compris), contenu
+    /// compris dans l'empreinte approuvée.
+    #[serde(default)]
+    pub build_context: Option<String>,
+}
+
+impl Container {
+    /// Motifs protégés en écriture qui viennent du manifeste, en plus des
+    /// lockfiles : entrées d'`install` (D6b.4), contexte de construction
+    /// (D6b.6).
+    pub fn protected_patterns(&self) -> Vec<String> {
+        let mut out = self.inputs.clone();
+        if let Some(context) = &self.build_context {
+            out.push(format!("/{context}/"));
+        }
+        out
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -263,6 +282,22 @@ fn check_container(container: &Container) -> Result<(), ManifestError> {
     ] {
         super::inputs::matcher(patterns)
             .map_err(|err| invalid(format!("[container] {field} : {err}")))?;
+    }
+    if let Some(context) = &container.build_context {
+        if !is_volume_path(context)
+            || context
+                .split('/')
+                .any(|part| part.eq_ignore_ascii_case(".git"))
+        {
+            return Err(invalid(format!(
+                "[container] : build_context invalide « {context} » (sous-dossier du repo)"
+            )));
+        }
+        if let Some(volume) = container.volumes.iter().find(|v| overlaps(context, v)) {
+            return Err(invalid(format!(
+                "[container] : build_context « {context} » et volume « {volume} » imbriqués"
+            )));
+        }
     }
     for (idx, lockfile) in container.lockfiles.iter().enumerate() {
         if !is_volume_path(lockfile) {

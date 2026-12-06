@@ -45,7 +45,7 @@ pub struct Outcome {
 #[derive(Debug)]
 enum State {
     Ready {
-        manifest: Manifest,
+        manifest: Box<Manifest>,
         image: String,
     },
     /// `trusted` refusé, avec la raison.
@@ -273,8 +273,8 @@ impl Session {
         let patterns: Vec<String> = self
             .protected_patterns
             .iter()
-            .chain(&manifest.container.inputs)
             .cloned()
+            .chain(manifest.container.protected_patterns())
             .collect();
         Protected::new(&patterns, &manifest.container.lockfiles)
             .map_err(|err| ExecError::Denied(err.to_string()))
@@ -732,11 +732,12 @@ fn load_state(root: &Path, key: &str, store: &Store) -> State {
     }
     match store.approved(root) {
         Ok(Some(approved)) if approved == digest => State::Ready {
-            manifest,
+            manifest: Box::new(manifest),
             image: image_tag(key, &digest),
         },
         Ok(Some(_)) => State::Unavailable(format!(
-            "{MANIFEST_FILE} ou {DOCKERFILE} modifié depuis l'approbation : {approve}"
+            "{MANIFEST_FILE}, {DOCKERFILE} ou contexte de construction modifié depuis \
+             l'approbation : {approve}"
         )),
         Ok(None) => State::Unavailable(format!("{MANIFEST_FILE} non approuvé : {approve}")),
         Err(err) => State::Unavailable(err.to_string()),

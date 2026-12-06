@@ -66,6 +66,16 @@ pub fn approve(
     check_dockerfile(&dockerfile).map_err(err)?;
     let digest = sources.digest().expect("Dockerfile lu");
     let image = image_tag(&repo_key(root), &digest);
+    // D6b.6 : un fichier sensible n'entre jamais dans l'image.
+    if let Some(rel) = sources
+        .context
+        .keys()
+        .find(|rel| sensibles.is_sensitive(rel, false))
+    {
+        return Err(err(format!(
+            "contexte de construction : {rel} est un fichier sensible"
+        )));
+    }
     // D6b.4 : ce que verra `install`, empreintes prises maintenant.
     let files = inputs::collect(root, &manifest.container, sensibles).map_err(err)?;
     let staged = inputs::stage(root, &files, None).map_err(err)?;
@@ -78,6 +88,23 @@ pub fn approve(
         String::from_utf8_lossy(&sources.manifest).trim_end(),
         String::from_utf8_lossy(&dockerfile).trim_end(),
     )
+    .map_err(err)?;
+    match &manifest.container.build_context {
+        Some(dir) => writeln!(
+            out,
+            "Contexte de construction « {dir} » (protégé en écriture) : {}",
+            sources
+                .context
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        None => writeln!(
+            out,
+            "Aucun contexte de construction : rien du dépôt n'entre dans l'image."
+        ),
+    }
     .map_err(err)?;
     if manifest.container.install.is_some() {
         let list = |kind: inputs::Kind| {
@@ -112,14 +139,12 @@ pub fn approve(
     }
     engine.check().map_err(err)?;
     let key = repo_key(root);
-    let args = [
-        "build".to_string(),
-        format!("--label={LABEL}"),
-        format!("--label={LABEL_REPO}={key}"),
-        format!("--tag={image}"),
-        "--file=-".to_string(),
-        root.to_string_lossy().into_owned(),
-    ];
+    let context = manifest
+        .container
+        .build_context
+        .as_deref()
+        .map(|dir| dir.split('/').fold(root.to_path_buf(), |p, c| p.join(c)));
+    let args = build_args(&key, &image, context.as_deref());
     let ok = engine.run_inherit(&args, &dockerfile).map_err(err)?;
     if !ok {
         return Err(err(
@@ -228,6 +253,23 @@ pub fn is_yes(answer: &str) -> bool {
     )
 }
 
+/// Arguments de `docker build` (D6b.6). Sans contexte déclaré, `-` : le
+/// Dockerfile arrive par l'entrée standard et rien du repo n'est envoyé au
+/// moteur, `.dockerignore` compris.
+fn build_args(key: &str, image: &str, context: Option<&Path>) -> Vec<String> {
+    let mut args = vec![
+        "build".to_string(),
+        format!("--label={LABEL}"),
+        format!("--label={LABEL_REPO}={key}"),
+        format!("--tag={image}"),
+    ];
+    match context {
+        Some(dir) => args.extend(["--file=-".to_string(), dir.to_string_lossy().into_owned()]),
+        None => args.push("-".to_string()),
+    }
+    args
+}
+
 /// Ce que `unlock` a fait.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Unlocked {
@@ -327,6 +369,15 @@ mod tests {
 
     fn missing_engine() -> Engine {
         Engine::new("/nonexistent/la-console-docker")
+    }
+
+    #[test]
+    fn build_has_no_context_unless_declared() {
+        let args = build_args("k", "img:1", None);
+        assert_eq!(args.last().unwrap(), "-");
+        assert!(!args.iter().any(|a| a.starts_with("--file")));
+        let args = build_args("k", "img:1", Some(Path::new("/repo/docker")));
+        assert_eq!(&args[args.len() - 2..], ["--file=-", "/repo/docker"]);
     }
 
     #[test]

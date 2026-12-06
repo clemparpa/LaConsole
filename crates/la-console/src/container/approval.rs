@@ -27,6 +27,8 @@ pub enum ApprovalError {
     Io(String, std::io::Error),
     #[error("approbation illisible ({0}) : {1}")]
     Corrupt(String, String),
+    #[error("contexte de construction : {0}")]
+    Context(String),
 }
 
 /// Les deux fichiers approuvés, lus une seule fois.
@@ -35,6 +37,9 @@ pub struct Sources {
     pub manifest: Vec<u8>,
     /// Absent tant que `la-console approve` ne l'a pas créé.
     pub dockerfile: Option<Vec<u8>>,
+    /// Fichiers du contexte de construction déclaré (D6b.6), chemin relatif
+    /// à la racine → empreinte. Vide sans contexte.
+    pub context: std::collections::BTreeMap<String, String>,
 }
 
 impl Sources {
@@ -45,9 +50,19 @@ impl Sources {
             return Ok(None);
         };
         let dockerfile = read_bounded(&root.join(DOCKERFILE), DOCKERFILE)?;
+        // Un manifeste invalide est refusé plus tard, avec son erreur.
+        let declared = std::str::from_utf8(&manifest)
+            .ok()
+            .and_then(|text| super::manifest::Manifest::parse(text).ok())
+            .and_then(|manifest| manifest.container.build_context);
+        let context = match declared {
+            Some(dir) => context_digests(root, &dir)?,
+            None => Default::default(),
+        };
         Ok(Some(Self {
             manifest,
             dockerfile,
+            context,
         }))
     }
 
@@ -61,8 +76,47 @@ impl Sources {
             hasher.update((bytes.len() as u64).to_le_bytes());
             hasher.update(bytes);
         }
+        // Sans contexte, l'empreinte reste celle d'avant D6b.6.
+        for (rel, digest) in &self.context {
+            for part in ["contexte", rel.as_str(), digest.as_str()] {
+                hasher.update(part.as_bytes());
+                hasher.update([0]);
+            }
+        }
         Some(hex(&hasher.finalize()))
     }
+}
+
+/// Empreinte de chaque fichier du sous-dossier `dir`. Un lien ou un fichier
+/// spécial est refusé : le moteur le copierait tel quel dans l'image.
+fn context_digests(
+    root: &Path,
+    dir: &str,
+) -> Result<std::collections::BTreeMap<String, String>, ApprovalError> {
+    use super::inputs::Kind;
+    let fail = |msg: String| ApprovalError::Context(format!("« {dir} » : {msg}"));
+    let top = dir.split('/').fold(root.to_path_buf(), |p, c| p.join(c));
+    match std::fs::symlink_metadata(&top) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Err(fail("pas un dossier".to_string())),
+        Err(err) => return Err(fail(err.to_string())),
+    }
+    let mut files = std::collections::BTreeMap::new();
+    for entry in super::plan::walk(&top, &[]) {
+        let entry = entry.map_err(|err| fail(err.to_string()))?;
+        let kind = entry
+            .file_type()
+            .ok_or_else(|| fail("type illisible".to_string()))?;
+        if kind.is_dir() {
+            continue;
+        }
+        let rel = super::plan::relative(root, entry.path()).map_err(fail)?;
+        if !kind.is_file() {
+            return Err(fail(format!("{rel} : lien ou fichier spécial refusé")));
+        }
+        files.insert(rel, Kind::Input);
+    }
+    super::inputs::stage(root, &files, None).map_err(fail)
 }
 
 /// Lit un fichier de configuration de l'humain, borné. `Ok(None)` s'il
@@ -329,6 +383,7 @@ mod tests {
         Sources {
             manifest: manifest.to_vec(),
             dockerfile: dockerfile.map(<[u8]>::to_vec),
+            context: Default::default(),
         }
     }
 
@@ -361,6 +416,49 @@ mod tests {
             Sources::read(dir.path()).unwrap(),
             Some(sources(b"m", Some(b"FROM a\n")))
         );
+    }
+
+    /// D6b.6 : le contexte déclaré entre dans l'empreinte ; un lien y est
+    /// refusé.
+    #[test]
+    fn declared_build_context_is_part_of_the_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let manifest = "version = 2\n[commands.t]\ndescription = \"t\"\nprogram = \"true\"\n\
+            timeout_secs = 5\n[container]\nimage = \"alpine:3.20\"\nbuild_context = \"docker\"\n";
+        std::fs::write(root.join(MANIFEST_FILE), manifest).unwrap();
+        std::fs::create_dir_all(root.join(".la-console")).unwrap();
+        std::fs::write(root.join(DOCKERFILE), "FROM a\n").unwrap();
+        assert!(matches!(
+            Sources::read(root),
+            Err(ApprovalError::Context(_))
+        ));
+        std::fs::create_dir_all(root.join("docker/sub")).unwrap();
+        std::fs::write(root.join("docker/sub/tool.sh"), "v1").unwrap();
+        std::fs::write(root.join("docker/.dockerignore"), "*.tmp").unwrap();
+        let first = Sources::read(root).unwrap().unwrap();
+        let keys: Vec<&String> = first.context.keys().collect();
+        assert_eq!(keys, ["docker/.dockerignore", "docker/sub/tool.sh"]);
+        let digest = first.digest().unwrap();
+        assert_ne!(
+            digest,
+            sources(manifest.as_bytes(), Some(b"FROM a\n"))
+                .digest()
+                .unwrap()
+        );
+        std::fs::write(root.join("docker/.dockerignore"), "").unwrap();
+        assert_ne!(
+            Sources::read(root).unwrap().unwrap().digest().unwrap(),
+            digest
+        );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/etc/hosts", root.join("docker/link")).unwrap();
+            assert!(matches!(
+                Sources::read(root),
+                Err(ApprovalError::Context(_))
+            ));
+        }
     }
 
     #[test]

@@ -180,6 +180,7 @@ mod tests {
             lockfiles: vec!["Cargo.lock".to_string(), "absent.lock".to_string()],
             inputs: list(inputs),
             extra_inputs: list(extra),
+            build_context: None,
         }
     }
 

@@ -309,6 +309,7 @@ volumes = ["target"]             # dossiers inscriptibles
 lockfiles = ["Cargo.lock"]       # changés : `trusted` refusé jusqu'à install
 inputs = ["/Cargo.toml", "/crates/*/Cargo.toml"]    # lus par install : protégés, approuvés
 extra_inputs = ["/crates/*/src/lib.rs", "/crates/*/src/main.rs"]  # présents pour install, non protégés
+# build_context = "docker"       # facultatif : seul dossier vu par docker build
 
 [commands.fmt-fix]
 description = "Formate le code"
@@ -346,6 +347,15 @@ lancer) :
   (outils, `ENV`), mais doit garder la ligne qui copie `timeout` (voir plus
   bas) ; `approve` refuse sans elle. Toute modification de l'un des deux
   fichiers exige une nouvelle approbation.
+
+  **Contexte de construction** (D6b.6) : par défaut, aucun. Le Dockerfile
+  est passé seul au moteur, rien du dépôt n'entre dans l'image (un `COPY`
+  depuis le dépôt échoue ; `COPY --from=<image>` marche). Un Dockerfile qui
+  a besoin de fichiers les trouve dans un sous-dossier déclaré par
+  `build_context = "docker"` dans `[container]` : ce dossier, son
+  `.dockerignore` compris, est protégé en écriture, et son contenu entre
+  dans l'empreinte approuvée. Un lien, un fichier spécial ou un fichier
+  sensible y est refusé.
 - `la-console install --root <dépôt>` : lance `install` dans le conteneur,
   **avec** le réseau, pour remplir les volumes (dépendances) ; si elle
   réussit, enregistre l'empreinte des `lockfiles`. Le conteneur
