@@ -13,6 +13,7 @@ use std::time::Duration;
 use super::approval::{image_tag, repo_key, ApprovalError, Sources, Store};
 use super::arguments::{bind, syntax};
 use super::engine::{Engine, EngineError};
+use super::inputs;
 use super::lockfiles::{changed, digests};
 use super::manifest::{check_dockerfile, Manifest, DOCKERFILE, MANIFEST_FILE};
 use super::plan::{
@@ -183,6 +184,7 @@ impl Session {
         let what = format!("trusted {name}");
         let launch = |writable: Option<&Zones>| {
             self.launch(
+                &self.root,
                 image,
                 &cmd.program,
                 &args,
@@ -268,7 +270,13 @@ impl Session {
     /// Zones protégées du repo : `[protected_files]` et lockfiles du
     /// manifeste approuvé (D4.4).
     fn protected(&self, manifest: &Manifest) -> Result<Protected, ExecError> {
-        Protected::new(&self.protected_patterns, &manifest.container.lockfiles)
+        let patterns: Vec<String> = self
+            .protected_patterns
+            .iter()
+            .chain(&manifest.container.inputs)
+            .cloned()
+            .collect();
+        Protected::new(&patterns, &manifest.container.lockfiles)
             .map_err(|err| ExecError::Denied(err.to_string()))
     }
 
@@ -355,11 +363,42 @@ impl Session {
                 "{MANIFEST_FILE} : aucune commande `install` dans [container]"
             )));
         };
-        let lockfiles = &manifest.container.lockfiles;
-        // Empreintes prises avant : ce sont ces fichiers-là qui sont
-        // installés (le repo est en lecture seule dans le conteneur).
-        let before = digests(&self.root, lockfiles).map_err(ExecError::Denied)?;
+        let container = &manifest.container;
+        // D6b.4 : le conteneur ne voit pas le dépôt, mais une copie des seules
+        // entrées déclarées, faite hors du dépôt ; ce sont ces octets-là qui
+        // sont comparés à l'approbation et installés.
+        let files =
+            inputs::collect(&self.root, container, &self.sensibles).map_err(ExecError::Denied)?;
+        let io =
+            |err: std::io::Error| ExecError::Fail(format!("install : copie des entrées : {err}"));
+        let staging_dir = self.store().dir().join("staging");
+        std::fs::create_dir_all(&staging_dir).map_err(io)?;
+        let staging = tempfile::Builder::new()
+            .prefix(&format!("{}-", self.key))
+            .tempdir_in(&staging_dir)
+            .map_err(io)?;
+        let staged =
+            inputs::stage(&self.root, &files, Some(staging.path())).map_err(ExecError::Denied)?;
+        let ask = "relancez `la-console approve --root <dépôt>`";
+        let approved = self
+            .store()
+            .approved_inputs(&self.root)
+            .map_err(|err| ExecError::Denied(err.to_string()))?
+            .ok_or_else(|| {
+                ExecError::Denied(format!("entrées d'install jamais approuvées : {ask}"))
+            })?;
+        let changed = inputs::changed(&approved, &inputs::approved_part(&files, &staged));
+        if !changed.is_empty() {
+            return Err(ExecError::Denied(format!(
+                "entrées d'install modifiées depuis l'approbation : {} ; {ask}",
+                changed.join(", ")
+            )));
+        }
+        let before = digests(staging.path(), &container.lockfiles).map_err(ExecError::Denied)?;
+        // Ni le HOME ni les volumes : une commande `trusted` a pu les écrire.
+        self.reset_volumes(&container.volumes)?;
         let outcome = self.launch(
+            staging.path(),
             image,
             &install.program,
             &install.args,
@@ -379,8 +418,11 @@ impl Session {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// `source` : dossier monté comme répertoire de travail (le repo, ou la
+    /// copie des entrées d'`install`).
     fn launch(
         &self,
+        source: &Path,
         image: &str,
         program: &str,
         args: &[String],
@@ -411,10 +453,10 @@ impl Session {
             )));
         }
         let volumes = &manifest.container.volumes;
-        self.create_mountpoints(volumes)?;
+        self.create_mountpoints(source, volumes)?;
         let user = container_user(&self.root);
         self.ensure_volumes(image, volumes, &user)?;
-        let overlays = find_sensitive(&self.root, &self.sensibles, volumes).map_err(|err| {
+        let overlays = find_sensitive(source, &self.sensibles, volumes).map_err(|err| {
             ExecError::Denied(format!("recouvrement des fichiers sensibles : {err}"))
         })?;
         let (empty_file, empty_dir) = self.empty_mounts()?;
@@ -430,7 +472,7 @@ impl Session {
             name: &name,
             pid,
             image,
-            root: &self.root,
+            root: source,
             program,
             args,
             env,
@@ -481,9 +523,9 @@ impl Session {
     /// lecture seule : la console crée les dossiers vides manquants, sans
     /// suivre de lien.
     #[allow(clippy::disallowed_methods)] // dossiers déclarés par l'humain dans le manifeste
-    fn create_mountpoints(&self, volumes: &[String]) -> Result<(), ExecError> {
+    fn create_mountpoints(&self, source: &Path, volumes: &[String]) -> Result<(), ExecError> {
         for volume in volumes {
-            let mut path = self.root.clone();
+            let mut path = source.to_path_buf();
             for part in volume.split('/') {
                 path.push(part);
                 match std::fs::symlink_metadata(&path) {
@@ -510,6 +552,23 @@ impl Session {
     /// Crée les volumes manquants du repo et les donne à l'utilisateur du
     /// conteneur (un conteneur bref, root avec la seule capacité `CHOWN`,
     /// sans réseau).
+    /// Supprime le HOME et les volumes du repo (D6b.4), recréés vides au
+    /// lancement. Refus si l'un d'eux sert encore à un conteneur.
+    fn reset_volumes(&self, volumes: &[String]) -> Result<(), ExecError> {
+        self.engine.check().map_err(denied)?;
+        let mut args: Vec<String> = vec!["volume".into(), "rm".into(), "--force".into()];
+        args.extend(volumes.iter().map(|v| volume_name(&self.key, v)));
+        args.push(home_volume(&self.key));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.engine.call(&args).map_err(|err| {
+            ExecError::Denied(format!(
+                "install : volumes impossibles à vider ({err}) ; une commande `trusted` \
+                 tourne-t-elle encore ?"
+            ))
+        })?;
+        Ok(())
+    }
+
     fn ensure_volumes(&self, image: &str, volumes: &[String], user: &str) -> Result<(), ExecError> {
         let mut names: Vec<String> = volumes.iter().map(|v| volume_name(&self.key, v)).collect();
         names.push(home_volume(&self.key));
@@ -811,7 +870,8 @@ mod tests {
                     "sh",
                 ])
                 .arg(format!(
-                    "#!/bin/sh\ncase \"$1\" in\n  version) echo linux ;;\n  \
+                    "#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/calls\"\n\
+                     case \"$1\" in\n  version) echo linux ;;\n  \
                      image) echo sha256:0 ;;\n  run) {body} ;;\nesac\nexit 0\n"
                 ))
                 .arg(&path)
@@ -866,6 +926,73 @@ mod tests {
             assert!(seen.contains("pas été vérifiée jusqu'au bout"), "{seen}");
             assert_eq!(session.locked(), None);
             assert_eq!(f.session(missing_engine()).locked(), None);
+        }
+
+        /// D6b.4 : `install` ne voit qu'une copie de ses entrées approuvées,
+        /// après avoir vidé le HOME et les volumes.
+        #[test]
+        fn install_sees_a_copy_of_its_approved_inputs_only() {
+            let manifest = format!(
+                "{WRITES}volumes = [\"target\"]\nlockfiles = [\"app.lock\"]\n\
+                 inputs = [\"deps.txt\"]\nextra_inputs = [\"src.txt\"]\n\
+                 install = {{ program = \"true\" }}\n"
+            );
+            let f = Fixture::with(&manifest);
+            f.approve();
+            for rel in ["deps.txt", "src.txt", "app.lock", "tool.conf"] {
+                std::fs::write(f.repo.path().join(rel), rel).unwrap();
+            }
+            let bin = tempfile::tempdir().unwrap();
+            let config = f.config.path().display().to_string();
+            let seen = format!("ls -R \"{config}/staging\" > \"{config}/seen\"");
+            let session = f.session(engine(bin.path(), &seen));
+            let denial = |session: &Session| match session.install() {
+                Err(ExecError::Denied(msg)) => msg,
+                other => panic!("refus attendu : {other:?}"),
+            };
+            assert!(denial(&session).contains("jamais approuvées"));
+
+            let manifest = session.manifest().unwrap().clone();
+            let files =
+                inputs::collect(f.repo.path(), &manifest.container, &session.sensibles).unwrap();
+            let digests = inputs::stage(f.repo.path(), &files, None).unwrap();
+            f.store()
+                .record_inputs(f.repo.path(), &inputs::approved_part(&files, &digests))
+                .unwrap();
+            assert_eq!(session.install().unwrap().code, 0);
+            let seen = std::fs::read_to_string(f.config.path().join("seen")).unwrap();
+            for name in ["deps.txt", "src.txt", "app.lock", "target"] {
+                assert!(seen.contains(name), "{name} absent : {seen}");
+            }
+            assert!(
+                !seen.contains("tool.conf") && !seen.contains(MANIFEST_FILE),
+                "{seen}"
+            );
+            let calls = std::fs::read_to_string(bin.path().join("calls")).unwrap();
+            let reset = calls.find("volume rm --force").expect("volumes vidés");
+            let run = calls.rfind("\nrun ").expect("conteneur lancé");
+            assert!(reset < run, "{calls}");
+            let run_line = calls[run..].lines().nth(1).unwrap();
+            assert!(!run_line.contains("--network=none"), "réseau : {run_line}");
+            assert!(run_line.contains("staging"), "copie montée : {run_line}");
+            assert!(
+                !run_line.contains(&format!("src={},", f.repo.path().display())),
+                "le dépôt ne doit pas être monté : {run_line}"
+            );
+            assert_eq!(
+                std::fs::read_dir(f.config.path().join("staging"))
+                    .unwrap()
+                    .count(),
+                0,
+                "copie supprimée"
+            );
+
+            std::fs::write(f.repo.path().join("app.lock"), "v2").unwrap();
+            let msg = denial(&session);
+            assert!(
+                msg.contains("modifiées depuis l'approbation : app.lock"),
+                "{msg}"
+            );
         }
 
         #[test]
@@ -1163,16 +1290,20 @@ mod tests {
         let f = Fixture::new();
         let session = f.session(missing_engine());
         session
-            .create_mountpoints(&["a/b".to_string(), "target".to_string()])
+            .create_mountpoints(f.repo.path(), &["a/b".to_string(), "target".to_string()])
             .unwrap();
         assert!(f.repo.path().join("a/b").is_dir());
         std::fs::write(f.repo.path().join("file"), "x").unwrap();
-        assert!(session.create_mountpoints(&["file".to_string()]).is_err());
+        assert!(session
+            .create_mountpoints(f.repo.path(), &["file".to_string()])
+            .is_err());
         #[cfg(unix)]
         {
             let outside = tempfile::tempdir().unwrap();
             std::os::unix::fs::symlink(outside.path(), f.repo.path().join("link")).unwrap();
-            assert!(session.create_mountpoints(&["link/x".to_string()]).is_err());
+            assert!(session
+                .create_mountpoints(f.repo.path(), &["link/x".to_string()])
+                .is_err());
             assert!(!outside.path().join("x").exists());
         }
     }

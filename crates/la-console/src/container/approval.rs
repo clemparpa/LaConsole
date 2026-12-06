@@ -116,6 +116,14 @@ struct InstallRecord {
     lockfiles: std::collections::BTreeMap<String, String>,
 }
 
+/// Empreintes des entrées d'`install` approuvées (D6b.4).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InputsRecord {
+    root: String,
+    files: std::collections::BTreeMap<String, String>,
+}
+
 /// Verrou d'un repo (D6b.3) : une commande `writes = true` a touché une zone,
 /// ou sa vérification n'a pas pu conclure. Seul l'humain le lève.
 #[derive(Debug, Serialize, Deserialize)]
@@ -215,6 +223,29 @@ impl Store {
             digest: digest.to_string(),
         };
         self.write("approvals", root, &record)
+    }
+
+    /// Empreintes des entrées d'`install` approuvées, s'il y en a.
+    pub fn approved_inputs(
+        &self,
+        root: &Path,
+    ) -> Result<Option<std::collections::BTreeMap<String, String>>, ApprovalError> {
+        Ok(self
+            .read("inputs", root, |r: &InputsRecord| &r.root)?
+            .map(|r| r.files))
+    }
+
+    /// Enregistre les empreintes des entrées d'`install` approuvées.
+    pub fn record_inputs(
+        &self,
+        root: &Path,
+        files: &std::collections::BTreeMap<String, String>,
+    ) -> Result<PathBuf, ApprovalError> {
+        let record = InputsRecord {
+            root: root.to_string_lossy().into_owned(),
+            files: files.clone(),
+        };
+        self.write("inputs", root, &record)
     }
 
     /// Pose le verrou du repo (D6b.3), ou remplace sa raison.

@@ -680,7 +680,8 @@ fn approve_removes_old_images_and_clean_removes_all() {
 
 /// Critère de sortie (D3.4 bis) : un lockfile modifié fait refuser
 /// `trusted` avec le message attendu ; après `install` par l'humain, la
-/// commande passe.
+/// commande passe. Depuis D6b.4, le lockfile est une entrée d'`install` :
+/// modifié, il exige d'abord une nouvelle approbation.
 #[test]
 fn changed_lockfile_requires_install_by_the_human() {
     if !docker_tests_enabled() {
@@ -691,19 +692,23 @@ fn changed_lockfile_requires_install_by_the_human() {
         "volumes = [\"target\"]\nlockfiles = [\"app.lock\"]\n\
          install = { program = \"sh\", args = [\"-c\", \"cp app.lock target/installed\"] }",
     );
-    let (repo, _cleanup) = approved_repo(&manifest);
+    let repo = Repo::new(&manifest);
     repo.write("status.txt", "0");
     repo.write("app.lock", "v1");
+    let _cleanup = EngineCleanup(repo_key(&repo.root));
+    let ok = |out: std::process::Output| {
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        )
+    };
+    ok(repo.cli(&["approve", "--yes"]));
     let mut console = repo.console(None, &[]);
     assert_denied(&console.exec("trusted test"), "jamais installées");
     console.close();
 
-    let out = repo.cli(&["install"]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    ok(repo.cli(&["install"]));
     let mut console = repo.console(None, &[]);
     assert_eq!(console.exec("trusted test")["ok"], true);
     repo.write("app.lock", "v2");
@@ -715,14 +720,73 @@ fn changed_lockfile_requires_install_by_the_human() {
     console.close();
 
     let out = repo.cli(&["install"]);
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("entrées d'install modifiées depuis l'approbation : app.lock"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    ok(repo.cli(&["approve", "--yes"]));
+    ok(repo.cli(&["install"]));
+    let mut console = repo.console(None, &[]);
+    assert_eq!(console.exec("trusted test")["ok"], true);
+    console.close();
+}
+
+/// D6b.4 (défaut 5) : `install`, qui a le réseau, ne voit que ses entrées :
+/// ni un fichier de réglage non déclaré, ni ce qu'une commande `trusted` a
+/// laissé dans le HOME ou un volume. Les entrées sont protégées en écriture.
+#[test]
+fn install_sees_only_its_inputs() {
+    if !docker_tests_enabled() {
+        return;
+    }
+    let check = "set -e; test -f deps.txt; test -f src/main.txt; \
+                 test ! -e tool.conf; test ! -e src/other.txt; test ! -e .env; \
+                 test ! -e $HOME/poison; test ! -e target/poison; \
+                 cp deps.txt target/installed";
+    let manifest = format!(
+        "version = 2\n\n[commands.poison]\ndescription = \"p\"\nprogram = \"sh\"\n\
+         args = [\"-c\", \"touch $HOME/poison target/poison\"]\ntimeout_secs = 60\n\n\
+         [container]\nimage = \"alpine:3.20\"\nvolumes = [\"target\"]\n\
+         inputs = [\"deps.txt\"]\nextra_inputs = [\"src/main.txt\"]\n\
+         install = {{ program = \"sh\", args = [\"-c\", \"{check}\"] }}\n"
+    );
+    let repo = Repo::new(&manifest);
+    for rel in [
+        "deps.txt",
+        "src/main.txt",
+        "src/other.txt",
+        "tool.conf",
+        ".env",
+    ] {
+        repo.write(rel, "x");
+    }
+    let _cleanup = EngineCleanup(repo_key(&repo.root));
+    let out = repo.cli(&["approve", "--yes"]);
     assert!(
         out.status.success(),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    let shown = String::from_utf8_lossy(&out.stderr);
+    assert!(shown.contains("approuvées ici : deps.txt"), "{shown}");
+    assert!(shown.contains("non protégés : src/main.txt"), "{shown}");
+
     let mut console = repo.console(None, &[]);
-    assert_eq!(console.exec("trusted test")["ok"], true);
+    assert_eq!(console.exec("trusted poison")["ok"], true);
+    assert_denied(&console.exec("echo y > deps.txt"), "protected path");
     console.close();
+    let out = repo.cli(&["install"]);
+    assert!(
+        out.status.success(),
+        "install a vu plus que ses entrées : {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // Rien n'est resté dans le dossier de configuration.
+    let staging = repo.config.path().join("staging");
+    assert_eq!(std::fs::read_dir(staging).unwrap().count(), 0);
 }
 
 /// Copie récursive d'un dossier d'exemple (sans `node_modules`).

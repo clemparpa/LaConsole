@@ -79,7 +79,7 @@ fn admin(command: CliCommand) {
         },
         CliCommand::Approve { root, yes } => {
             let root = canonical_root(&root);
-            la_console::config::Config::load(&root).unwrap_or_else(|err| fail(err));
+            let config = la_console::config::Config::load(&root).unwrap_or_else(|err| fail(err));
             let store = Store::locate().unwrap_or_else(|err| fail(err));
             let mut confirm = || {
                 let mut answer = String::new();
@@ -89,6 +89,7 @@ fn admin(command: CliCommand) {
                 &root,
                 &engine,
                 &store,
+                &config.sensibles,
                 yes,
                 &mut std::io::stderr(),
                 &mut confirm,
@@ -175,12 +176,24 @@ fn main() {
     // Conteneurs laissés par une console arrêtée brutalement (D2.9).
     let cleaner = container.clone();
     std::thread::spawn(move || cleaner.remove_orphans());
-    // D4.4 : lockfiles du manifeste approuvé, s'il y en a un.
-    let lockfiles = container
+    // D4.4, D6b.4 : lockfiles et entrées d'install du manifeste approuvé,
+    // s'il y en a un.
+    let (lockfiles, inputs) = container
         .manifest()
-        .map(|manifest| manifest.container.lockfiles.clone())
+        .map(|manifest| {
+            (
+                manifest.container.lockfiles.clone(),
+                manifest.container.inputs.clone(),
+            )
+        })
         .unwrap_or_default();
-    let protected = la_console::protected::Protected::new(&config.protected_patterns, &lockfiles)
+    let patterns: Vec<String> = config
+        .protected_patterns
+        .iter()
+        .chain(&inputs)
+        .cloned()
+        .collect();
+    let protected = la_console::protected::Protected::new(&patterns, &lockfiles)
         .unwrap_or_else(|err| fail(err));
     let opts = la_console::console::Options {
         timeout_secs: cli.timeout_secs,

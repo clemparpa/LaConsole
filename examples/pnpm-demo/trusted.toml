@@ -19,3 +19,6 @@ image = "node:24-alpine"
 install = { program = "pnpm", args = ["install", "--frozen-lockfile", "--store-dir=/home/la-console/.pnpm-store"] }
 volumes = ["node_modules"]
 lockfiles = ["pnpm-lock.yaml"]
+# Seuls fichiers que voit `install` (avec le lockfile) : protégés en
+# écriture, une modification exige une nouvelle approbation.
+inputs = ["/package.json"]

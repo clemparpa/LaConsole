@@ -112,6 +112,11 @@ avec `gix` (D6.1) :
   lisible dans l'historique sous ce nom.
 - `git blame` : le calcul lui-même n'est pas interruptible ; le budget de
   temps est vérifié avant et après (D6.14).
+- `la-console install` a le réseau : elle ne voit qu'une copie des
+  fichiers déclarés (`inputs`, protégés et approuvés ; `extra_inputs`, tels
+  quels), avec un `HOME` et des volumes vidés (D6b.4). Un fichier de réglage
+  d'outil mis dans `extra_inputs` serait lu avec le réseau : c'est à
+  l'humain de ne pas l'y mettre.
 - Une commande `trusted` lit tout le dépôt monté, `.git` compris : un
   fichier sensible déjà suivi par git y reste lisible dans l'historique
   (D5.4, voir README.md).

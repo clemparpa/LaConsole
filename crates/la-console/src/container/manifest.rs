@@ -118,6 +118,16 @@ pub struct Container {
     /// (D3.4 bis), chemins relatifs à la racine.
     #[serde(default)]
     pub lockfiles: Vec<String>,
+    /// Fichiers que lit `install` (D6b.4), motifs `.gitignore` : protégés en
+    /// écriture et enregistrés par `approve`. Les lockfiles en font partie
+    /// d'office.
+    #[serde(default)]
+    pub inputs: Vec<String>,
+    /// Fichiers qu'`install` doit voir sans les interpréter (sources dont
+    /// l'outil exige la présence) : copiés tels quels, ni protégés ni
+    /// approuvés. Aucun fichier de réglage d'outil ici.
+    #[serde(default)]
+    pub extra_inputs: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -246,6 +256,13 @@ fn check_container(container: &Container) -> Result<(), ManifestError> {
                 )));
             }
         }
+    }
+    for (field, patterns) in [
+        ("inputs", &container.inputs),
+        ("extra_inputs", &container.extra_inputs),
+    ] {
+        super::inputs::matcher(patterns)
+            .map_err(|err| invalid(format!("[container] {field} : {err}")))?;
     }
     for (idx, lockfile) in container.lockfiles.iter().enumerate() {
         if !is_volume_path(lockfile) {

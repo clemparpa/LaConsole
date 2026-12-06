@@ -307,6 +307,8 @@ image = "rust:1.93"
 install = { program = "cargo", args = ["fetch", "--locked"] }   # la-console install
 volumes = ["target"]             # dossiers inscriptibles
 lockfiles = ["Cargo.lock"]       # changés : `trusted` refusé jusqu'à install
+inputs = ["/Cargo.toml", "/crates/*/Cargo.toml"]    # lus par install : protégés, approuvés
+extra_inputs = ["/crates/*/src/lib.rs", "/crates/*/src/main.rs"]  # présents pour install, non protégés
 
 [commands.fmt-fix]
 description = "Formate le code"
@@ -346,7 +348,22 @@ lancer) :
   fichiers exige une nouvelle approbation.
 - `la-console install --root <dépôt>` : lance `install` dans le conteneur,
   **avec** le réseau, pour remplir les volumes (dépendances) ; si elle
-  réussit, enregistre l'empreinte des `lockfiles`.
+  réussit, enregistre l'empreinte des `lockfiles`. Le conteneur
+  d'installation **ne voit pas le dépôt** (D6b.4) : son dossier de travail
+  est une copie, faite hors du dépôt, des seuls fichiers déclarés :
+  - `inputs` (motifs `.gitignore`) et `lockfiles`, d'office : ce que l'outil
+    lit (manifestes, réglages de l'outil). Ils sont protégés en écriture ;
+    `approve` les liste et enregistre leur empreinte ; un changement exige
+    une nouvelle approbation avant `install` ;
+  - `extra_inputs` : fichiers dont l'outil exige seulement la présence
+    (`cargo fetch` veut `src/lib.rs` ou `src/main.rs`), copiés tels quels,
+    ni protégés ni approuvés. **N'y mettez aucun fichier de réglage** : son
+    contenu, écrit par l'agent, serait lu par un outil qui a le réseau.
+
+  Un fichier sensible désigné est refusé. Le `HOME` et les volumes du
+  dépôt sont vidés avant chaque installation (une commande `trusted` a pu
+  les écrire) : tout est retéléchargé, et `target` reconstruit. `install`
+  est refusé tant que le dépôt est verrouillé.
 - `la-console clean --root <dépôt> [--images]` : supprime les volumes du
   dépôt, et ses images avec `--images`.
 - `la-console unlock --root <dépôt>` : affiche la raison du verrou posé

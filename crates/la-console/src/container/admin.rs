@@ -7,6 +7,7 @@ use std::path::Path;
 
 use super::approval::{image_tag, repo_key, Sources, Store};
 use super::engine::Engine;
+use super::inputs;
 use super::manifest::{check_dockerfile, default_dockerfile, Manifest, DOCKERFILE, MANIFEST_FILE};
 use super::plan::{LABEL, LABEL_REPO};
 
@@ -36,6 +37,7 @@ pub fn approve(
     root: &Path,
     engine: &Engine,
     store: &Store,
+    sensibles: &crate::config::Sensibles,
     assume_yes: bool,
     out: &mut dyn Write,
     confirm: &mut dyn FnMut() -> bool,
@@ -64,6 +66,10 @@ pub fn approve(
     check_dockerfile(&dockerfile).map_err(err)?;
     let digest = sources.digest().expect("Dockerfile lu");
     let image = image_tag(&repo_key(root), &digest);
+    // D6b.4 : ce que verra `install`, empreintes prises maintenant.
+    let files = inputs::collect(root, &manifest.container, sensibles).map_err(err)?;
+    let staged = inputs::stage(root, &files, None).map_err(err)?;
+    let approved_inputs = inputs::approved_part(&files, &staged);
     write!(
         out,
         "--- {MANIFEST_FILE} ---\n{}\n--- {DOCKERFILE} ---\n{}\n---\n\
@@ -73,6 +79,29 @@ pub fn approve(
         String::from_utf8_lossy(&dockerfile).trim_end(),
     )
     .map_err(err)?;
+    if manifest.container.install.is_some() {
+        let list = |kind: inputs::Kind| {
+            let names: Vec<&str> = files
+                .iter()
+                .filter(|(_, k)| **k == kind)
+                .map(|(rel, _)| rel.as_str())
+                .collect();
+            if names.is_empty() {
+                "aucun".to_string()
+            } else {
+                names.join(", ")
+            }
+        };
+        writeln!(
+            out,
+            "`la-console install` (avec réseau) ne verra que ces fichiers :\n\
+             - entrées, protégées en écriture, approuvées ici : {}\n\
+             - lus tels quels, non protégés : {}",
+            list(inputs::Kind::Input),
+            list(inputs::Kind::Extra),
+        )
+        .map_err(err)?;
+    }
     if !assume_yes {
         write!(out, "Approuver et construire l'image ? [o/N] ").map_err(err)?;
         out.flush().map_err(err)?;
@@ -97,6 +126,7 @@ pub fn approve(
             "construction de l'image échouée : rien n'est enregistré",
         ));
     }
+    store.record_inputs(root, &approved_inputs).map_err(err)?;
     let path = store.record(root, &digest).map_err(err)?;
     writeln!(out, "Approuvé ({}).", path.display()).map_err(err)?;
     // Anciennes images du repo (D3.7) : au mieux, une image encore utilisée
@@ -339,6 +369,7 @@ mod tests {
             repo.path(),
             &missing_engine(),
             &store,
+            &Default::default(),
             false,
             &mut out,
             &mut || {
@@ -371,6 +402,7 @@ mod tests {
             repo.path(),
             &missing_engine(),
             &Store::at(config.path()),
+            &Default::default(),
             false,
             &mut out,
             &mut || false,
@@ -395,6 +427,7 @@ mod tests {
             repo.path(),
             &missing_engine(),
             &Store::at(config.path()),
+            &Default::default(),
             false,
             &mut out,
             &mut || panic!("refus avant la question"),
@@ -417,6 +450,7 @@ mod tests {
             repo.path(),
             &missing_engine(),
             &store,
+            &Default::default(),
             true,
             &mut Vec::new(),
             &mut || panic!("--yes : pas de question"),
@@ -434,6 +468,7 @@ mod tests {
             repo.path(),
             &missing_engine(),
             &store,
+            &Default::default(),
             true,
             &mut Vec::new(),
             &mut || true
@@ -446,6 +481,7 @@ mod tests {
             repo.path(),
             &missing_engine(),
             &store,
+            &Default::default(),
             true,
             &mut Vec::new(),
             &mut || true
