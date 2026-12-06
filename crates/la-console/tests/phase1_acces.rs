@@ -348,3 +348,34 @@ fn les_chemins_de_l_hote_ne_ressortent_pas() {
     assert_eq!(stdout(&resp), "1 /b.txt\n", "{resp}");
     s.close();
 }
+
+/// D6b.8 (défaut 9) : ni la taille ni la date d'un fichier sensible, quel
+/// que soit le chemin qui y mène.
+#[cfg(unix)]
+#[test]
+fn ls_l_ne_montre_rien_d_un_fichier_sensible() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    common::ensure_config(root);
+    std::fs::write(root.join(".env"), "SECRET=123456789\n").unwrap();
+    std::fs::create_dir(root.join("sub")).unwrap();
+    std::os::unix::fs::symlink(".env", root.join("lien")).unwrap();
+    std::os::unix::fs::symlink("../.env", root.join("sub/l2")).unwrap();
+    let mut s = Session::start(root);
+    for cmd in ["ls -l lien", "ls -l sub/l2", "ls -l lien sub"] {
+        assert_denied(&s.exec(cmd), "sensitive file");
+    }
+    for cmd in [
+        "ls -l .env",
+        "ls -l ./.env",
+        "ls -l .e*",
+        "ls -la",
+        "ls -l /.env",
+    ] {
+        let resp = s.exec(cmd);
+        let out = stdout(&resp);
+        assert!(out.contains("? ?"), "{cmd}: {resp}");
+        assert!(!out.contains(" 17 "), "taille visible : {cmd}: {resp}");
+    }
+    s.close();
+}

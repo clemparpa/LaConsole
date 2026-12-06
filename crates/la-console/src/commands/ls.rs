@@ -194,6 +194,19 @@ fn classify(ctx: &Ctx, rel: &str, opts: Opts) -> Result<Listed, ExecError> {
         .map_err(|err| ExecError::Denied(format!("{rel}: {err}")))?;
     let meta = std::fs::symlink_metadata(&resolved)
         .map_err(|err| ExecError::Fail(format!("{rel}: {err}")))?;
+    // D6b.8 (défaut 9) : un autre chemin vers un fichier sensible (lien,
+    // autre forme du nom) ne montre ni sa taille ni sa date.
+    if opts.long {
+        let real = resolved
+            .strip_prefix(ctx.resolver.root())
+            .map(crate::platform::path_to_slash)
+            .unwrap_or_default();
+        if !ctx.sensibles.is_sensitive(rel, meta.is_dir())
+            && ctx.sensibles.is_sensitive(&real, meta.is_dir())
+        {
+            return Err(ExecError::Denied(format!("sensitive file: {rel}")));
+        }
+    }
     let single = |meta: &Metadata| {
         let long = opts
             .long
