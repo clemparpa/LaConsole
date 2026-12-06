@@ -71,6 +71,8 @@ fn protected_zones_are_never_written() {
     fs::create_dir_all(root.join(".git/hooks")).unwrap();
     fs::create_dir_all(root.join(".la-console")).unwrap();
     fs::create_dir_all(root.join("docs")).unwrap();
+    fs::create_dir_all(root.join(".pi/extensions")).unwrap();
+    fs::create_dir_all(root.join("sub/.pi")).unwrap();
     let protected = [
         ".git/config",
         ".git/hooks/pre-commit",
@@ -79,6 +81,9 @@ fn protected_zones_are_never_written() {
         ".la-console/Dockerfile",
         ".env",
         "docs/guide.md",
+        ".pi/settings.json",
+        ".pi/extensions/x.ts",
+        "sub/.pi/mcp.json",
     ];
     for rel in protected {
         if rel != "la-console.toml" {
@@ -116,6 +121,11 @@ fn protected_zones_are_never_written() {
     assert_denied(&s.exec("mkdir .git/new"), "sensitive file");
     assert_denied(&s.exec("mv docs other"), "protected path");
     assert_denied(&s.exec("rm .git"), "sensitive file");
+    // D6t.6 : l'agent ne crée pas de configuration pi, à aucune profondeur.
+    assert_denied(&s.exec("mkdir -p .pi/skills"), "protected path");
+    assert_denied(&s.exec("mkdir -p app/.pi"), "protected path");
+    assert_denied(&s.exec("echo x > app/.pi"), "protected path");
+    assert_denied(&s.exec("mv .pi other"), "protected path");
     s.close();
     for rel in protected {
         if rel == "la-console.toml" {
@@ -126,6 +136,7 @@ fn protected_zones_are_never_written() {
     }
     assert!(!root.join(".git/new").exists());
     assert!(!root.join("docs/new.md").exists());
+    assert!(!root.join(".pi/skills").exists() && !root.join("app").exists());
     assert_eq!(read(root, "a.txt"), "ORIGINAL\n");
     assert!(!root.join("moved").exists() && !root.join("other").exists());
 }

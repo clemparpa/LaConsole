@@ -3,8 +3,8 @@
 //! Aucune écriture de la console n'y aboutit : ni création, ni
 //! modification, ni déplacement, ni suppression. Sont protégés :
 //!
-//! - [`ALWAYS_PROTECTED`] : `.git` et la configuration de la console, pour
-//!   tous les dépôts ;
+//! - [`ALWAYS_PROTECTED`] : `.git`, la configuration de la console et `.pi`
+//!   (configuration de pi, D6t.6), pour tous les dépôts ;
 //! - les lockfiles déclarés dans `trusted.toml` ;
 //! - les motifs ajoutés par l'humain dans `[protected_files]`.
 //!
@@ -18,9 +18,15 @@
 use crate::config::{ConfigError, Sensibles};
 
 /// Motifs protégés dans tout dépôt, au format `.gitignore`. Un dépôt git
-/// imbriqué (`.git` d'un sous-module) est protégé aussi.
-pub const ALWAYS_PROTECTED: &[&str] =
-    &[".git", "/la-console.toml", "/trusted.toml", "/.la-console/"];
+/// imbriqué (`.git` d'un sous-module) est protégé aussi. `.pi` l'est à toute
+/// profondeur : pi lit le `.pi` du dossier où on le lance (D6t.6).
+pub const ALWAYS_PROTECTED: &[&str] = &[
+    ".git",
+    "/la-console.toml",
+    "/trusted.toml",
+    "/.la-console/",
+    ".pi",
+];
 
 /// Ensemble des zones protégées d'un dépôt.
 #[derive(Debug, Clone)]
@@ -97,6 +103,10 @@ mod tests {
             ("trusted.toml", false),
             (".la-console", true),
             (".la-console/Dockerfile", false),
+            (".pi", true),
+            (".pi/extensions/x.ts", false),
+            (".PI/settings.json", false),
+            ("sous/dossier/.pi/settings.json", false),
         ] {
             assert!(p.is_protected(rel, is_dir), "{rel} devrait être protégé");
         }
@@ -105,6 +115,8 @@ mod tests {
             "examples/demo/trusted.toml",
             ".github/workflows/ci.yml",
             ".gitignore",
+            ".pipeline.yml",
+            "src/pi/main.rs",
             "src/main.rs",
         ] {
             assert!(!p.is_protected(rel, false), "{rel} ne devrait pas l'être");

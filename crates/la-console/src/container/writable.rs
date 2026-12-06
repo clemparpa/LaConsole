@@ -293,6 +293,17 @@ mod tests {
         assert!(before.changes(&scan(dir.path())).is_empty());
     }
 
+    /// D6t.6 : un `.pi` créé par une commande, à toute profondeur, est vu.
+    #[test]
+    fn a_created_pi_dir_is_reported() {
+        let dir = repo();
+        let root = dir.path();
+        let before = scan(root);
+        fs::create_dir_all(root.join("web/.pi/extensions")).unwrap();
+        fs::write(root.join("web/.pi/extensions/x.ts"), "y").unwrap();
+        assert_eq!(before.changes(&scan(root)), ["créée : web/.pi"]);
+    }
+
     #[test]
     fn created_moved_and_replaced_zones_are_reported() {
         let dir = repo();

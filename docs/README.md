@@ -50,9 +50,9 @@ est versionné ; **la console ne démarre pas sans lui**. Il contient :
   C'est un filet, pas une garantie.
 - `[protected_files]` : motifs (même format) que l'agent ne peut jamais
   créer, modifier, déplacer ni supprimer, **en plus** des zones toujours
-  protégées : `.git` (à toute profondeur), `la-console.toml`, `trusted.toml`,
-  `.la-console/`, les fichiers sensibles et les `lockfiles` du manifeste
-  approuvé. Facultatif.
+  protégées : `.git` et `.pi` (à toute profondeur), `la-console.toml`,
+  `trusted.toml`, `.la-console/`, les fichiers sensibles et les `lockfiles`
+  du manifeste approuvé. Facultatif.
 - `[write_limits]` : `max_mib_per_request`, octets que l'agent peut écrire
   en une requête, tous fichiers confondus (16 par défaut, de 1 à 1024).
   Facultatif.

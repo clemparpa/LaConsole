@@ -368,8 +368,8 @@ banc de test pour décider des outils Read et Edit sur des faits.
 publiés en release (macOS, Windows). `pi install npm:la-console`, puis
 l'agent de pi n'a accès au dépôt que par la console.
 
-**Décisions** (`decisions/phase-6ter.md`) : D6t.1 à D6t.9 tranchées,
-D6t.10 à trancher.
+**Décisions** (`decisions/phase-6ter.md`) : D6t.1 à D6t.10 tranchées le
+2026-12-07.
 
 **Critères de sortie** (D6t.5) : installation sur une machine vierge,
 macOS et Windows, puis une session pi qui corrige un test rouge sans

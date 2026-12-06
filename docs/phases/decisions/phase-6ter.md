@@ -3,8 +3,7 @@
 Référence : [état des lieux 06 ter](../etat-des-lieux/06ter-avant-phase-6ter.md),
 [spec des phases](../README.md#phase-6-ter--livrer-avec-pi).
 
-Statut : D6t.1 à D6t.9 tranchées par l'humain le 2026-12-07 ; D6t.10 à
-trancher.
+Statut : toutes tranchées par l'humain le 2026-12-07.
 
 | # | Sujet | Statut |
 |---|---|---|
@@ -17,7 +16,7 @@ trancher.
 | D6t.7 | Forme de l'outil et cycle de vie de la console | ✅ tranchée |
 | D6t.8 | Dépôt sans `la-console.toml` | ✅ tranchée |
 | D6t.9 | Publication (release GitHub, npm) | ✅ tranchée |
-| D6t.10 | Versions de pi prises en charge | ⏳ à trancher |
+| D6t.10 | Versions de pi prises en charge | ✅ tranchée |
 
 ## D6t.1 — Forme de l'extension
 
@@ -106,3 +105,4 @@ trancher.
   (celle qui a `setActiveTools`, `tool_call` et `project_trust`) ;
   l'extension refuse de démarrer si une de ces API manque, plutôt que de
   tourner sans enfermement.
+- **Décision (2026-12-07, recommandation retenue)**.
