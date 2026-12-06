@@ -17,6 +17,19 @@ pub const DEFAULT_MAX_HTTP_RESPONSE_BYTES: usize = 1024 * 1024;
 pub const DEFAULT_HTTP_TIMEOUT_SECS: u64 = 10;
 pub const MAX_REDIRECTS: usize = 5;
 
+/// En-têtes qu'une requête ne peut pas fixer (D6b.8).
+const TRANSPORT_HEADERS: &[&str] = &[
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "te",
+    "trailer",
+    "upgrade",
+    "proxy-connection",
+    "keep-alive",
+];
+
 const USAGE: &str = "http: usage: http <METHOD> <url> [--data <body>] [--header <k:v>]";
 
 /// Cible d'une requête, vérifiée : hôte local et port déclaré.
@@ -73,7 +86,15 @@ pub(crate) fn run(
                         "http: invalid header '{hv}' (expected k:v)"
                     )));
                 };
-                headers.push((k.trim().to_string(), v.trim().to_string()));
+                let (k, v) = (k.trim(), v.trim());
+                // D6b.8 (défaut 13) : les en-têtes de transport sont ceux de
+                // la console, jamais ceux de l'agent (requête déguisée).
+                if TRANSPORT_HEADERS.iter().any(|h| h.eq_ignore_ascii_case(k)) {
+                    return Err(ExecError::Denied(format!(
+                        "http: header '{k}' is set by the console, not by the request"
+                    )));
+                }
+                headers.push((k.to_string(), v.to_string()));
                 i += 2;
             }
             other => {
@@ -520,6 +541,28 @@ mod tests {
             assert!(
                 matches!(&err, ExecError::Fail(m) if m.contains(why)),
                 "{cmd}: {err:?}"
+            );
+        }
+    }
+
+    /// D6b.8 (défaut 13) : en-têtes de transport refusés, avant connexion
+    /// (port 1 : rien n'y écoute).
+    #[test]
+    fn transport_headers_are_refused() {
+        for header in [
+            "Host: evil.example",
+            "host:x",
+            "Content-Length: 0",
+            "Transfer-Encoding: chunked",
+            "Connection: keep-alive",
+            "TE: trailers",
+            "Upgrade: h2c",
+        ] {
+            let cmd = format!("http GET http://127.0.0.1:1/ --header '{header}'");
+            let err = run_ports(&cmd, vec![1]).unwrap_err();
+            assert!(
+                matches!(&err, ExecError::Denied(m) if m.contains("set by the console")),
+                "{header}: {err:?}"
             );
         }
     }

@@ -268,7 +268,9 @@ ports = [3000, 8080]
 Sans port déclaré, `http` est indisponible. Hôtes : `localhost`,
 `127.0.0.1`, `[::1]` ; `http://` seulement (la console n'embarque aucun
 certificat) ; le proxy du système est toujours ignoré ; une redirection
-n'est suivie que vers le même hôte et le même port. Les tests de `trusted`
+n'est suivie que vers le même hôte et le même port ; les en-têtes de
+transport (`Host`, `Content-Length`, `Transfer-Encoding`, `Connection`…)
+sont ceux de la console, `--header` les refuse (D6b.8). Les tests de `trusted`
 tournent dans un conteneur et ne voient pas ces ports. `sub` a été supprimé
 (D4.5) : `sed -i` le remplace.
 
