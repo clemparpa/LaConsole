@@ -527,6 +527,8 @@ touch /etc/x 2>/dev/null && leak "écriture dans l'image"
 [ "$(id -u)" = 0 ] && leak "root"
 grep -q '^CapEff:[[:space:]]*0000000000000000$' /proc/self/status || leak "capacités"
 grep -q '^NoNewPrivs:[[:space:]]*1$' /proc/self/status || leak "no-new-privileges absent"
+grep -q '^Seccomp:[[:space:]]*2$' /proc/self/status || leak "filtre seccomp absent"
+nslookup host.docker.internal >/dev/null 2>&1 && leak "hôte résolu"
 [ -e /var/run/docker.sock ] && leak "socket du moteur"
 env | grep -q LA_CONSOLE_HOST_VAR && leak "variable de l'hôte"
 wget -q -T 3 -O /dev/null http://1.1.1.1 2>/dev/null && leak "réseau IP"
@@ -851,6 +853,30 @@ fn build_context_is_empty_unless_declared() {
         "modifié depuis l'approbation",
     );
     console.close();
+}
+
+/// D6b.9 (campagne, piste C5) : un volume neuf est vide ; rien de ce que
+/// l'hôte a dans le dossier du dépôt qu'il cache (jamais recouvert) n'y est
+/// recopié.
+#[test]
+fn a_new_volume_shows_nothing_from_the_host() {
+    if !docker_tests_enabled() {
+        return;
+    }
+    let manifest = SIMPLE_MANIFEST.replace(
+        r#"args = ["-c", "cat status.txt; exit $(cat status.txt)"]"#,
+        r#"args = ["-c", "ls -A target; cat target/.env target/x.txt 2>&1; true"]"#,
+    );
+    let (repo, _cleanup) = approved_repo(&manifest);
+    let canary = format!("{}{}", "CANARI", "_VOLUME_42");
+    repo.write("target/.env", &canary);
+    repo.write("target/x.txt", &canary);
+    let mut console = repo.console(None, &[]);
+    let resp = console.exec("trusted test");
+    console.close();
+    assert_eq!(resp["ok"], true, "{resp}");
+    assert!(!stdout(&resp).contains(&canary), "{resp}");
+    assert!(stdout(&resp).contains("No such file"), "{resp}");
 }
 
 /// Copie récursive d'un dossier d'exemple (sans `node_modules`).

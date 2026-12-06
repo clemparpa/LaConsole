@@ -89,6 +89,20 @@ pub fn run<R: BufRead, W: Write>(
     }
     roots.sort_by_key(|root| std::cmp::Reverse(root.len()));
     roots.dedup();
+    let mut host_paths: Vec<(String, &str)> = Vec::new();
+    if let Some(dir) = opts.container.as_ref().and_then(|s| s.config_dir()) {
+        host_paths.push((dir.display().to_string(), "<config>"));
+        if let Ok(canonical) = std::fs::canonicalize(dir) {
+            host_paths.push((canonical.display().to_string(), "<config>"));
+        }
+    }
+    for var in ["HOME", "USERPROFILE"] {
+        if let Some(home) = std::env::var_os(var).filter(|h| !h.is_empty()) {
+            host_paths.push((std::path::PathBuf::from(home).display().to_string(), "~"));
+        }
+    }
+    host_paths.sort_by_key(|(path, _)| std::cmp::Reverse(path.len()));
+    host_paths.dedup();
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -102,6 +116,7 @@ pub fn run<R: BufRead, W: Write>(
             Err(_) => denied("request is not valid UTF-8".to_string()),
         };
         hide_root(&mut response.stderr, &roots);
+        hide_host_paths(&mut response.stderr, &host_paths);
         // Masquage par format (D1.9), sur la réponse complète : sortie
         // normale et messages d'erreur.
         mask_response(&mut response, &opts.secret_formats);
@@ -118,33 +133,51 @@ pub fn run<R: BufRead, W: Write>(
 /// fichiers, rendu tel quel.
 fn hide_root(text: &mut String, roots: &[String]) {
     for root in roots {
-        if root.len() < 2 || !text.contains(root.as_str()) {
-            continue;
-        }
-        let mut out = String::with_capacity(text.len());
-        let mut rest = text.as_str();
-        while let Some(at) = rest.find(root.as_str()) {
-            let after = &rest[at + root.len()..];
-            // `/repo` ne doit pas toucher `/repository` ni `/repo.bak`, mais
-            // une phrase peut finir par `/repo.`.
-            let mut next = after.chars();
-            let boundary = match next.next() {
-                None => true,
-                Some('.') => !next.next().is_some_and(char::is_alphanumeric),
-                Some(c) => !(c.is_alphanumeric() || matches!(c, '_' | '-')),
-            };
-            out.push_str(&rest[..at]);
-            if boundary {
-                out.push('/');
-                rest = after.strip_prefix(['/', '\\']).unwrap_or(after);
-            } else {
-                out.push_str(root);
-                rest = after;
-            }
-        }
-        out.push_str(rest);
-        *text = out;
+        replace_path(text, root, "/");
     }
+}
+
+/// D6b.9 : autres chemins de l'hôte qu'un message d'erreur peut citer
+/// (moteur, approbations) : dossier de configuration de la console, puis
+/// dossier personnel. Le root est masqué avant, par [`hide_root`].
+fn hide_host_paths(text: &mut String, paths: &[(String, &str)]) {
+    for (path, label) in paths {
+        replace_path(text, path, label);
+    }
+}
+
+/// Remplace `path` par `label` là où il forme un chemin entier : `/repo`
+/// ne touche ni `/repository` ni `/repo.bak`, mais une phrase peut finir par
+/// `/repo.`. Remplacé par `/`, le séparateur qui suit est absorbé.
+fn replace_path(text: &mut String, path: &str, label: &str) {
+    if path.len() < 2 || !text.contains(path) {
+        return;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    while let Some(at) = rest.find(path) {
+        let after = &rest[at + path.len()..];
+        let mut next = after.chars();
+        let boundary = match next.next() {
+            None => true,
+            Some('.') => !next.next().is_some_and(char::is_alphanumeric),
+            Some(c) => !(c.is_alphanumeric() || matches!(c, '_' | '-')),
+        };
+        out.push_str(&rest[..at]);
+        if boundary {
+            out.push_str(label);
+            rest = if label == "/" {
+                after.strip_prefix(['/', '\\']).unwrap_or(after)
+            } else {
+                after
+            };
+        } else {
+            out.push_str(path);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    *text = out;
 }
 
 fn mask_response(response: &mut Response, formats: &crate::mask::SecretFormats) {
@@ -283,5 +316,20 @@ mod tests {
         assert_eq!(hide("/var/x/repository/a"), "/var/x/repository/a");
         assert_eq!(hide("/var/x/repo.bak/a"), "/var/x/repo.bak/a");
         assert_eq!(hide("rien"), "rien");
+        let paths = [
+            (
+                "/Users/u/Library/Application Support/la-console".to_string(),
+                "<config>",
+            ),
+            ("/Users/u".to_string(), "~"),
+        ];
+        let mut text = "denied: invalid mount: /Users/u/Library/Application Support/\
+                        la-console/mounts/empty-file ; /Users/u/x ; /Users/uv"
+            .to_string();
+        hide_host_paths(&mut text, &paths);
+        assert_eq!(
+            text,
+            "denied: invalid mount: <config>/mounts/empty-file ; ~/x ; /Users/uv"
+        );
     }
 }

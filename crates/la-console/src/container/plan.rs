@@ -225,6 +225,9 @@ fn in_workdir(rel: &str) -> String {
     format!("{WORKDIR}/{rel}")
 }
 
+/// Filtre seccomp par défaut du moteur, demandé explicitement (D6b.9).
+pub const SECCOMP: &str = "--security-opt=seccomp=builtin";
+
 pub fn run_args(spec: &RunSpec) -> Vec<OsString> {
     let mut args: Vec<String> = vec![
         "run".into(),
@@ -243,6 +246,9 @@ pub fn run_args(spec: &RunSpec) -> Vec<OsString> {
     args.extend([
         "--cap-drop=ALL".into(),
         "--security-opt=no-new-privileges".into(),
+        // D6b.9 : profil seccomp par défaut du moteur, exigé même si le
+        // moteur est réglé sans filtre (Docker Desktop observé ainsi).
+        SECCOMP.into(),
         "--read-only".into(),
         "--tmpfs=/tmp:rw,exec,nosuid,nodev".into(),
         format!("--user={}", spec.user),
@@ -420,6 +426,7 @@ mod tests {
             "--network=none",
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges",
+            "--security-opt=seccomp=builtin",
             "--read-only",
             "--user=501:20",
             "--memory=4096m",

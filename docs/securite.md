@@ -99,6 +99,17 @@ avec `gix` (D6.1) :
 - Le masquage des secrets par format est un filet : une transformation
   (`sed`, `tr`) peut produire une chaîne qui ne ressemble plus au format
   (D1.9).
+- **Noms qu'APFS confond** (D6b.9, mesuré sur macOS 15) : la casse, `ſ`
+  et `s`, le signe Kelvin et `k`, `ß` et `ss`, les formes NFC et NFD, les
+  ligatures (`ﬃ`), le signe angström et `Å`, `ς` et `σ`. Il distingue `ı`,
+  `İ`, les lettres pleine chasse et les caractères invisibles. La console
+  refuse toutes ces variantes d'une zone à l'écriture, sur tous les
+  systèmes (D6b.2).
+- **Conteneur** (D6b.9) : le profil seccomp par défaut du moteur est exigé
+  explicitement (`seccomp=builtin`) ; Docker Desktop a été observé réglé
+  sans filtre. Un volume neuf est vide : rien du dossier du dépôt qu'il
+  cache n'y est recopié. Les messages du moteur cités à l'agent masquent le
+  dossier de configuration (`<config>`) et le dossier personnel (`~`).
 - **Secrets et `trusted`** (D6b.1) : la console empêche l'agent de lire un
   fichier sensible ; elle ne garantit pas que du code exécuté dans le
   conteneur `trusted` ne le lise pas. Les fichiers sensibles y sont
@@ -128,6 +139,13 @@ avec `gix` (D6.1) :
 - `git` : le classement sensible porte sur le chemin de chaque version
   (D6.10). Un contenu sensible commité un jour sous un nom ordinaire reste
   lisible dans l'historique sous ce nom.
+- **Empreintes git** (F4, D6b.9) : les identifiants de commit et d'arbre
+  (`git log`, `git rev-parse`) dépendent du contenu de tous les fichiers
+  suivis, sensibles compris. C'est inhérent à git : un secret court et
+  devinable, commité, pourrait être retrouvé hors ligne en recalculant ces
+  empreintes. Les identifiants de blob des fichiers sensibles sont masqués
+  (`ls-tree`), pas ceux des arbres et des commits qui les contiennent. Ne
+  commitez pas de secret.
 - `git blame` : le calcul lui-même n'est pas interruptible ; le budget de
   temps est vérifié avant et après (D6.14).
 - `la-console install` a le réseau : elle ne voit qu'une copie des

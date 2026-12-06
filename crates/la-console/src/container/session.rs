@@ -114,6 +114,11 @@ impl Session {
         }
     }
 
+    /// Dossier de configuration de la console, s'il est connu.
+    pub fn config_dir(&self) -> Option<&Path> {
+        self.store.as_ref().map(Store::dir)
+    }
+
     pub fn key(&self) -> &str {
         &self.key
     }
@@ -606,6 +611,7 @@ impl Session {
             "--cap-drop=ALL",
             "--cap-add=CHOWN",
             "--security-opt=no-new-privileges",
+            super::plan::SECCOMP,
             "--read-only",
             "--user=0:0",
             "--entrypoint=chown",

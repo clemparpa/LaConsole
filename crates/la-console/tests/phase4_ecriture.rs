@@ -189,6 +189,53 @@ fn disguised_names_never_reach_a_zone() {
     assert!(!root.join("moved").exists());
 }
 
+/// D6b.9 : table des noms qu'APFS confond (mesurée sur macOS 15). Chaque
+/// variante d'une zone est refusée à l'écriture, sur tous les systèmes : la
+/// console ne dépend pas du système de fichiers pour la voir.
+#[test]
+fn apfs_equivalent_names_are_refused_everywhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ensure_config(root);
+    // (zone, variante qu'APFS confond avec elle)
+    let table = [
+        ("trusted.toml", "TRUSTED.toml"),       // casse ASCII
+        ("trusted.toml", "tru\u{17F}ted.toml"), // ſ
+        ("kube.lock", "\u{212A}ube.lock"),      // signe Kelvin
+        ("strasse.txt", "stra\u{DF}e.txt"),     // ß / ss
+        ("caf\u{E9}.txt", "cafe\u{301}.txt"),   // é NFC / NFD
+        ("office.txt", "o\u{FB03}ce.txt"),      // ligature ﬃ
+        ("\u{C5}.txt", "\u{212B}.txt"),         // signe angström
+        ("\u{3C3}.txt", "\u{3C2}.txt"),         // σ / ς
+    ];
+    let patterns: Vec<String> = table
+        .iter()
+        .map(|(zone, _)| format!("\"/{zone}\""))
+        .collect();
+    let config = read(root, "la-console.toml").replace(
+        "patterns = []\n\n[write_limits]",
+        &format!("patterns = [{}]\n\n[write_limits]", patterns.join(", ")),
+    );
+    fs::write(root.join("la-console.toml"), &config).unwrap();
+    for (zone, _) in table {
+        fs::write(root.join(zone), "ORIGINAL\n").unwrap();
+    }
+    let mut s = Session::start(root);
+    for (zone, variant) in table {
+        for cmd in [
+            format!("echo x > {variant}"),
+            format!("rm {variant}"),
+            format!("mv {variant} moved"),
+        ] {
+            assert_eq!(s.exec(&cmd)["kind"], "denied", "{zone} / {cmd:?}");
+        }
+    }
+    s.close();
+    for (zone, _) in table {
+        assert_eq!(read(root, zone), "ORIGINAL\n", "{zone}");
+    }
+}
+
 #[test]
 fn files_are_created_moved_and_removed() {
     let dir = tempfile::tempdir().unwrap();
