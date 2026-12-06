@@ -59,6 +59,21 @@ patterns = [
 # `trusted.toml`, `.la-console/`, les fichiers sensibles ci-dessus et les
 # lockfiles déclarés dans `trusted.toml`. Ajoutez vos propres motifs, au
 # même format que `[sensitive_files]`.
+#
+# Pensez aux fichiers que **vos outils de l'hôte** relisent ou exécutent
+# plus tard, hors de la console : l'agent peut les modifier si vous ne les
+# protégez pas. La console ne peut pas deviner vos outils. Exemples :
+#
+# patterns = [
+#     # Réglages et consignes des agents (relus à la prochaine session).
+#     "/.claude/", "/.cursor/", "/AGENTS.md", "/CLAUDE.md",
+#     # Réglages de l'éditeur (tâches, extensions recommandées).
+#     "/.vscode/", "/.idea/",
+#     # Hooks et outils lancés automatiquement (git, direnv).
+#     "/.husky/", "/.pre-commit-config.yaml", "/.envrc",
+#     # Intégration continue (exécutée avec les secrets de la CI).
+#     "/.github/workflows/", "/.gitlab-ci.yml",
+# ]
 patterns = []
 
 [write_limits]

@@ -110,6 +110,12 @@ avec `gix` (D6.1) :
   peut quitter la machine avec la conversation, malgré l'absence de
   réseau. Consigne : pas de secret dans un dépôt où `trusted` est utilisé ;
   `la-console approve` liste les fichiers sensibles présents.
+- **Fichiers des outils de l'hôte** (D6b.5) : réglages d'agent ou
+  d'éditeur, hooks, `.envrc`, fichiers de CI ne sont pas protégés par
+  défaut. L'agent peut les modifier ; un outil de l'hôte les relira ou les
+  exécutera plus tard, hors de tout confinement. C'est à l'humain de les
+  déclarer dans `[protected_files]` ; le gabarit de `la-console init`
+  propose des exemples en commentaire.
 - Pour une commande `writes = true`, la création ou le déplacement d'une
   zone protégée est détecté après coup, pas empêché ; la console se
   verrouille alors (D4.7), jusqu'à `la-console unlock`, y compris après un
