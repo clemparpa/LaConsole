@@ -104,9 +104,9 @@ avec `gix` (D6.1) :
   redémarrage (D6b.3). Sur un système de fichiers insensible à la casse
   (macOS), la commande peut aussi **réécrire** un fichier protégé existant
   en l'écrivant sous un autre nom que ce système confond avec le vrai :
-  détecté et verrouillé de même. Sous Windows, la vérification ne relève
-  pas la date de changement d'un fichier : une réécriture sur place n'y
-  est pas encore détectée.
+  détecté et verrouillé de même : le relevé compare l'identité, la date de
+  changement et l'empreinte du contenu de chaque fichier protégé ou
+  sensible (l'empreinte est la seule trace sous Windows).
 - `git` : le classement sensible porte sur le chemin de chaque version
   (D6.10). Un contenu sensible commité un jour sous un nom ordinaire reste
   lisible dans l'historique sous ce nom.

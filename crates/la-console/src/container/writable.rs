@@ -48,8 +48,13 @@ impl Zones {
             .chain(&zones.dirs)
             .chain(&sensitive.files)
             .chain(&sensitive.dirs)
-            .map(|rel| (rel.clone(), id_of(&root.join(rel))))
-            .collect();
+            .map(|rel| {
+                Ok((
+                    rel.clone(),
+                    id_of(&root.join(rel)).map_err(|err| format!("{rel} : {err}"))?,
+                ))
+            })
+            .collect::<Result<_, String>>()?;
         // Un lien n'est pas remonté : le moteur suivrait sa cible sur
         // l'hôte, peut-être hors du repo. Il reste relevé dans `ids`.
         let is_link = |rel: &String| {
@@ -87,15 +92,35 @@ impl Zones {
 /// suffit pas : Linux réutilise aussitôt le numéro d'un fichier supprimé.
 /// S'y ajoutent le type (lien, fichier, dossier) et, sous Unix, la date de
 /// changement d'état (`ctime`) d'un fichier ou d'un lien, qu'aucun programme
-/// ne peut fixer à la main.
+/// ne peut fixer à la main. Et, pour un fichier, l'empreinte de son contenu
+/// (D6b.3) : sous Windows, la seule trace d'une réécriture sur place.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Identity {
     id: Option<FileId>,
     kind: Option<&'static str>,
     changed: Option<(i64, i64)>,
+    content: Option<[u8; 32]>,
 }
 
-fn id_of(path: &Path) -> Identity {
+/// Empreinte SHA-256 du fichier ordinaire `path`, lu sans suivre de lien.
+/// Un fichier illisible fait échouer le relevé (refus ou verrou au doute).
+#[allow(clippy::disallowed_methods)] // contenu jamais montré : seule l'empreinte sort
+fn content_of(path: &Path) -> std::io::Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut file = options.open(path)?;
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut file, &mut hasher)?;
+    Ok(hasher.finalize().into())
+}
+
+fn id_of(path: &Path) -> std::io::Result<Identity> {
     let meta = std::fs::symlink_metadata(path).ok();
     let kind = meta.as_ref().map(|meta| {
         let kind = meta.file_type();
@@ -116,11 +141,16 @@ fn id_of(path: &Path) -> Identity {
     });
     #[cfg(not(unix))]
     let changed = None;
-    Identity {
+    let content = match &meta {
+        Some(meta) if meta.is_file() => Some(content_of(path)?),
+        _ => None,
+    };
+    Ok(Identity {
         id: crate::platform::link_info(path).map(|(id, _)| id),
         kind,
         changed,
-    }
+        content,
+    })
 }
 
 /// Fichiers du repo hors zones qui partagent leur contenu (lien dur) avec
@@ -236,6 +266,22 @@ mod tests {
         fs::remove_file(root.join("web/app.lock")).unwrap();
         fs::write(root.join("web/app.lock"), "x").unwrap();
         assert_eq!(before.changes(&scan(root)), ["remplacée : web/app.lock"]);
+    }
+
+    /// Réécriture sur place, même identité : vue par l'empreinte du contenu,
+    /// seule trace sous Windows (pas de date de changement).
+    #[test]
+    fn an_in_place_rewrite_is_replaced() {
+        let dir = repo();
+        let root = dir.path();
+        let without_ctime = |mut zones: Zones| {
+            zones.ids.values_mut().for_each(|id| id.changed = None);
+            zones
+        };
+        let before = without_ctime(scan(root));
+        fs::write(root.join("trusted.toml"), "h").unwrap();
+        let after = without_ctime(scan(root));
+        assert_eq!(before.changes(&after), ["remplacée : trusted.toml"]);
     }
 
     #[test]
