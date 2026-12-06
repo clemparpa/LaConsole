@@ -430,7 +430,14 @@ trusted lint && trusted test
   le quota de la requête. Sous Windows, ce chemin n'est pas encore vérifié
   avec un moteur ;
 - les fichiers et dossiers sensibles sont recouverts par un fichier ou un
-  dossier vide ;
+  dossier vide. **Ce recouvrement n'arrête pas du code hostile** (D6b.1) :
+  sur un système de fichiers insensible à la casse ou à la normalisation
+  (macOS, Windows), le code exécuté dans le conteneur peut lire un fichier
+  sensible en écrivant son nom sous une autre forme ; la sortie de la
+  commande revient à l'agent. La console garantit que **l'agent** ne lit
+  pas un secret par ses commandes ; elle ne le garantit pas pour **le code
+  lancé par `trusted`**. Ne laissez pas de secret dans un dépôt où
+  `trusted` est utilisé ; `approve` liste ceux qu'il trouve ;
 - pas de réseau (le loopback interne marche : un test peut démarrer son
   serveur sur `localhost` ; l'hôte n'est pas joignable), aucune capacité,
   `no-new-privileges`, image en lecture seule, utilisateur non root, socket

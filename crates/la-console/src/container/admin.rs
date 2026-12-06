@@ -89,6 +89,32 @@ pub fn approve(
         String::from_utf8_lossy(&dockerfile).trim_end(),
     )
     .map_err(err)?;
+    // D6b.1 : le code des commandes peut lire un fichier sensible malgré le
+    // recouvrement (système de fichiers insensible à la casse).
+    let sensitive =
+        super::plan::find_sensitive(root, sensibles, &manifest.container.volumes).map_err(err)?;
+    let present: Vec<String> = sensitive
+        .files
+        .iter()
+        .cloned()
+        .chain(sensitive.dirs.iter().map(|dir| format!("{dir}/")))
+        .filter(|rel| {
+            !rel.trim_end_matches('/')
+                .split('/')
+                .any(|part| part.eq_ignore_ascii_case(".git"))
+        })
+        .collect();
+    if !present.is_empty() {
+        writeln!(
+            out,
+            "ATTENTION : fichiers sensibles présents dans le dépôt : {}\n\
+             L'agent ne peut pas les lire par ses commandes, mais le code lancé par \
+             `trusted` le peut (docs/securite.md, « Secrets et trusted »). Sortez les \
+             secrets de ce dépôt.",
+            present.join(", ")
+        )
+        .map_err(err)?;
+    }
     match &manifest.container.build_context {
         Some(dir) => writeln!(
             out,
@@ -369,6 +395,38 @@ mod tests {
 
     fn missing_engine() -> Engine {
         Engine::new("/nonexistent/la-console-docker")
+    }
+
+    /// D6b.1 : `approve` avertit des fichiers sensibles présents, avant la
+    /// question.
+    #[test]
+    fn approve_warns_about_sensitive_files() {
+        let repo = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        std::fs::write(repo.path().join(MANIFEST_FILE), MANIFEST).unwrap();
+        std::fs::write(repo.path().join(".env"), "S=1").unwrap();
+        std::fs::create_dir_all(repo.path().join("secrets")).unwrap();
+        std::fs::create_dir_all(repo.path().join(".git")).unwrap();
+        let sensibles = crate::config::Sensibles::new(&[".env*", "/secrets/"])
+            .unwrap()
+            .with_dot_git();
+        let mut out = Vec::new();
+        approve(
+            repo.path(),
+            &missing_engine(),
+            &Store::at(config.path()),
+            &sensibles,
+            false,
+            &mut out,
+            &mut || false,
+        )
+        .unwrap();
+        let shown = String::from_utf8(out).unwrap();
+        assert!(
+            shown.contains("fichiers sensibles présents dans le dépôt : .env, secrets/\n"),
+            "{shown}"
+        );
+        assert!(shown.find("ATTENTION") < shown.find("Approuver"), "{shown}");
     }
 
     #[test]

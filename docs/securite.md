@@ -10,7 +10,8 @@ La console est pilotée par un **agent non fiable** : toute commande reçue
 peut être hostile. Objectifs :
 
 - aucune lecture ni écriture hors du `root` ;
-- aucune lecture d'un fichier sensible, aucune écriture d'une zone protégée ;
+- aucune lecture d'un fichier sensible par l'agent, aucune écriture d'une
+  zone protégée ;
 - aucune exécution en dehors des commandes intégrées et des commandes
   `trusted` déclarées et approuvées par l'humain ;
 - aucun secret détenu par la console ;
@@ -98,6 +99,17 @@ avec `gix` (D6.1) :
 - Le masquage des secrets par format est un filet : une transformation
   (`sed`, `tr`) peut produire une chaîne qui ne ressemble plus au format
   (D1.9).
+- **Secrets et `trusted`** (D6b.1) : la console empêche l'agent de lire un
+  fichier sensible ; elle ne garantit pas que du code exécuté dans le
+  conteneur `trusted` ne le lise pas. Les fichiers sensibles y sont
+  recouverts par leur nom exact ; sur un système de fichiers insensible à
+  la casse ou à la normalisation (macOS, et probablement Windows), une
+  autre forme du nom atteint le vrai fichier. Le nom est construit par le
+  code pendant son exécution : aucun filtre des commandes de l'agent ne
+  peut l'empêcher, et la sortie de la commande revient à l'agent, donc
+  peut quitter la machine avec la conversation, malgré l'absence de
+  réseau. Consigne : pas de secret dans un dépôt où `trusted` est utilisé ;
+  `la-console approve` liste les fichiers sensibles présents.
 - Pour une commande `writes = true`, la création ou le déplacement d'une
   zone protégée est détecté après coup, pas empêché ; la console se
   verrouille alors (D4.7), jusqu'à `la-console unlock`, y compris après un
