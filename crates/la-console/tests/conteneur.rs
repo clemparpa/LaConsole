@@ -879,6 +879,43 @@ fn a_new_volume_shows_nothing_from_the_host() {
     assert!(stdout(&resp).contains("No such file"), "{resp}");
 }
 
+/// Un lien du dépôt vers un fichier de l'hôte hors du dépôt, absolu ou
+/// relatif, ne mène à rien dans le conteneur : seul le dépôt y est monté.
+#[cfg(unix)]
+#[test]
+fn links_out_of_the_repo_lead_nowhere_in_the_container() {
+    if !docker_tests_enabled() {
+        return;
+    }
+    let manifest = SIMPLE_MANIFEST.replace(
+        r#"args = ["-c", "cat status.txt; exit $(cat status.txt)"]"#,
+        r#"args = ["-c", "cat absolu relatif 2>&1; true"]"#,
+    );
+    let (repo, _cleanup) = approved_repo(&manifest);
+    let outside = tempfile::tempdir().unwrap();
+    let secret = std::fs::canonicalize(outside.path())
+        .unwrap()
+        .join("hors.txt");
+    let canary = format!("{}{}", "CANARI", "_HORS_DEPOT_42");
+    std::fs::write(&secret, &canary).unwrap();
+    std::os::unix::fs::symlink(&secret, repo.root.join("absolu")).unwrap();
+    let mut relative = std::path::PathBuf::new();
+    for _ in 1..repo.root.components().count() {
+        relative.push("..");
+    }
+    std::os::unix::fs::symlink(
+        relative.join(secret.strip_prefix("/").unwrap()),
+        repo.root.join("relatif"),
+    )
+    .unwrap();
+    let mut console = repo.console(None, &[]);
+    let resp = console.exec("trusted test");
+    console.close();
+    assert_eq!(resp["ok"], true, "{resp}");
+    assert!(!stdout(&resp).contains(&canary), "{resp}");
+    assert_eq!(stdout(&resp).matches("No such file").count(), 2, "{resp}");
+}
+
 /// Copie récursive d'un dossier d'exemple (sans `node_modules`).
 fn copy_dir(src: &Path, dst: &Path) {
     std::fs::create_dir_all(dst).unwrap();
