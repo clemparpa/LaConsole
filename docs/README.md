@@ -139,7 +139,8 @@ de la commande.
 Comme dans un chroot (D5.26), `/` est la racine du dépôt : `cat /src/a.rs`
 lit `src/a.rs`, `ls /` liste le dépôt, `cat /etc/passwd` cherche
 `etc/passwd` dans le dépôt. Un chemin absolu de l'hôte qui est sous le dépôt
-reste accepté tel quel. Aucun message ne montre le chemin du dépôt sur
+reste accepté : il est réécrit en chemin vu de l'agent (`/…`) avant
+l'exécution, si bien qu'aucune sortie ne le renvoie (D6b.8). Aucun message ne montre le chemin du dépôt sur
 l'hôte (D5.12) : les erreurs citent des chemins relatifs, et le root y
 apparaît comme `/`, comme pour `pwd` ; `grep -r` nomme les fichiers depuis
 le root, quel que soit le dossier donné. Comme sous bash, un glob qui traverse un dossier absent ou illisible

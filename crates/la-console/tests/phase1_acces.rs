@@ -315,3 +315,36 @@ fn le_contenu_d_un_dossier_sensible_ne_se_liste_pas() {
     assert!(stdout(&resp).contains(".aws"), "{resp}");
     s.close();
 }
+
+/// D6b.8 (défaut 10) : un chemin de l'hôte sous la racine, tapé par l'agent,
+/// n'est jamais renvoyé tel quel ; les commandes citent le chemin vu de
+/// l'agent (`/` est la racine).
+#[test]
+fn les_chemins_de_l_hote_ne_ressortent_pas() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    std::fs::create_dir(root.join("src")).unwrap();
+    std::fs::write(root.join("src/a.txt"), "hello\n").unwrap();
+    std::fs::write(root.join("b.txt"), "hello\n").unwrap();
+    let r = root.display().to_string();
+    let mut s = Session::start(&root);
+    for cmd in [
+        format!("find {r} -name a.txt"),
+        format!("find {r}/src"),
+        format!("wc -l {r}/b.txt {r}/src/a.txt"),
+        format!("grep hello {r}/b.txt {r}/src/a.txt"),
+        format!("grep -l hello {r}/b.txt {r}/src/a.txt"),
+        format!("ls {r}/src {r}"),
+        format!("ls -l {r}/b.txt"),
+        format!("head {r}/b.txt {r}/src/a.txt"),
+        format!("cat {r}/nope"),
+        format!("echo {r}"),
+    ] {
+        let resp = s.exec(&cmd);
+        let all = format!("{}{}", stdout(&resp), common::stderr(&resp));
+        assert!(!all.contains(&r), "{cmd}: {resp}");
+    }
+    let resp = s.exec(&format!("wc -l {r}/b.txt"));
+    assert_eq!(stdout(&resp), "1 /b.txt\n", "{resp}");
+    s.close();
+}

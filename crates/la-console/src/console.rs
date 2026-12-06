@@ -112,7 +112,7 @@ pub fn run<R: BufRead, W: Write>(
         // Une requête non UTF-8 reçoit une réponse d'erreur ; elle n'arrête
         // jamais la console.
         let mut response = match std::str::from_utf8(&line) {
-            Ok(text) => handle_line(text, &ctx),
+            Ok(text) => handle_line(text, &ctx, &roots),
             Err(_) => denied("request is not valid UTF-8".to_string()),
         };
         hide_root(&mut response.stderr, &roots);
@@ -135,6 +135,15 @@ fn hide_root(text: &mut String, roots: &[String]) {
     for root in roots {
         replace_path(text, root, "/");
     }
+}
+
+/// D6b.8 (défaut 10) : un chemin de l'hôte sous le root, tapé par l'agent,
+/// devient le même chemin vu de l'agent (`/` est le root, D5.26) avant
+/// l'analyse : les commandes qui citent leurs opérandes (`find`, `wc`,
+/// `grep`, `ls`) ne montrent jamais le chemin de l'hôte.
+fn agent_view(mut cmd: String, roots: &[String]) -> String {
+    hide_root(&mut cmd, roots);
+    cmd
 }
 
 /// D6b.9 : autres chemins de l'hôte qu'un message d'erreur peut citer
@@ -204,7 +213,8 @@ fn denied(message: String) -> Response {
     error_response(ErrorKind::Denied, message)
 }
 
-fn handle_line(line: &str, ctx: &Ctx) -> Response {
+/// `roots` : formes du root sur l'hôte, la plus longue d'abord.
+fn handle_line(line: &str, ctx: &Ctx, roots: &[String]) -> Response {
     // D4.7, D6b.3 : après qu'une commande `writes = true` a touché une zone,
     // plus rien n'est lu ni écrit jusqu'à ce que l'humain lève le verrou.
     if let Some(reason) = ctx.trusted.as_ref().and_then(|session| session.locked()) {
@@ -215,7 +225,8 @@ fn handle_line(line: &str, ctx: &Ctx) -> Response {
         ));
     }
     match serde_json::from_str::<Request>(line) {
-        Ok(req) if req.op == "exec" => match crate::parse::parse_input(&req.cmd) {
+        Ok(req) if req.op == "exec" => match crate::parse::parse_input(&agent_view(req.cmd, roots))
+        {
             Err(err) => denied(err.to_string()),
             Ok(node) => {
                 match check_available(&node, &ctx.limits).and_then(|()| execute(&node, ctx)) {
@@ -264,11 +275,11 @@ mod tests {
             trusted: Some(session.clone()),
         };
         let line = r#"{"op":"exec","cmd":"echo ok"}"#;
-        assert!(handle_line(line, &ctx).ok);
+        assert!(handle_line(line, &ctx, &[]).ok);
         session.lock("trusted fix : créée : web/.git".to_string());
         session.lock("seconde raison ignorée".to_string());
         for line in [line, r#"{"op":"exec","cmd":"ls"}"#, "pas du json"] {
-            let resp = handle_line(line, &ctx);
+            let resp = handle_line(line, &ctx, &[]);
             assert_eq!(resp.kind, Some(ErrorKind::Denied));
             assert!(
                 resp.stderr.contains("console verrouillée"),
