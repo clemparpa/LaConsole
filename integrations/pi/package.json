@@ -15,6 +15,7 @@
   "files": [
     "extensions",
     "src",
+    "checksums.json",
     "README.md"
   ],
   "pi": {

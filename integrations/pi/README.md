@@ -9,7 +9,16 @@ Extension [pi](https://pi.dev) : l'agent de pi n'accède au dépôt que par
 pi install npm:la-console
 ```
 
-Le binaire `la-console` doit être dans le `PATH`.
+L'extension utilise le binaire `la-console` du `PATH` s'il y en a un. Sinon,
+elle télécharge celui de la release GitHub de même version que le paquet
+(macOS arm64 et x64, Windows x64) et vérifie son empreinte SHA-256 avant de
+le lancer. Les empreintes sont écrites dans le paquet npm au moment de la
+release : elles ne viennent pas du serveur qui sert le binaire. Le binaire
+est gardé dans `~/.pi/agent/la-console/bin/<version>/` et revérifié à chaque
+session.
+
+Sur une autre plateforme, installez le binaire vous-même :
+`cargo install --git https://github.com/clemparpa/LaConsole la-console`.
 
 Dans un dépôt qui n'a pas encore de `la-console.toml`, lancez `pi` puis tapez
 `/la-console-init`. Vous pouvez aussi lancer `la-console init --root .`.
