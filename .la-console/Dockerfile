@@ -1,4 +1,4 @@
-FROM rust:1.93
+FROM rust:1.95
 # `trusted lint` et `trusted fmt` : composants absents de l'image officielle.
 RUN rustup component add clippy rustfmt
 # Registre et caches de cargo dans le HOME du conteneur (volume inscriptible) :

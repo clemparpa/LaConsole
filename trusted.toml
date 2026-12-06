@@ -50,9 +50,14 @@ arguments.suite = { type = "choice", description = "Nom du fichier, sans .rs", r
 ] }
 
 [container]
-image = "rust:1.93"
+image = "rust:1.95"
 # `la-console install --root .` : télécharge les dépendances (avec réseau) ;
 # à relancer quand Cargo.lock change (sinon `trusted` est refusé).
 install = { program = "cargo", args = ["fetch", "--locked"] }
 volumes = ["target"]
 lockfiles = ["Cargo.lock"]
+# Seuls fichiers visibles par `install` (D6b.4) : `inputs` protégés et
+# approuvés (les lockfiles y sont ajoutés), `extra_inputs` copiés tels quels
+# (cargo exige les sources de chaque cible pour résoudre le workspace).
+inputs = ["/Cargo.toml", "/crates/*/Cargo.toml"]
+extra_inputs = ["/crates/*/src/lib.rs", "/crates/*/src/main.rs"]
