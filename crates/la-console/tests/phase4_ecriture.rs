@@ -236,6 +236,34 @@ fn apfs_equivalent_names_are_refused_everywhere() {
     }
 }
 
+/// D6b.8 (défaut 12) : les lockfiles, entrées d'install et contexte de
+/// construction déclarés dans `trusted.toml` sont protégés dès la lecture
+/// du manifeste, approuvé ou non.
+#[test]
+fn manifest_zones_are_protected_before_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ensure_config(root);
+    fs::write(
+        root.join("trusted.toml"),
+        "version = 2\n[commands.t]\ndescription = \"t\"\nprogram = \"true\"\n\
+         timeout_secs = 5\n[container]\nimage = \"alpine:3.20\"\n\
+         lockfiles = [\"web/app.lock\"]\ninputs = [\"/deps.txt\"]\nbuild_context = \"docker\"\n",
+    )
+    .unwrap();
+    let mut s = Session::start(root);
+    for cmd in [
+        "mkdir -p web && echo x > web/app.lock",
+        "echo x > deps.txt",
+        "mkdir -p docker && echo x > docker/.dockerignore",
+    ] {
+        assert_denied(&s.exec(cmd), "protected path");
+    }
+    s.close();
+    assert!(!root.join("web/app.lock").exists());
+    assert!(!root.join("deps.txt").exists());
+}
+
 #[test]
 fn files_are_created_moved_and_removed() {
     let dir = tempfile::tempdir().unwrap();

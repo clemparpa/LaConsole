@@ -176,16 +176,10 @@ fn main() {
     // Conteneurs laissés par une console arrêtée brutalement (D2.9).
     let cleaner = container.clone();
     std::thread::spawn(move || cleaner.remove_orphans());
-    // D4.4, D6b.4, D6b.6 : lockfiles, entrées d'install et contexte de
-    // construction du manifeste approuvé, s'il y en a un.
-    let (lockfiles, from_manifest) = container
-        .manifest()
-        .map(|manifest| {
-            (
-                manifest.container.lockfiles.clone(),
-                manifest.container.protected_patterns(),
-            )
-        })
+    // D4.4, D6b.4, D6b.6, D6b.8 : lockfiles, entrées d'install et contexte de
+    // construction du manifeste présent, approuvé ou non.
+    let (lockfiles, from_manifest) = la_console::container::session::declared_container(&root)
+        .map(|container| (container.lockfiles.clone(), container.protected_patterns()))
         .unwrap_or_default();
     let patterns: Vec<String> = config
         .protected_patterns

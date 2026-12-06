@@ -750,6 +750,17 @@ fn load_state(root: &Path, key: &str, store: &Store) -> State {
     }
 }
 
+/// `[container]` du manifeste présent sur le disque, approuvé ou non :
+/// ses lockfiles, entrées d'install et contexte de construction sont
+/// protégés dès sa lecture (D6b.8). `None` sans manifeste lisible.
+pub fn declared_container(root: &Path) -> Option<super::manifest::Container> {
+    let bytes = super::approval::read_bounded(&root.join(MANIFEST_FILE), MANIFEST_FILE).ok()??;
+    let text = std::str::from_utf8(&bytes).ok()?;
+    Manifest::parse(text)
+        .ok()
+        .map(|manifest| manifest.container)
+}
+
 /// Vrai si le processus `pid` existe encore.
 fn process_alive(pid: u32) -> bool {
     // Au-delà de `i32::MAX`, `kill` lirait un nombre négatif : un groupe de
