@@ -64,8 +64,8 @@ Statut : toutes tranchées par l'humain le 2026-12-07.
   autres extensions installées restent hors de la garantie : c'est
   documenté, et l'extension les signale au démarrage.
 - **Décision (2026-12-07, recommandation retenue)** : C.
-- **Mise en œuvre, à confirmer par l'humain** : si le projet est malgré
-  tout de confiance pour pi (option `--approve` de l'humain, ou autre
+- **Mise en œuvre (validée par l'humain le 2026-12-07)** : si le projet
+  est malgré tout de confiance pour pi (option `--approve` de l'humain, ou autre
   extension qui l'accorde) et contient des ressources `.pi`, l'extension
   bloque tous les outils, `console` comprise, plutôt que de tourner avec un
   `.pi` chargé (même principe que D6t.10).
@@ -103,6 +103,10 @@ Statut : toutes tranchées par l'humain le 2026-12-07.
   npm (publication de confiance par OIDC, sans secret, ou jeton en secret
   du dépôt) à fixer à l'implémentation, avec l'humain : c'est lui qui
   configure le compte npm.
+- **Authentification npm (2026-12-07)** : publication de confiance par
+  OIDC, sans secret. npm exige que le paquet existe : la première
+  publication est faite à la main par l'humain, qui déclare ensuite le
+  workflow `release.yml` comme éditeur de confiance du paquet.
 
 ## D6t.10 — Versions de pi prises en charge
 

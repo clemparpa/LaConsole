@@ -25,6 +25,14 @@ l'humain** (`trusted build`, `trusted test`…) dans un conteneur.
 - **Aucun secret dans la console** : elle protège les secrets par la liste des
   fichiers sensibles et par un masquage par format, sans jamais en détenir.
 
+## Avec pi
+
+L'extension [pi](https://pi.dev) `la-console` (`pi install npm:la-console`,
+source dans [integrations/pi](../integrations/pi/README.md)) ne laisse à
+l'agent de pi qu'un outil, `console`, branché sur ce protocole. Elle
+télécharge le binaire, vérifié par son empreinte, s'il n'est pas dans le
+`PATH` (phase 6 ter).
+
 ## Installation dans un dépôt
 
 ```sh
@@ -579,6 +587,12 @@ Tests réels du conteneur (moteur démarré, réseau pour les images et la
 démo pnpm) :
 `LA_CONSOLE_DOCKER_TESTS=1 cargo test -p la-console --test conteneur`
 (lancés par la CI sur Linux).
+
+Publication : un tag `vX.Y.Z` (même version dans `Cargo.toml` et
+`integrations/pi/package.json`) lance `.github/workflows/release.yml`, qui
+publie les binaires (macOS arm64 et x64, Windows x64) en release GitHub,
+puis le paquet npm avec leurs empreintes. Voir
+[integrations/pi/README.md](../integrations/pi/README.md#publication).
 
 ## Licence
 

@@ -62,3 +62,33 @@ npm ci --ignore-scripts
 npm run check               # types (tsc)
 npm test                    # tests, dont deux dans le vrai pi, avec un modèle factice
 ```
+
+## Publication
+
+Un tag `vX.Y.Z` lance `.github/workflows/release.yml`. Le tag, la crate
+(`Cargo.toml`) et ce paquet doivent avoir la même version. Le workflow :
+
+1. compile `la-console` pour macOS arm64 et x64 et pour Windows x64 ;
+2. publie la release GitHub : les binaires et `SHA256SUMS` ;
+3. écrit `checksums.json` à partir des binaires qu'il a compilés, puis
+   publie ce paquet sur npm, avec provenance.
+
+La publication npm passe par OIDC (publication de confiance), sans jeton.
+npm exige que le paquet existe avant de déclarer un éditeur de confiance.
+La première version se publie donc à la main :
+
+1. Poussez le tag. La release GitHub est publiée ; l'étape npm échoue,
+   faute d'éditeur de confiance.
+2. À la racine du dépôt, récupérez les binaires et vérifiez-les contre les empreintes affichées
+   dans le journal du workflow :
+   `gh release download vX.Y.Z -D dist` puis
+   `(cd dist && shasum -a 256 -c SHA256SUMS)`.
+3. Dans `integrations/pi` : `node scripts/checksums.ts ../../dist X.Y.Z`,
+   `npm login`, puis `npm publish --access public`. Remettez ensuite
+   `checksums.json` à `{}`.
+4. Sur npmjs.com, dans les réglages du paquet, déclarez l'éditeur de
+   confiance : GitHub Actions, dépôt `clemparpa/LaConsole`, workflow
+   `release.yml`.
+
+Les versions suivantes sont publiées par le workflow seul.
+

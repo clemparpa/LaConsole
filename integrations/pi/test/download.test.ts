@@ -121,3 +121,15 @@ test("le paquet est publié sans empreinte dans le dépôt : elles sont écrites
   const checksums = JSON.parse(readFileSync(join(import.meta.dirname, "..", "checksums.json"), "utf8"));
   assert.deepEqual(checksums, {});
 });
+
+test("scripts/checksums.ts : une empreinte par plateforme publiée, refus s'il en manque une", async () => {
+  const { checksums } = await import("../scripts/checksums.ts");
+  const dir = tempDir("release-");
+  for (const t of Object.values(TARGETS)) {
+    writeFileSync(join(dir, assetName("1.2.3", t)), t);
+  }
+  const sums = checksums(dir, "1.2.3");
+  assert.deepEqual(Object.keys(sums), Object.values(TARGETS));
+  assert.equal(sums["x86_64-pc-windows-msvc"], sha256(Buffer.from("x86_64-pc-windows-msvc")));
+  assert.throws(() => checksums(dir, "1.2.4"), /ENOENT/);
+});
