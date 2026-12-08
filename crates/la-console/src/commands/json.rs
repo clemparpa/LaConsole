@@ -67,7 +67,11 @@ pub(crate) fn run(
         stdout.extend_from_slice(&line);
     } else {
         let paths = collect_paths(ctx, path_args)?;
-        for rel in &paths {
+        stderr.extend_from_slice(&paths.notice("json"));
+        if paths.has_unmatched() {
+            code = 1;
+        }
+        for rel in &paths.list {
             match read_bounded(ctx, rel) {
                 Ok(bytes) => match extract_from_bytes(&bytes, &steps, ctx) {
                     Ok(line) => stdout.extend_from_slice(&line),
@@ -232,14 +236,13 @@ mod tests {
     use super::super::{execute, Ctx, ExecError, ExecOutcome, Limits};
     use crate::parse::parse_input;
     use crate::resolve::Resolver;
-    use std::collections::HashMap;
     use std::fs;
 
     fn ctx_with(dir: &tempfile::TempDir, limits: Limits) -> Ctx {
         Ctx {
             resolver: Resolver::new(dir.path()).unwrap(),
-            sensibles: vec![],
-            secrets: vec![],
+            sensibles: Default::default(),
+            protected: Default::default(),
             limits,
             trusted: None,
         }
@@ -254,7 +257,7 @@ mod tests {
         cmd: &str,
         limits: Limits,
     ) -> Result<ExecOutcome, ExecError> {
-        let node = parse_input(cmd, &HashMap::new()).unwrap();
+        let node = parse_input(cmd).unwrap();
         execute(&node, &ctx_with(dir, limits))
     }
 
@@ -419,22 +422,24 @@ mod tests {
             run_cmd(&dir, "json a ../evil.json").unwrap_err(),
             ExecError::Denied(_)
         ));
-        assert!(matches!(
-            run_cmd(&dir, "json a /etc/passwd").unwrap_err(),
-            ExecError::Denied(_)
-        ));
+        // D5.26 : `/etc/passwd` désigne `etc/passwd` du repo.
+        fs::create_dir_all(dir.path().join("etc")).unwrap();
+        fs::write(dir.path().join("etc/passwd"), "{\"a\": 1}").unwrap();
+        let out = run_cmd(&dir, "json a /etc/passwd").unwrap();
+        assert_eq!(out.stdout, "1\n", "{out:?}");
+        fs::remove_dir_all(dir.path().join("etc")).unwrap();
         fs::write(dir.path().join(".env"), "{}").unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
         let ctx = Ctx {
             resolver,
-            sensibles: vec![regex::Regex::new(r".*\.env$").unwrap()],
-            secrets: vec![],
+            sensibles: crate::config::Sensibles::new(&["*.env"]).unwrap(),
+            protected: Default::default(),
             limits: Limits::default(),
             trusted: None,
         };
-        let node = parse_input("json a .env", &HashMap::new()).unwrap();
+        let node = parse_input("json a .env").unwrap();
         assert!(matches!(execute(&node, &ctx), Err(ExecError::Denied(_))));
-        let node = parse_input("json a < .env", &HashMap::new()).unwrap();
+        let node = parse_input("json a < .env").unwrap();
         assert!(matches!(execute(&node, &ctx), Err(ExecError::Denied(_))));
     }
 
@@ -511,24 +516,6 @@ mod tests {
             fs::read_to_string(dir.path().join("out.txt")).unwrap(),
             "3\n"
         );
-    }
-
-    #[test]
-    fn json_output_masks_secrets() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("data.json"), r#"{"key":"tok-abc123"}"#).unwrap();
-        let resolver = Resolver::new(dir.path()).unwrap();
-        let ctx = Ctx {
-            resolver,
-            sensibles: vec![],
-            secrets: vec!["tok-abc123".to_string()],
-            limits: Limits::default(),
-            trusted: None,
-        };
-        let node = parse_input("json key data.json", &HashMap::new()).unwrap();
-        let out = execute(&node, &ctx).unwrap();
-        assert_eq!(out.code, 0);
-        assert_eq!(out.stdout, "\"***\"\n");
     }
 
     #[test]

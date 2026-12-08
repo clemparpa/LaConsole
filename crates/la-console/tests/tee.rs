@@ -1,20 +1,22 @@
 //! Property-based invariants for `tee` (whitelist-expansion package E):
-//! unknown options are never accepted, target paths containing `..` or
-//! absolute outside the root are always `denied` (fail-closed, nothing is
-//! created), and a successful `tee` always writes the exact input inside the
+//! unknown options are never accepted, target paths containing `..` are
+//! always `denied` (fail-closed, nothing is created), a `/name` target lands
+//! inside the root (D5.26), and a successful `tee` always writes the exact input inside the
 //! root while passing the stream through unchanged.
+
+// Les tests créent et relisent leurs fichiers directement.
+#![allow(clippy::disallowed_methods)]
 
 use la_console::commands::{execute, Ctx, ExecError, Limits};
 use la_console::parse::parse_input;
 use la_console::resolve::Resolver;
 use proptest::prelude::*;
-use std::collections::HashMap;
 
 fn ctx_for(dir: &tempfile::TempDir) -> Ctx {
     Ctx {
         resolver: Resolver::new(dir.path()).unwrap(),
-        sensibles: vec![],
-        secrets: vec![],
+        sensibles: Default::default(),
+        protected: Default::default(),
         limits: Limits::default(),
         trusted: None,
     }
@@ -24,7 +26,7 @@ fn exec(
     dir: &tempfile::TempDir,
     line: &str,
 ) -> Result<la_console::commands::ExecOutcome, ExecError> {
-    let node = parse_input(line, &HashMap::new()).unwrap();
+    let node = parse_input(line).unwrap();
     execute(&node, &ctx_for(dir))
 }
 
@@ -46,17 +48,26 @@ proptest! {
     }
 
     #[test]
-    fn escaping_or_absolute_target_is_always_denied(path in "(\\.\\./|/)[a-zA-Z0-9._/-]{0,24}") {
+    fn escaping_target_is_always_denied(path in "\\.\\./[a-zA-Z0-9._/-]{0,24}") {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.txt"), b"data\n").unwrap();
-        prop_assume!(
-            !(path.starts_with('/') && path.starts_with(dir.path().to_str().unwrap()))
-        );
         let line = format!("cat a.txt | tee {path}");
         prop_assert!(
             matches!(exec(&dir, &line), Err(ExecError::Denied(_))),
-            "tee to escaping/absolute path accepted: {line:?}"
+            "tee to escaping path accepted: {line:?}"
         );
+    }
+
+    /// D5.26 : un chemin en `/` hors de la racine sur l'hôte est relatif à la
+    /// racine ; une écriture réussie atterrit dans le repo.
+    #[test]
+    fn absolute_target_is_written_inside_root(path in "/[a-z][a-z0-9]{0,8}\\.txt") {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), b"data\n").unwrap();
+        let line = format!("cat a.txt | tee {path}");
+        let out = exec(&dir, &line).expect("tee to /name must execute");
+        prop_assert_eq!(out.code, 0);
+        prop_assert_eq!(std::fs::read(dir.path().join(&path[1..])).unwrap(), b"data\n");
     }
 
     #[test]

@@ -6,29 +6,39 @@ license = "MIT OR Apache-2.0"
 description = "Confined fake console driven by an AI agent over a line-by-line JSON protocol"
 
 [dependencies]
-aho-corasick = "1"
 clap = { version = "4", features = ["derive"] }
+globset = "0.4"
 grep = "0.3"
 ignore = "0.4"
 regex = "1"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-manual-roots"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-shell-words = "1"
 tempfile = "3"
 thiserror = "2"
 path-slash = "0.2"
 toml = "1.2.2"
+ureq = { version = "3", default-features = false }
 wax = "0.7"
+cap-std = "3"
+same-file = "1"
+# D6b.2 : formes d'un nom que le système de fichiers confond (déjà transitive).
+unicode-normalization = "0.1"
+# Lecture git intégrée (phase 6, D6.1, D6.15) : sans réseau ni transport
+# client ; aucun driver externe n'est jamais passé à gix.
+gix = { version = "0.91", default-features = false, features = ["sha1", "revision", "blob-diff", "blame"] }
 
 [dev-dependencies]
 proptest = "1"
 
-# OS abstraction layer (spec/platform.md): only used by the cfg(windows) code.
+# OS abstraction layer (docs/securite.md, « Plateformes »): only used by the
+# cfg(windows) code.
 # winapi-util (already transitive via same-file) reads volume serial + file
 # index + link count via GetFileInformationByHandle — same-file 1.x only
 # exposes dev()/ino() on unix.
 [target.'cfg(windows)'.dependencies]
 dunce = "1"
 winapi-util = "0.1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

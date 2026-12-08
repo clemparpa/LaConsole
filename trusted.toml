@@ -1,0 +1,63 @@
+# Commandes que l'agent peut lancer par `trusted <nom>` (voir `help trusted`).
+# Elles tournent dans un conteneur sans réseau, repo en lecture seule (sauf
+# `writes = true` : repo inscriptible, zones protégées en lecture seule).
+# Toute modification de ce fichier ou de .la-console/Dockerfile exige une
+# nouvelle approbation : `la-console approve --root .`
+version = 2
+
+[commands.build]
+description = "Compile le workspace (tests compris)"
+program = "cargo"
+args = ["build", "--workspace", "--all-targets", "--frozen"]
+timeout_secs = 1800
+
+[commands.lint]
+description = "Clippy, avertissements refusés"
+program = "cargo"
+args = ["clippy", "--workspace", "--all-targets", "--frozen", "--", "-D", "warnings"]
+timeout_secs = 1800
+
+[commands.fmt]
+description = "Vérifie le formatage (ne modifie rien)"
+program = "cargo"
+args = ["fmt", "--all", "--", "--check"]
+timeout_secs = 300
+
+[commands.fmt-fix]
+description = "Formate le code (modifie les fichiers)"
+program = "cargo"
+args = ["fmt", "--all"]
+timeout_secs = 300
+writes = true
+
+[commands.test]
+description = "Tests du workspace"
+program = "cargo"
+args = ["test", "--workspace", "--frozen"]
+timeout_secs = 1800
+env = { RUST_BACKTRACE = "1" }
+
+[commands.test-suite]
+description = "Un seul fichier de tests d'intégration de la-console (tests/<suite>.rs)"
+program = "cargo"
+args = ["test", "-p", "la-console", "--frozen", "--test", "{suite}"]
+timeout_secs = 1800
+env = { RUST_BACKTRACE = "1" }
+arguments.suite = { type = "choice", description = "Nom du fichier, sans .rs", required = true, values = [
+  "commands", "conteneur", "e2e", "evasion", "json", "parse", "phase1_acces",
+  "phase1_config", "phase1_demo", "phase1_lecture_seule", "phase1_masquage",
+  "phase1_parcours", "phase1_robustesse", "phase4_ecriture", "stream_filters", "tee",
+] }
+
+[container]
+image = "rust:1.95"
+# `la-console install --root .` : télécharge les dépendances (avec réseau) ;
+# à relancer quand Cargo.lock change (sinon `trusted` est refusé).
+install = { program = "cargo", args = ["fetch", "--locked"] }
+volumes = ["target"]
+lockfiles = ["Cargo.lock"]
+# Seuls fichiers visibles par `install` (D6b.4) : `inputs` protégés et
+# approuvés (les lockfiles y sont ajoutés), `extra_inputs` copiés tels quels
+# (cargo exige les sources de chaque cible pour résoudre le workspace).
+inputs = ["/Cargo.toml", "/crates/*/Cargo.toml"]
+extra_inputs = ["/crates/*/src/lib.rs", "/crates/*/src/main.rs"]

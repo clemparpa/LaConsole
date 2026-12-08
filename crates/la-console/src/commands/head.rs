@@ -32,7 +32,6 @@ mod tests {
     use super::super::{execute, Ctx, ExecError, ExecOutcome, Limits};
     use crate::parse::parse_input;
     use crate::resolve::Resolver;
-    use std::collections::HashMap;
     use std::fs;
 
     fn run_cmd(dir: &tempfile::TempDir, cmd: &str) -> Result<ExecOutcome, ExecError> {
@@ -47,12 +46,12 @@ mod tests {
         let resolver = Resolver::new(dir.path()).unwrap();
         let ctx = Ctx {
             resolver,
-            sensibles: vec![],
-            secrets: vec![],
+            sensibles: Default::default(),
+            protected: Default::default(),
             limits,
             trusted: None,
         };
-        let node = parse_input(cmd, &HashMap::new()).unwrap();
+        let node = parse_input(cmd).unwrap();
         execute(&node, &ctx)
     }
 
@@ -73,6 +72,7 @@ mod tests {
         fs::write(dir.path().join("a.txt"), "1\n2\n3\n4\n").unwrap();
         for cmd in [
             "head -n 2 a.txt",
+            "head -2 a.txt",
             "head -n2 a.txt",
             "head --lines 2 a.txt",
             "head --lines=2 a.txt",
@@ -133,6 +133,10 @@ mod tests {
         fs::write(dir.path().join("a.txt"), "x\n").unwrap();
         let err = run_cmd(&dir, "head -n 10001 a.txt").unwrap_err();
         assert!(matches!(err, ExecError::Fail(ref m) if m.contains("too large")));
+        let err = run_cmd(&dir, "head -10001 a.txt").unwrap_err();
+        assert!(matches!(err, ExecError::Fail(ref m) if m.contains("too large")));
+        let err = run_cmd(&dir, "head -2x a.txt").unwrap_err();
+        assert!(matches!(err, ExecError::Fail(ref m) if m.contains("invalid number")));
         let limits = || Limits {
             max_stream_lines: 5,
             ..Limits::default()
@@ -150,20 +154,22 @@ mod tests {
             run_cmd(&dir, "head ../evil.txt").unwrap_err(),
             ExecError::Denied(_)
         ));
-        assert!(matches!(
-            run_cmd(&dir, "head /etc/passwd").unwrap_err(),
-            ExecError::Denied(_)
-        ));
+        // D5.26 : `/etc/passwd` désigne `etc/passwd` du repo.
+        fs::create_dir_all(dir.path().join("etc")).unwrap();
+        fs::write(dir.path().join("etc/passwd"), "du-repo\n").unwrap();
+        let out = run_cmd(&dir, "head /etc/passwd").unwrap();
+        assert_eq!(out.stdout, "du-repo\n", "{out:?}");
+        fs::remove_dir_all(dir.path().join("etc")).unwrap();
         fs::write(dir.path().join(".env"), "A=1\n").unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
         let ctx = Ctx {
             resolver,
-            sensibles: vec![regex::Regex::new(r".*\.env$").unwrap()],
-            secrets: vec![],
+            sensibles: crate::config::Sensibles::new(&["*.env"]).unwrap(),
+            protected: Default::default(),
             limits: Limits::default(),
             trusted: None,
         };
-        let node = parse_input("head .env", &HashMap::new()).unwrap();
+        let node = parse_input("head .env").unwrap();
         assert!(matches!(
             execute(&node, &ctx).unwrap_err(),
             ExecError::Denied(_)

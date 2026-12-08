@@ -1,12 +1,13 @@
-use std::fs;
-
 use super::{
-    check_read_bound, collect_paths, read_bounded, resolve_read_target, Ctx, ExecError, RawOutput,
+    collect_paths, open_read, read_bounded, skipped_notice, Ctx, ExecError, RawOutput, Skipped,
 };
+use crate::access::{AccessError, Opened};
 use crate::parse::{Arg, SimpleCommand};
 use grep::matcher::Matcher;
 
 pub const DEFAULT_MAX_GREP_MATCHES: usize = 10_000;
+/// Taille maximale d'un fichier cherché par `grep` (D1.7) : 10 Mio.
+pub const DEFAULT_MAX_GREP_FILE_BYTES: usize = 10 * 1024 * 1024;
 /// Hard bound on -B/-A/-C context lines (memory bound for the searcher buffers).
 pub const MAX_CONTEXT_LINES: usize = 100;
 /// Hard bound on the --group-separator length, in bytes.
@@ -39,6 +40,10 @@ struct Opts {
     fixed: bool,
     count: bool,
     only_matching: bool,
+    line_number: bool,
+    /// `-H` (`Some(true)`), `-h` (`Some(false)`) ; sinon comme GNU grep.
+    with_filename: Option<bool>,
+    recursive: bool,
     files_with: bool,
     files_without: bool,
     quiet: bool,
@@ -65,6 +70,9 @@ impl Default for Opts {
             fixed: false,
             count: false,
             only_matching: false,
+            line_number: false,
+            with_filename: None,
+            recursive: false,
             files_with: false,
             files_without: false,
             quiet: false,
@@ -213,8 +221,7 @@ fn short_refused(c: char, raw: &str) -> ExecError {
         'P' => "PCRE is a ReDoS risk; the dialect is ERE (-E)",
         'G' => "the dialect is ERE (-E)",
         'z' => "NUL-separated lines are not supported",
-        'b' => "byte offsets are not supported; line numbers are always shown (-n)",
-        'h' => "the file name is always shown",
+        'b' => "byte offsets are not supported; use -n for line numbers",
         'R' => "following symlinks is refused (escape vector)",
         'd' | 'D' => {
             "reading directories/devices directly is refused; directories are always searched recursively"
@@ -286,6 +293,15 @@ fn parse_opts(args: &[Arg]) -> Result<(Opts, Vec<&Arg>), ExecError> {
                 }
                 "line-number" => {
                     no_value("--line-number", inline)?;
+                    o.line_number = true;
+                }
+                "with-filename" => {
+                    no_value("--with-filename", inline)?;
+                    o.with_filename = Some(true);
+                }
+                "no-filename" => {
+                    no_value("--no-filename", inline)?;
+                    o.with_filename = Some(false);
                 }
                 "count" => {
                     no_value("--count", inline)?;
@@ -316,6 +332,7 @@ fn parse_opts(args: &[Arg]) -> Result<(Opts, Vec<&Arg>), ExecError> {
                 }
                 "recursive" => {
                     no_value("--recursive", inline)?;
+                    o.recursive = true;
                 }
                 "regexp" => {
                     let v = opt_value("--regexp", inline, args, &mut i)?;
@@ -378,7 +395,9 @@ fn parse_opts(args: &[Arg]) -> Result<(Opts, Vec<&Arg>), ExecError> {
                     'v' => o.invert = true,
                     'w' => o.word = true,
                     'x' => o.whole_line = true,
-                    'n' => {}
+                    'n' => o.line_number = true,
+                    'H' => o.with_filename = Some(true),
+                    'h' => o.with_filename = Some(false),
                     'c' => o.count = true,
                     'o' => o.only_matching = true,
                     'l' => o.files_with = true,
@@ -386,7 +405,7 @@ fn parse_opts(args: &[Arg]) -> Result<(Opts, Vec<&Arg>), ExecError> {
                     'q' => o.quiet = true,
                     'E' => {}
                     'F' => o.fixed = true,
-                    'r' => {}
+                    'r' => o.recursive = true,
                     'e' | 'f' | 'm' | 'B' | 'A' | 'C' => {
                         let rest: String = chars[j + 1..].iter().collect();
                         let v = if !rest.is_empty() {
@@ -449,6 +468,67 @@ fn split_patterns<'a>(
     } else {
         Ok((opts.patterns.clone(), positional))
     }
+}
+
+/// `\|` est le « ou », comme dans GNU grep (D5.19 révisée) : il devient `|`
+/// pour le moteur. `\\|` (barre oblique littérale, puis `|`) et le contenu
+/// des crochets `[...]` ne changent pas.
+/// Motif refusé : le message cite le motif tel qu'écrit et la cause, sans
+/// l'expression réécrite en interne (démo D6.18).
+pub(crate) fn pattern_error(cmd: &str, patterns: &[String], err: &str) -> ExecError {
+    let cause = err
+        .lines()
+        .rev()
+        .find_map(|line| line.trim().strip_prefix("error: "))
+        .unwrap_or_else(|| err.lines().last().unwrap_or(err).trim());
+    let shown = patterns
+        .iter()
+        .map(|p| format!("'{p}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let hint = if cause.contains("group") || cause.contains("parenthes") {
+        " ('(' opens a group in this dialect: write '\\(' for a literal '(')"
+    } else {
+        ""
+    };
+    ExecError::Fail(format!("{cmd}: invalid pattern {shown}: {cause}{hint}"))
+}
+
+fn gnu_alternation(pattern: &str) -> String {
+    let mut out = String::with_capacity(pattern.len());
+    let mut chars = pattern.chars().peekable();
+    let mut in_class = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some('|') if !in_class => out.push('|'),
+                Some(next) => {
+                    out.push('\\');
+                    out.push(next);
+                }
+                None => out.push('\\'),
+            },
+            '[' if !in_class => {
+                in_class = true;
+                out.push('[');
+                // `[]…]` et `[^]…]` : le `]` de tête est un caractère.
+                if chars.peek() == Some(&'^') {
+                    out.push('^');
+                    chars.next();
+                }
+                if chars.peek() == Some(&']') {
+                    out.push(']');
+                    chars.next();
+                }
+            }
+            ']' if in_class => {
+                in_class = false;
+                out.push(']');
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// Glob filters for recursive searches, built once per command from
@@ -522,6 +602,12 @@ pub(crate) fn run(
         opts.excludes.extend(globs);
     }
     let (patterns, path_args) = split_patterns(&opts, positional)?;
+    let originals = patterns.clone();
+    let patterns: Vec<String> = if opts.fixed {
+        patterns
+    } else {
+        patterns.iter().map(|p| gnu_alternation(p)).collect()
+    };
     let mode = resolve_mode(&opts);
 
     let mut mb = grep::regex::RegexMatcherBuilder::new();
@@ -531,10 +617,10 @@ pub(crate) fn run(
         .fixed_strings(opts.fixed);
     let matcher = mb
         .build_many(&patterns)
-        .map_err(|err| ExecError::Fail(format!("grep: invalid pattern: {err}")))?;
+        .map_err(|err| pattern_error("grep", &originals, &err.to_string()))?;
 
     let mut sb = grep::searcher::SearcherBuilder::new();
-    sb.line_number(true)
+    sb.line_number(opts.line_number)
         .invert_match(opts.invert)
         .before_context(opts.before)
         .after_context(opts.after)
@@ -544,24 +630,49 @@ pub(crate) fn run(
     }
     let mut searcher = sb.build();
 
+    // Comme GNU grep : `-r` sans chemin cherche dans le dossier courant.
+    let here = Arg {
+        text: ".".to_string(),
+        glob: false,
+    };
+    let mut path_args = path_args;
+    if path_args.is_empty() && opts.recursive {
+        path_args.push(&here);
+    }
     let targets = collect_paths(ctx, path_args.iter().copied())?;
+    let fmt = Format {
+        mode,
+        only_matching: opts.only_matching,
+        sep: opts.group_separator.clone(),
+        line_number: opts.line_number,
+        with_filename: opts.with_filename,
+        // Sous bash, un glob sans correspondance reste un argument : il
+        // compte comme un fichier (absent).
+        many: targets.list.len() + targets.unmatched.len() > 1,
+    };
+    let mut skipped_sensitive = targets.skipped_sensitive;
+    let mut skipped_too_large = 0usize;
     let filters = build_walk_filters(ctx, &opts)?;
 
     let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
+    // Globs sans correspondance ; les fichiers sensibles ignorés (globs et
+    // parcours) sont comptés ensemble à la fin.
+    let mut stderr: Vec<u8> = targets
+        .unmatched
+        .iter()
+        .flat_map(|p| format!("grep: {p}: aucun fichier ne correspond\n").into_bytes())
+        .collect();
     let mut found_any = false;
     let mut global = 0usize;
     let limit = ctx.limits.max_grep_matches;
-    let sep = opts.group_separator.clone();
 
-    if targets.is_empty() {
+    if targets.reads_input() {
         let st = search_slice(
             &mut searcher,
             &matcher,
-            mode,
-            opts.only_matching,
-            &sep,
-            "(stdin)",
+            &fmt,
+            fmt.with_filename == Some(true),
+            STDIN_LABEL,
             input,
             &mut stdout,
             &mut global,
@@ -574,17 +685,16 @@ pub(crate) fn run(
         }
         found_any |= st.found;
     }
-    for rel in &targets {
+    for (rel, &globbed) in targets.list.iter().zip(&targets.globbed) {
         match search_target(
             ctx,
             &filters,
             &mut searcher,
             &matcher,
             rel,
+            globbed,
             opts.all,
-            mode,
-            opts.only_matching,
-            &sep,
+            &fmt,
             &mut stdout,
             &mut global,
             limit,
@@ -596,6 +706,8 @@ pub(crate) fn run(
                     )));
                 }
                 found_any |= st.found;
+                skipped_sensitive += st.skipped_sensitive;
+                skipped_too_large += st.skipped_too_large;
             }
             Err(ExecError::Denied(msg)) => return Err(ExecError::Denied(msg)),
             Err(ExecError::Limit(msg)) => return Err(ExecError::Limit(msg)),
@@ -604,6 +716,11 @@ pub(crate) fn run(
             }
         }
     }
+    stderr.extend_from_slice(
+        skipped_notice("grep", skipped_sensitive, Skipped::Sensitive).as_bytes(),
+    );
+    stderr
+        .extend_from_slice(skipped_notice("grep", skipped_too_large, Skipped::TooLarge).as_bytes());
     let code = if found_any { 0 } else { 1 };
     Ok(RawOutput {
         code,
@@ -612,11 +729,50 @@ pub(crate) fn run(
     })
 }
 
+/// Limite propre à `grep` (D1.7) : il lit par blocs, la limite de lecture de
+/// `cat` ne s'applique pas. Un fichier nommé au-delà donne une erreur.
+fn check_grep_bound(ctx: &Ctx, rel: &str, len: u64) -> Result<(), ExecError> {
+    if len > ctx.limits.max_grep_file_bytes as u64 {
+        return Err(ExecError::Limit(format!(
+            "{rel}: file too large for grep ({} bytes max)",
+            ctx.limits.max_grep_file_bytes
+        )));
+    }
+    Ok(())
+}
+
+/// Nom de l'entrée standard dans la sortie, comme GNU grep.
+const STDIN_LABEL: &str = "(standard input)";
+
+/// Forme de la sortie, alignée sur GNU grep (D5.13).
+struct Format {
+    mode: OutMode,
+    only_matching: bool,
+    sep: String,
+    line_number: bool,
+    with_filename: Option<bool>,
+    /// Plus d'un fichier nommé (après expansion des globs).
+    many: bool,
+}
+
+impl Format {
+    /// Le nom est affiché devant chaque ligne : forcé par `-H`/`-h`, sinon
+    /// s'il y a plusieurs fichiers ou si le fichier vient d'un parcours.
+    fn show_name(&self, walked: bool) -> bool {
+        self.with_filename.unwrap_or(self.many || walked)
+    }
+}
+
 #[derive(Default)]
 struct FileStats {
     found: bool,
     count: u64,
     overflow: bool,
+    /// Fichiers sensibles ignorés pendant un parcours récursif (D1.4).
+    skipped_sensitive: usize,
+    /// Fichiers au-delà de la limite de `grep` ignorés pendant un parcours
+    /// récursif (D1.7).
+    skipped_too_large: usize,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -626,116 +782,140 @@ fn search_target(
     searcher: &mut grep::searcher::Searcher,
     matcher: &grep::regex::RegexMatcher,
     rel: &str,
+    globbed: bool,
     all: bool,
-    mode: OutMode,
-    only_matching: bool,
-    sep: &str,
+    fmt: &Format,
     out: &mut Vec<u8>,
     global: &mut usize,
     limit: usize,
 ) -> Result<FileStats, ExecError> {
-    let (target, meta) = resolve_read_target(ctx, rel)?;
-    if meta.is_dir() {
-        let mut walker = ignore::WalkBuilder::new(&target);
-        walker
-            .follow_links(false)
-            .parents(false)
-            .require_git(false)
-            .hidden(!all)
-            .ignore(!all)
-            .git_ignore(!all)
-            .git_global(!all)
-            .git_exclude(!all);
-        let files_filter = filters.files.clone();
-        let dirs_filter = filters.dirs.clone();
-        walker.filter_entry(move |entry| {
-            if entry.depth() == 0 {
-                return true;
+    let target = match open_read(ctx, rel)? {
+        Opened::File(opened) => {
+            // Un fichier trouvé par un glob vient d'un parcours : trop gros,
+            // il est ignoré avec une mention ; nommé, il donne `limit`.
+            if globbed && opened.len > ctx.limits.max_grep_file_bytes as u64 {
+                return Ok(FileStats {
+                    skipped_too_large: 1,
+                    ..FileStats::default()
+                });
             }
-            if entry.file_type().is_some_and(|ft| ft.is_dir()) {
-                if let Some(dirs) = &dirs_filter {
-                    return !dirs.matched(entry.path(), true).is_ignore();
-                }
-                return true;
-            }
-            if let Some(files) = &files_filter {
-                return !files.matched(entry.path(), false).is_ignore();
-            }
-            true
-        });
-        let mut files: Vec<(String, std::path::PathBuf)> = Vec::new();
-        for entry in walker.build() {
-            let entry = entry.map_err(|err| ExecError::Fail(format!("{rel}: {err}")))?;
-            if entry.depth() == 0 || !entry.file_type().is_some_and(|ft| ft.is_file()) {
-                continue;
-            }
-            if files.len() > ctx.limits.max_grep_files {
-                return Err(ExecError::Limit(format!(
-                    "grep: too many files (max {})",
-                    ctx.limits.max_grep_files
-                )));
-            }
-            let Ok(rel) = entry.path().strip_prefix(ctx.resolver.root()) else {
-                continue;
-            };
-            let entry_rel = crate::platform::path_to_slash(rel);
-            if ctx.resolver.resolve(&entry_rel).is_err() {
-                continue;
-            }
-            files.push((entry_rel, entry.path().to_path_buf()));
-        }
-        files.sort();
-        let mut agg = FileStats::default();
-        for (entry_rel, entry_path) in files {
-            let fmeta = fs::metadata(&entry_path)
-                .map_err(|err| ExecError::Fail(format!("{entry_rel}: {err}")))?;
-            check_read_bound(ctx, &entry_rel, &fmeta)?;
-            let st = search_file(
+            check_grep_bound(ctx, rel, opened.len)?;
+            return search_file(
                 searcher,
                 matcher,
-                mode,
-                only_matching,
-                sep,
-                &entry_rel,
-                &entry_path,
+                fmt,
+                fmt.show_name(false),
+                rel,
+                &opened.file,
                 out,
                 global,
                 limit,
-            )?;
-            agg.found |= st.found;
-            agg.count += st.count;
-            if st.overflow {
-                agg.overflow = true;
-                return Ok(agg);
-            }
+            );
         }
-        Ok(agg)
-    } else if meta.is_file() {
-        check_read_bound(ctx, rel, &meta)?;
-        search_file(
+        Opened::Dir(target) => target,
+    };
+    let mut walker = ignore::WalkBuilder::new(&target);
+    walker
+        .follow_links(false)
+        .parents(false)
+        .require_git(false)
+        .hidden(!all)
+        .ignore(!all)
+        .git_ignore(!all)
+        .git_global(!all)
+        .git_exclude(!all);
+    let files_filter = filters.files.clone();
+    let dirs_filter = filters.dirs.clone();
+    walker.filter_entry(move |entry| {
+        if entry.depth() == 0 {
+            return true;
+        }
+        if entry.file_type().is_some_and(|ft| ft.is_dir()) {
+            if let Some(dirs) = &dirs_filter {
+                return !dirs.matched(entry.path(), true).is_ignore();
+            }
+            return true;
+        }
+        if let Some(files) = &files_filter {
+            return !files.matched(entry.path(), false).is_ignore();
+        }
+        true
+    });
+    let mut files: Vec<String> = Vec::new();
+    for entry in walker.build() {
+        let entry = entry.map_err(|err| ExecError::Fail(super::walk_error(ctx, rel, &err)))?;
+        if entry.depth() == 0 || !entry.file_type().is_some_and(|ft| ft.is_file()) {
+            continue;
+        }
+        if files.len() > ctx.limits.max_grep_files {
+            return Err(ExecError::Limit(format!(
+                "grep: too many files (max {}): narrow the search with a \
+                 directory, --include or --exclude-dir (e.g. --exclude-dir target){}",
+                ctx.limits.max_grep_files,
+                if all {
+                    "; --all also searches ignored directories"
+                } else {
+                    ""
+                }
+            )));
+        }
+        let Ok(rel) = entry.path().strip_prefix(ctx.resolver.root()) else {
+            continue;
+        };
+        // Un nom non UTF-8 ne peut pas être désigné par l'agent : ignoré,
+        // sans interrompre le parcours.
+        if rel.to_str().is_none() {
+            continue;
+        }
+        files.push(crate::platform::path_to_slash(rel));
+    }
+    files.sort();
+    let mut agg = FileStats::default();
+    for entry_rel in files {
+        // Parcours récursif (D1.4) : un fichier sensible est ignoré et
+        // compté, jamais lu, même avec `--all`. Tout passe par le point
+        // d'accès unique.
+        let opened = match crate::access::open_file(&ctx.resolver, &ctx.sensibles, &entry_rel) {
+            Ok(opened) => opened,
+            Err(AccessError::Sensitive(_)) => {
+                agg.skipped_sensitive += 1;
+                continue;
+            }
+            // Chemin modifié pendant le parcours ou fichier spécial : ignoré.
+            Err(AccessError::Denied(_)) => continue,
+            Err(err) => return Err(err.into()),
+        };
+        if opened.len > ctx.limits.max_grep_file_bytes as u64 {
+            agg.skipped_too_large += 1;
+            continue;
+        }
+        let st = search_file(
             searcher,
             matcher,
-            mode,
-            only_matching,
-            sep,
-            rel,
-            &target,
+            fmt,
+            fmt.show_name(true),
+            &entry_rel,
+            &opened.file,
             out,
             global,
             limit,
-        )
-    } else {
-        Err(ExecError::Fail(format!("{rel}: not a regular file")))
+        )?;
+        agg.found |= st.found;
+        agg.count += st.count;
+        if st.overflow {
+            agg.overflow = true;
+            return Ok(agg);
+        }
     }
+    Ok(agg)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn search_slice(
     searcher: &mut grep::searcher::Searcher,
     matcher: &grep::regex::RegexMatcher,
-    mode: OutMode,
-    only_matching: bool,
-    sep: &str,
+    fmt: &Format,
+    show_name: bool,
     label: &str,
     data: &[u8],
     out: &mut Vec<u8>,
@@ -744,9 +924,8 @@ fn search_slice(
 ) -> Result<FileStats, ExecError> {
     let mut sink = CollectSink {
         rel: label.to_string(),
-        mode,
-        only_matching,
-        sep,
+        fmt,
+        show_name,
         out,
         matcher,
         stats: FileStats::default(),
@@ -763,20 +942,18 @@ fn search_slice(
 fn search_file(
     searcher: &mut grep::searcher::Searcher,
     matcher: &grep::regex::RegexMatcher,
-    mode: OutMode,
-    only_matching: bool,
-    sep: &str,
+    fmt: &Format,
+    show_name: bool,
     rel: &str,
-    path: &std::path::Path,
+    file: &std::fs::File,
     out: &mut Vec<u8>,
     global: &mut usize,
     limit: usize,
 ) -> Result<FileStats, ExecError> {
     let mut sink = CollectSink {
         rel: rel.to_string(),
-        mode,
-        only_matching,
-        sep,
+        fmt,
+        show_name,
         out,
         matcher,
         stats: FileStats::default(),
@@ -784,21 +961,39 @@ fn search_file(
         limit,
     };
     searcher
-        .search_path(matcher, path, &mut sink)
+        .search_file(matcher, file, &mut sink)
         .map_err(|err| ExecError::Fail(format!("{rel}: {err}")))?;
     Ok(sink.stats)
 }
 
 struct CollectSink<'a> {
     rel: String,
-    mode: OutMode,
-    only_matching: bool,
-    sep: &'a str,
+    fmt: &'a Format,
+    show_name: bool,
     out: &'a mut Vec<u8>,
     matcher: &'a grep::regex::RegexMatcher,
     stats: FileStats,
     global: &'a mut usize,
     limit: usize,
+}
+
+impl CollectSink<'_> {
+    /// Écrit une ligne : `nom:`, `numéro:` selon le format (`-` au lieu de
+    /// `:` pour une ligne de contexte), puis le texte.
+    fn line(&mut self, line_no: Option<u64>, mark: char, text: &str) {
+        let mut line = String::new();
+        if self.show_name {
+            line.push_str(&self.rel);
+            line.push(mark);
+        }
+        if let (true, Some(n)) = (self.fmt.line_number, line_no) {
+            line.push_str(&n.to_string());
+            line.push(mark);
+        }
+        line.push_str(text);
+        line.push('\n');
+        self.out.extend_from_slice(line.as_bytes());
+    }
 }
 
 impl grep::searcher::Sink for CollectSink<'_> {
@@ -816,37 +1011,41 @@ impl grep::searcher::Sink for CollectSink<'_> {
             return Ok(false);
         }
         self.stats.count += 1;
-        match self.mode {
+        match self.fmt.mode {
             OutMode::Quiet => Ok(false),
             OutMode::Count | OutMode::FilesWith | OutMode::FilesWithout => Ok(true),
             OutMode::Lines => {
-                let line_no = mat.line_number().unwrap_or(0);
+                let line_no = mat.line_number();
                 let line = String::from_utf8_lossy(mat.bytes());
-                let trimmed = line.trim_end();
-                if self.only_matching {
+                let trimmed = line.trim_end_matches('\n');
+                if self.fmt.only_matching {
                     let bytes = trimmed.as_bytes();
+                    let mut pieces = Vec::new();
                     let mut at = 0usize;
                     while at <= bytes.len() {
                         match self.matcher.find_at(bytes, at) {
                             Ok(Some(m)) => {
-                                let piece = String::from_utf8_lossy(&bytes[m.start()..m.end()]);
-                                self.out.extend_from_slice(
-                                    format!("{}:{}:{}\n", self.rel, line_no, piece).as_bytes(),
-                                );
-                                at = if m.end() > m.start() {
-                                    m.end()
+                                // Comme GNU grep, `-o` n'affiche pas les
+                                // correspondances vides.
+                                if m.end() > m.start() {
+                                    pieces.push(
+                                        String::from_utf8_lossy(&bytes[m.start()..m.end()])
+                                            .into_owned(),
+                                    );
+                                    at = m.end();
                                 } else {
-                                    m.end() + 1
-                                };
+                                    at = m.end() + 1;
+                                }
                             }
-                            Ok(None) => break,
-                            Err(_) => break,
+                            Ok(None) | Err(_) => break,
                         }
                     }
+                    for piece in pieces {
+                        self.line(line_no, ':', &piece);
+                    }
                 } else {
-                    self.out.extend_from_slice(
-                        format!("{}:{}:{}\n", self.rel, line_no, trimmed).as_bytes(),
-                    );
+                    let text = trimmed.to_string();
+                    self.line(line_no, ':', &text);
                 }
                 Ok(true)
             }
@@ -858,20 +1057,18 @@ impl grep::searcher::Sink for CollectSink<'_> {
         _searcher: &grep::searcher::Searcher,
         ctx: &grep::searcher::SinkContext<'_>,
     ) -> Result<bool, Self::Error> {
-        if self.mode == OutMode::Lines {
+        if self.fmt.mode == OutMode::Lines {
             let line = String::from_utf8_lossy(ctx.bytes());
-            let line_no = ctx.line_number().unwrap_or(0);
-            self.out.extend_from_slice(
-                format!("{}-{}-{}\n", self.rel, line_no, line.trim_end()).as_bytes(),
-            );
+            let text = line.trim_end_matches('\n').to_string();
+            self.line(ctx.line_number(), '-', &text);
         }
         Ok(true)
     }
 
     fn context_break(&mut self, _searcher: &grep::searcher::Searcher) -> Result<bool, Self::Error> {
-        if self.mode == OutMode::Lines {
+        if self.fmt.mode == OutMode::Lines {
             self.out
-                .extend_from_slice(format!("{}\n", self.sep).as_bytes());
+                .extend_from_slice(format!("{}\n", self.fmt.sep).as_bytes());
         }
         Ok(true)
     }
@@ -881,10 +1078,10 @@ impl grep::searcher::Sink for CollectSink<'_> {
         _searcher: &grep::searcher::Searcher,
         _fin: &grep::searcher::SinkFinish,
     ) -> Result<(), Self::Error> {
-        match self.mode {
+        match self.fmt.mode {
             OutMode::Count => {
-                self.out
-                    .extend_from_slice(format!("{}:{}\n", self.rel, self.stats.count).as_bytes());
+                let count = self.stats.count.to_string();
+                self.line(None, ':', &count);
             }
             OutMode::FilesWith if self.stats.found => {
                 self.out
@@ -906,27 +1103,30 @@ mod tests {
     use crate::parse::parse_input;
     use crate::resolve::Resolver;
     use proptest::prelude::*;
-    use std::collections::HashMap;
     use std::fs;
 
     fn run_cmd(dir: &tempfile::TempDir, cmd: &str) -> Result<ExecOutcome, ExecError> {
         let resolver = Resolver::new(dir.path()).unwrap();
         let ctx = Ctx {
             resolver,
-            sensibles: vec![],
-            secrets: vec![],
+            sensibles: Default::default(),
+            protected: Default::default(),
             limits: Limits::default(),
             trusted: None,
         };
-        let node = parse_input(cmd, &HashMap::new()).unwrap();
+        let node = parse_input(cmd).unwrap();
         execute(&node, &ctx)
     }
 
-    fn ctx_with(dir: &tempfile::TempDir, sensibles: Vec<regex::Regex>, max_read: usize) -> Ctx {
+    fn ctx_with(
+        dir: &tempfile::TempDir,
+        sensibles: crate::config::Sensibles,
+        max_read: usize,
+    ) -> Ctx {
         Ctx {
             resolver: Resolver::new(dir.path()).unwrap(),
             sensibles,
-            secrets: vec![],
+            protected: Default::default(),
             limits: Limits {
                 max_read_bytes: max_read,
                 ..Limits::default()
@@ -941,7 +1141,7 @@ mod tests {
         fs::write(dir.path().join("a.txt"), "foo one\nbar\nfoo two\n").unwrap();
         let out = run_cmd(&dir, "grep foo a.txt").unwrap();
         assert_eq!(out.code, 0);
-        assert_eq!(out.stdout, "a.txt:1:foo one\na.txt:3:foo two\n");
+        assert_eq!(out.stdout, "foo one\nfoo two\n");
     }
 
     #[test]
@@ -961,7 +1161,7 @@ mod tests {
         fs::write(dir.path().join("b.txt"), "let y = 2;\n").unwrap();
         let out = run_cmd(&dir, "grep let .").unwrap();
         assert_eq!(out.code, 0);
-        assert_eq!(out.stdout, "b.txt:1:let y = 2;\nsrc/a.rs:1:let x = 1;\n");
+        assert_eq!(out.stdout, "b.txt:let y = 2;\nsrc/a.rs:let x = 1;\n");
     }
 
     #[test]
@@ -971,10 +1171,10 @@ mod tests {
         fs::write(dir.path().join("ignored.log"), "hit\n").unwrap();
         fs::write(dir.path().join(".gitignore"), "ignored.log\n").unwrap();
         let out = run_cmd(&dir, "grep hit .").unwrap();
-        assert_eq!(out.stdout, "keep.txt:1:hit\n");
+        assert_eq!(out.stdout, "keep.txt:hit\n");
         let out = run_cmd(&dir, "grep --all hit .").unwrap();
-        assert!(out.stdout.contains("ignored.log:1:hit"));
-        assert!(out.stdout.contains("keep.txt:1:hit"));
+        assert!(out.stdout.contains("ignored.log:hit"));
+        assert!(out.stdout.contains("keep.txt:hit"));
     }
 
     #[test]
@@ -983,7 +1183,7 @@ mod tests {
         fs::write(dir.path().join("a.txt"), "hit\n").unwrap();
         fs::write(dir.path().join("b.rs"), "hit\n").unwrap();
         let out = run_cmd(&dir, "grep hit *.txt").unwrap();
-        assert_eq!(out.stdout, "a.txt:1:hit\n");
+        assert_eq!(out.stdout, "hit\n");
     }
 
     #[test]
@@ -996,10 +1196,10 @@ mod tests {
         fs::write(dir.path().join(".env"), "SECRET=1\n").unwrap();
         let ctx = ctx_with(
             &dir,
-            vec![regex::Regex::new(r".*\.env$").unwrap()],
+            crate::config::Sensibles::new(&["*.env"]).unwrap(),
             1024 * 1024,
         );
-        let node = parse_input("grep SECRET .env", &HashMap::new()).unwrap();
+        let node = parse_input("grep SECRET .env").unwrap();
         assert!(matches!(
             execute(&node, &ctx).unwrap_err(),
             ExecError::Denied(_)
@@ -1010,8 +1210,9 @@ mod tests {
     fn grep_denies_oversized_file() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("big.txt"), vec![b'a'; 2048]).unwrap();
-        let ctx = ctx_with(&dir, vec![], 1024);
-        let node = parse_input("grep a big.txt", &HashMap::new()).unwrap();
+        let mut ctx = ctx_with(&dir, Default::default(), 1024 * 1024);
+        ctx.limits.max_grep_file_bytes = 1024;
+        let node = parse_input("grep a big.txt").unwrap();
         assert!(matches!(
             execute(&node, &ctx).unwrap_err(),
             ExecError::Limit(_)
@@ -1048,7 +1249,7 @@ mod tests {
         fs::write(dir.path().join("bin.dat"), b"hit\0hit\n").unwrap();
         fs::write(dir.path().join("text.txt"), "hit\n").unwrap();
         let out = run_cmd(&dir, "grep hit .").unwrap();
-        assert_eq!(out.stdout, "text.txt:1:hit\n");
+        assert_eq!(out.stdout, "text.txt:hit\n");
     }
 
     // ---- flags ----
@@ -1059,9 +1260,9 @@ mod tests {
         fs::write(dir.path().join("log.txt"), "ERROR one\nerror two\nok\n").unwrap();
         let out = run_cmd(&dir, "grep -i error log.txt").unwrap();
         assert_eq!(out.code, 0);
-        assert_eq!(out.stdout, "log.txt:1:ERROR one\nlog.txt:2:error two\n");
+        assert_eq!(out.stdout, "ERROR one\nerror two\n");
         let out = run_cmd(&dir, "grep --ignore-case ERROR log.txt").unwrap();
-        assert_eq!(out.stdout, "log.txt:1:ERROR one\nlog.txt:2:error two\n");
+        assert_eq!(out.stdout, "ERROR one\nerror two\n");
     }
 
     #[test]
@@ -1070,7 +1271,7 @@ mod tests {
         fs::write(dir.path().join("log.txt"), "INFO a\nERROR b\nINFO c\n").unwrap();
         let out = run_cmd(&dir, "grep -v INFO log.txt").unwrap();
         assert_eq!(out.code, 0);
-        assert_eq!(out.stdout, "log.txt:2:ERROR b\n");
+        assert_eq!(out.stdout, "ERROR b\n");
         let out = run_cmd(&dir, "grep -v 'INFO|ERROR' log.txt").unwrap();
         assert_eq!(out.code, 1);
         assert_eq!(out.stdout, "");
@@ -1081,7 +1282,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("a.txt"), "cat\nconcatenate\ncatapult\n").unwrap();
         let out = run_cmd(&dir, "grep -w cat a.txt").unwrap();
-        assert_eq!(out.stdout, "a.txt:1:cat\n");
+        assert_eq!(out.stdout, "cat\n");
     }
 
     #[test]
@@ -1089,7 +1290,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("a.txt"), "INFO\nINFO extra\n").unwrap();
         let out = run_cmd(&dir, "grep -x INFO a.txt").unwrap();
-        assert_eq!(out.stdout, "a.txt:1:INFO\n");
+        assert_eq!(out.stdout, "INFO\n");
     }
 
     #[test]
@@ -1097,12 +1298,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("a.txt"), "a.b\naxb\na*b\n").unwrap();
         let out = run_cmd(&dir, "grep -F 'a.b' a.txt").unwrap();
-        assert_eq!(out.stdout, "a.txt:1:a.b\n");
+        assert_eq!(out.stdout, "a.b\n");
         let out = run_cmd(&dir, "grep -F 'a*b' a.txt").unwrap();
-        assert_eq!(out.stdout, "a.txt:3:a*b\n");
+        assert_eq!(out.stdout, "a*b\n");
         fs::write(dir.path().join("b.txt"), "x [ y\n").unwrap();
         let out = run_cmd(&dir, "grep -F '[' b.txt").unwrap();
-        assert_eq!(out.stdout, "b.txt:1:x [ y\n");
+        assert_eq!(out.stdout, "x [ y\n");
         let err = run_cmd(&dir, "grep '[' b.txt").unwrap_err();
         assert!(matches!(err, ExecError::Fail(m) if m.contains("invalid pattern")));
     }
@@ -1112,203 +1313,83 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("a.txt"), "foo\nbar\nbaz\n").unwrap();
         let out = run_cmd(&dir, "grep -e foo -e bar a.txt").unwrap();
-        assert_eq!(out.stdout, "a.txt:1:foo\na.txt:2:bar\n");
+        assert_eq!(out.stdout, "foo\nbar\n");
         let out = run_cmd(&dir, "grep --regexp=foo --regexp bar a.txt").unwrap();
-        assert_eq!(out.stdout, "a.txt:1:foo\na.txt:2:bar\n");
+        assert_eq!(out.stdout, "foo\nbar\n");
         let out = run_cmd(&dir, "grep -efoo -ebar a.txt").unwrap();
-        assert_eq!(out.stdout, "a.txt:1:foo\na.txt:2:bar\n");
+        assert_eq!(out.stdout, "foo\nbar\n");
         fs::write(dir.path().join("bar"), "foo inside bar\n").unwrap();
         let out = run_cmd(&dir, "grep -e foo a.txt bar").unwrap();
-        assert!(out.stdout.contains("a.txt:1:foo"));
-        assert!(out.stdout.contains("bar:1:foo inside bar"));
+        assert!(out.stdout.contains("a.txt:foo"));
+        assert!(out.stdout.contains("bar:foo inside bar"));
     }
 
     #[test]
-    fn grep_flags_e_and_n_are_noop() {
+    fn grep_flag_e_is_noop_and_n_adds_line_numbers() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("a.txt"), "foo one\nbar\n").unwrap();
         let plain = run_cmd(&dir, "grep foo a.txt").unwrap();
-        let out = run_cmd(&dir, "grep -E -n foo a.txt").unwrap();
+        assert_eq!(plain.stdout, "foo one\n");
+        let out = run_cmd(&dir, "grep -E foo a.txt").unwrap();
         assert_eq!(out.stdout, plain.stdout);
-        let out = run_cmd(&dir, "grep --extended-regexp --line-number foo a.txt").unwrap();
-        assert_eq!(out.stdout, plain.stdout);
+        for cmd in [
+            "grep -n foo a.txt",
+            "grep --extended-regexp --line-number foo a.txt",
+        ] {
+            assert_eq!(run_cmd(&dir, cmd).unwrap().stdout, "1:foo one\n", "{cmd}");
+        }
     }
 
+    /// D5.13 : même sortie que GNU grep.
     #[test]
-    fn grep_flag_c_counts_per_file() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("a.txt"), "x\nx\ny\n").unwrap();
-        fs::write(dir.path().join("b.txt"), "nothing\n").unwrap();
-        let out = run_cmd(&dir, "grep -c x a.txt b.txt").unwrap();
-        assert_eq!(out.code, 0);
-        assert_eq!(out.stdout, "a.txt:2\nb.txt:0\n");
-        let out = run_cmd(&dir, "grep -c zzz a.txt b.txt").unwrap();
-        assert_eq!(out.code, 1);
-        assert_eq!(out.stdout, "a.txt:0\nb.txt:0\n");
-    }
-
-    #[test]
-    fn grep_code_zero_if_any_file_matches() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("a.txt"), "nothing\n").unwrap();
-        fs::write(dir.path().join("b.txt"), "hit\n").unwrap();
-        let out = run_cmd(&dir, "grep hit a.txt b.txt").unwrap();
-        assert_eq!(out.code, 0);
-        assert_eq!(out.stdout, "b.txt:1:hit\n");
-    }
-
-    #[test]
-    fn grep_flag_o_only_matching() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("a.txt"), "foo bar foo\n").unwrap();
-        let out = run_cmd(&dir, "grep -o foo a.txt").unwrap();
-        assert_eq!(out.stdout, "a.txt:1:foo\na.txt:1:foo\n");
-        let out = run_cmd(&dir, "grep -o 'b.r' a.txt").unwrap();
-        assert_eq!(out.stdout, "a.txt:1:bar\n");
-    }
-
-    #[test]
-    fn grep_flags_l_and_l_list_file_names() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("a.txt"), "hit\n").unwrap();
-        fs::write(dir.path().join("b.txt"), "nope\n").unwrap();
-        let out = run_cmd(&dir, "grep -l hit a.txt b.txt").unwrap();
-        assert_eq!(out.code, 0);
-        assert_eq!(out.stdout, "a.txt\n");
-        let out = run_cmd(&dir, "grep -L hit a.txt b.txt").unwrap();
-        assert_eq!(out.code, 0);
-        assert_eq!(out.stdout, "b.txt\n");
-        let out = run_cmd(&dir, "grep -l -L hit a.txt b.txt").unwrap();
-        assert_eq!(out.stdout, "a.txt\n");
-    }
-
-    #[test]
-    fn grep_flag_q_quiet_exit_code_only() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("a.txt"), "error here\n").unwrap();
-        let out = run_cmd(&dir, "grep -q error a.txt").unwrap();
-        assert_eq!(out.code, 0);
-        assert_eq!(out.stdout, "");
-        let out = run_cmd(&dir, "grep -q zzz a.txt").unwrap();
-        assert_eq!(out.code, 1);
-        assert_eq!(out.stdout, "");
-        let out = run_cmd(&dir, "grep -q -c error a.txt").unwrap();
-        assert_eq!(out.code, 0);
-        assert_eq!(out.stdout, "");
-    }
-
-    #[test]
-    fn grep_flag_m_max_count_per_file() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("a.txt"), "x\nx\nx\n").unwrap();
-        fs::write(dir.path().join("b.txt"), "x\nx\nx\nx\n").unwrap();
-        let out = run_cmd(&dir, "grep -m 2 x a.txt b.txt").unwrap();
-        assert_eq!(out.code, 0);
-        assert_eq!(out.stdout, "a.txt:1:x\na.txt:2:x\nb.txt:1:x\nb.txt:2:x\n");
-        let out = run_cmd(&dir, "grep -m 0 x a.txt").unwrap();
-        assert_eq!(out.code, 1);
-        assert_eq!(out.stdout, "");
-        let out = run_cmd(&dir, "grep -c -m 1 x a.txt").unwrap();
-        assert_eq!(out.stdout, "a.txt:1\n");
-    }
-
-    #[test]
-    fn grep_context_b_a_c() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(
-            dir.path().join("log.txt"),
-            "l1\nERR l2\nl3\nl4\nl5\nERR l6\nl7\n",
-        )
-        .unwrap();
-        let out = run_cmd(&dir, "grep -C 1 ERR log.txt").unwrap();
-        assert_eq!(out.code, 0);
-        assert_eq!(
-            out.stdout,
-            "log.txt-1-l1\nlog.txt:2:ERR l2\nlog.txt-3-l3\n--\nlog.txt-5-l5\nlog.txt:6:ERR l6\nlog.txt-7-l7\n"
-        );
-        let out = run_cmd(&dir, "grep -B 1 ERR log.txt").unwrap();
-        assert_eq!(
-            out.stdout,
-            "log.txt-1-l1\nlog.txt:2:ERR l2\n--\nlog.txt-5-l5\nlog.txt:6:ERR l6\n"
-        );
-        let out = run_cmd(&dir, "grep -A 1 ERR log.txt").unwrap();
-        assert_eq!(
-            out.stdout,
-            "log.txt:2:ERR l2\nlog.txt-3-l3\n--\nlog.txt:6:ERR l6\nlog.txt-7-l7\n"
-        );
-        let out = run_cmd(&dir, "grep --context=1 ERR log.txt").unwrap();
-        assert!(out.stdout.contains("log.txt-1-l1"));
-        let out = run_cmd(
-            &dir,
-            "grep --before-context 1 --after-context 1 ERR log.txt",
-        )
-        .unwrap();
-        assert!(out.stdout.contains("log.txt-3-l3"));
-    }
-
-    #[test]
-    fn grep_context_merges_overlapping_groups_without_duplicates() {
+    fn grep_output_like_gnu_grep() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("a.txt"), "x\ny\nx\n").unwrap();
-        let out = run_cmd(&dir, "grep -C 2 x a.txt").unwrap();
-        assert_eq!(out.stdout, "a.txt:1:x\na.txt-2-y\na.txt:3:x\n");
-    }
-
-    #[test]
-    fn grep_group_separator_custom_and_bounded() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("a.txt"), "x\na\nmid\nb\nx\n").unwrap();
-        let out = run_cmd(&dir, "grep -C 1 --group-separator=@@ x a.txt").unwrap();
-        assert_eq!(
-            out.stdout,
-            "a.txt:1:x\na.txt-2-a\n@@\na.txt-4-b\na.txt:5:x\n"
-        );
-        let long_sep = "0123456789".repeat(7);
-        let err = run_cmd(
-            &dir,
-            &format!("grep -C 1 --group-separator={long_sep} x a.txt"),
-        )
-        .unwrap_err();
-        assert!(matches!(err, ExecError::Fail(m) if m.contains("group-separator too long")));
-    }
-
-    #[test]
-    fn grep_short_flags_combine_and_values_attach() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("a.txt"), "ERROR one\nerror two\nok\n").unwrap();
-        let out = run_cmd(&dir, "grep -vi error a.txt").unwrap();
-        assert_eq!(out.stdout, "a.txt:3:ok\n");
-        fs::write(dir.path().join("b.txt"), "x\nx\nx\n").unwrap();
-        let out = run_cmd(&dir, "grep -m2 x b.txt").unwrap();
-        assert_eq!(out.stdout, "b.txt:1:x\nb.txt:2:x\n");
-        let out = run_cmd(&dir, "grep -efoo a.txt").unwrap();
-        assert_eq!(out.code, 1);
-        let out = run_cmd(&dir, "grep -C1 error a.txt").unwrap();
-        assert!(out.stdout.contains("a.txt-3-ok"));
-        let err = run_cmd(&dir, "grep -c2 error a.txt").unwrap_err();
-        assert!(matches!(err, ExecError::Fail(_)));
-    }
-
-    #[test]
-    fn grep_long_options_with_separate_or_inline_values() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("a.txt"), "x\nx\nx\n").unwrap();
-        let out = run_cmd(&dir, "grep --max-count=2 x a.txt").unwrap();
-        assert_eq!(out.stdout, "a.txt:1:x\na.txt:2:x\n");
-        let out = run_cmd(&dir, "grep --max-count 2 x a.txt").unwrap();
-        assert_eq!(out.stdout, "a.txt:1:x\na.txt:2:x\n");
-        let out = run_cmd(&dir, "grep --regexp=x a.txt").unwrap();
-        assert_eq!(out.code, 0);
-        let out = run_cmd(&dir, "grep --count --max-count 1 x a.txt").unwrap();
-        assert_eq!(out.stdout, "a.txt:1\n");
-    }
-
-    #[test]
-    fn grep_double_dash_ends_options() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("a.txt"), "-dash\nplain\n").unwrap();
-        let out = run_cmd(&dir, "grep -- - a.txt").unwrap();
-        assert_eq!(out.stdout, "a.txt:1:-dash\n");
+        fs::write(dir.path().join("b.txt"), "x\n").unwrap();
+        fs::create_dir(dir.path().join("src")).unwrap();
+        fs::write(dir.path().join("src/c.rs"), "x\n").unwrap();
+        for (cmd, expected) in [
+            // Entrée standard : la ligne seule, le nombre seul.
+            ("cat a.txt | grep x", "x\nx\n"),
+            ("cat a.txt | grep -c x", "2\n"),
+            ("cat a.txt | grep -n x", "1:x\n3:x\n"),
+            (
+                "cat a.txt | grep -H x",
+                "(standard input):x\n(standard input):x\n",
+            ),
+            ("cat a.txt | grep -l x", "(standard input)\n"),
+            // Un fichier : pas de nom ; plusieurs : le nom.
+            ("grep x a.txt", "x\nx\n"),
+            ("grep -c x a.txt", "2\n"),
+            ("grep -n x a.txt", "1:x\n3:x\n"),
+            ("grep -c x a.txt b.txt", "a.txt:2\nb.txt:1\n"),
+            ("grep -n x a.txt b.txt", "a.txt:1:x\na.txt:3:x\nb.txt:1:x\n"),
+            ("grep x b.t*", "x\n"),
+            ("grep x b.txt *.none", "b.txt:x\n"),
+            ("grep x *.txt", "a.txt:x\na.txt:x\nb.txt:x\n"),
+            // `-h` et `-H` forcent.
+            ("grep -h x a.txt b.txt", "x\nx\nx\n"),
+            ("grep --no-filename -c x a.txt b.txt", "2\n1\n"),
+            ("grep -H x b.txt", "b.txt:x\n"),
+            ("grep --with-filename -n x b.txt", "b.txt:1:x\n"),
+            // Parcours d'un dossier : le nom de chaque fichier trouvé.
+            ("grep x src", "src/c.rs:x\n"),
+            ("grep -rh x src", "x\n"),
+            // `-r` sans chemin : le dossier courant.
+            ("grep -rl x", "a.txt\nb.txt\nsrc/c.rs\n"),
+            ("grep -rc x", "a.txt:2\nb.txt:1\nsrc/c.rs:1\n"),
+            // Contexte : `-` comme séparateur.
+            ("grep -n -A1 y a.txt", "2:y\n3-x\n"),
+            ("grep -A1 y a.txt b.txt", "a.txt:y\na.txt-x\n"),
+            // `-o` : chaque correspondance non vide.
+            ("grep -on x a.txt", "1:x\n3:x\n"),
+        ] {
+            let out = run_cmd(&dir, cmd).unwrap();
+            assert_eq!(out.stdout, expected, "{cmd}");
+        }
+        // Espaces et `\r` de fin de ligne gardés.
+        fs::write(dir.path().join("crlf.txt"), "x \r\n").unwrap();
+        assert_eq!(run_cmd(&dir, "grep x crlf.txt").unwrap().stdout, "x \r\n");
     }
 
     #[test]
@@ -1320,7 +1401,6 @@ mod tests {
             "grep -G x a.txt",
             "grep -z x a.txt",
             "grep -b x a.txt",
-            "grep -h x a.txt",
             "grep -R x .",
             "grep --text x a.txt",
             "grep --label=STDIN x a.txt",
@@ -1337,6 +1417,33 @@ mod tests {
         }
         let err = run_cmd(&dir, "grep -P x a.txt").unwrap_err();
         assert!(matches!(err, ExecError::Fail(m) if m.contains("ERE")));
+    }
+
+    /// D5.19 révisée : `\|` est le « ou », comme dans GNU grep, avec ou sans
+    /// `-E` ; littéral avec `-F`, et dans des crochets.
+    #[test]
+    fn grep_gnu_alternation() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), "a\nb|c\nx\\|y\nz\n").unwrap();
+        for cmd in [
+            r"grep 'a\|b' a.txt",
+            r"grep -E 'a\|b' a.txt",
+            r"grep -e zz -e 'a\|b' a.txt",
+        ] {
+            let out = run_cmd(&dir, cmd).unwrap();
+            assert_eq!(out.stdout, "a\nb|c\n", "{cmd}");
+        }
+        let out = run_cmd(&dir, r"grep -F 'b|' a.txt").unwrap();
+        assert_eq!(out.stdout, "b|c\n");
+        let out = run_cmd(&dir, r"grep -F 'x\|' a.txt").unwrap();
+        assert_eq!(out.stdout, "x\\|y\n");
+        // `\\|` : une barre oblique littérale, puis un « ou ».
+        let out = run_cmd(&dir, r"grep -o 'x\\|y' a.txt").unwrap();
+        assert_eq!(out.stdout, "x\\\ny\n");
+        assert_eq!(super::gnu_alternation(r"a\|b"), "a|b");
+        assert_eq!(super::gnu_alternation(r"a\\|b"), r"a\\|b");
+        assert_eq!(super::gnu_alternation(r"[\|]x\|y"), r"[\|]x|y");
+        assert_eq!(super::gnu_alternation(r"[]\|]\|z"), r"[]\|]|z");
     }
 
     #[test]
@@ -1386,17 +1493,19 @@ mod tests {
             run_cmd(&dir, "grep -v x ../secret.txt").unwrap_err(),
             ExecError::Denied(_)
         ));
-        assert!(matches!(
-            run_cmd(&dir, "grep -i -l x /etc/passwd").unwrap_err(),
-            ExecError::Denied(_)
-        ));
+        // D5.26 : `/etc/passwd` désigne `etc/passwd` du repo.
+        fs::create_dir_all(dir.path().join("etc")).unwrap();
+        fs::write(dir.path().join("etc/passwd"), "x\n").unwrap();
+        let out = run_cmd(&dir, "grep -i -l x /etc/passwd").unwrap();
+        assert_eq!(out.stdout, "/etc/passwd\n", "{out:?}");
+        fs::remove_dir_all(dir.path().join("etc")).unwrap();
         fs::write(dir.path().join(".env"), "SECRET=1\n").unwrap();
         let ctx = ctx_with(
             &dir,
-            vec![regex::Regex::new(r".*\.env$").unwrap()],
+            crate::config::Sensibles::new(&["*.env"]).unwrap(),
             1024 * 1024,
         );
-        let node = parse_input("grep -i SECRET .env", &HashMap::new()).unwrap();
+        let node = parse_input("grep -i SECRET .env").unwrap();
         assert!(matches!(
             execute(&node, &ctx).unwrap_err(),
             ExecError::Denied(_)
@@ -1413,8 +1522,8 @@ mod tests {
         fs::write(dir.path().join("a.txt"), content).unwrap();
         let ctx = Ctx {
             resolver: Resolver::new(dir.path()).unwrap(),
-            sensibles: vec![],
-            secrets: vec![],
+            sensibles: Default::default(),
+            protected: Default::default(),
             limits: Limits {
                 max_grep_matches: 10,
                 ..Limits::default()
@@ -1422,10 +1531,38 @@ mod tests {
             trusted: None,
         };
         for cmd in ["grep hit a.txt", "grep -o hit a.txt", "grep -v zzz a.txt"] {
-            let node = parse_input(cmd, &HashMap::new()).unwrap();
+            let node = parse_input(cmd).unwrap();
             assert!(
                 matches!(execute(&node, &ctx).unwrap_err(), ExecError::Limit(_)),
                 "cmd {cmd:?} should hit the match limit"
+            );
+        }
+    }
+
+    /// Démo D5.10 : la limite de fichiers dit comment réduire la recherche.
+    #[test]
+    fn grep_file_limit_suggests_how_to_narrow() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..5 {
+            fs::write(dir.path().join(format!("f{i}.txt")), "x\n").unwrap();
+        }
+        let ctx = Ctx {
+            resolver: Resolver::new(dir.path()).unwrap(),
+            sensibles: Default::default(),
+            protected: Default::default(),
+            limits: Limits {
+                max_grep_files: 2,
+                ..Limits::default()
+            },
+            trusted: None,
+        };
+        for (cmd, all) in [("grep -r x .", false), ("grep -r x . --all", true)] {
+            let node = parse_input(cmd).unwrap();
+            let err = execute(&node, &ctx).unwrap_err();
+            assert!(
+                matches!(&err, ExecError::Limit(m) if m.contains("--exclude-dir")
+                    && m.contains("--all also") == all),
+                "{cmd}: {err:?}"
             );
         }
     }
@@ -1445,18 +1582,18 @@ mod tests {
         fs::write(dir.path().join("a.txt"), "HIT\n").unwrap();
         fs::write(dir.path().join("b.rs"), "HIT\n").unwrap();
         let out = run_cmd(&dir, "grep -i hit *.txt").unwrap();
-        assert_eq!(out.stdout, "a.txt:1:HIT\n");
+        assert_eq!(out.stdout, "HIT\n");
         fs::write(dir.path().join("in.txt"), "Foo Bar\nbaz\n").unwrap();
         let out = run_cmd(&dir, "grep -i foo < in.txt").unwrap();
-        assert_eq!(out.stdout, "(stdin):1:Foo Bar\n");
+        assert_eq!(out.stdout, "Foo Bar\n");
         let out = run_cmd(&dir, "cat in.txt | grep -v baz").unwrap();
         assert_eq!(out.code, 0);
-        assert_eq!(out.stdout, "(stdin):1:Foo Bar\n");
+        assert_eq!(out.stdout, "Foo Bar\n");
         let out = run_cmd(&dir, "cat in.txt | grep -o -i foo").unwrap();
-        assert_eq!(out.stdout, "(stdin):1:Foo\n");
+        assert_eq!(out.stdout, "Foo\n");
         let out = run_cmd(&dir, "grep -ia hit .").unwrap();
-        assert!(out.stdout.contains("a.txt:1:HIT"));
-        assert!(out.stdout.contains("b.rs:1:HIT"));
+        assert!(out.stdout.contains("a.txt:HIT"));
+        assert!(out.stdout.contains("b.rs:HIT"));
     }
 
     #[test]
@@ -1468,7 +1605,7 @@ mod tests {
         fs::write(dir.path().join("c.txt"), "hit\n").unwrap();
         let out = run_cmd(&dir, "grep --include=*.rs hit .").unwrap();
         assert_eq!(out.code, 0);
-        assert_eq!(out.stdout, "a.rs:1:hit\nsrc/deep/b.rs:1:hit\n");
+        assert_eq!(out.stdout, "a.rs:hit\nsrc/deep/b.rs:hit\n");
     }
 
     #[test]
@@ -1477,7 +1614,7 @@ mod tests {
         fs::write(dir.path().join("a.rs"), "hit\n").unwrap();
         fs::write(dir.path().join("b.txt"), "hit\n").unwrap();
         let out = run_cmd(&dir, "grep --include '*.rs' hit .").unwrap();
-        assert_eq!(out.stdout, "a.rs:1:hit\n");
+        assert_eq!(out.stdout, "a.rs:hit\n");
     }
 
     #[test]
@@ -1488,7 +1625,7 @@ mod tests {
         fs::write(dir.path().join("src/a_test.rs"), "hit\n").unwrap();
         fs::write(dir.path().join("notes.txt"), "hit\n").unwrap();
         let out = run_cmd(&dir, "grep --include=*.rs --exclude=*_test.rs hit .").unwrap();
-        assert_eq!(out.stdout, "src/a.rs:1:hit\n");
+        assert_eq!(out.stdout, "src/a.rs:hit\n");
     }
 
     #[test]
@@ -1499,9 +1636,9 @@ mod tests {
         fs::write(dir.path().join("keep/hit.txt"), "hit\n").unwrap();
         fs::write(dir.path().join("target/gen/hit.rs"), "hit\n").unwrap();
         let out = run_cmd(&dir, "grep --exclude-dir=target hit .").unwrap();
-        assert_eq!(out.stdout, "keep/hit.txt:1:hit\n");
+        assert_eq!(out.stdout, "keep/hit.txt:hit\n");
         let out = run_cmd(&dir, "grep --exclude-dir=gen hit .").unwrap();
-        assert_eq!(out.stdout, "keep/hit.txt:1:hit\n");
+        assert_eq!(out.stdout, "keep/hit.txt:hit\n");
     }
 
     #[test]
@@ -1513,11 +1650,11 @@ mod tests {
         fs::write(dir.path().join("keep.log"), "hit\n").unwrap();
         fs::write(dir.path().join(".gitignore"), "ignored.log\n").unwrap();
         let out = run_cmd(&dir, "grep --include=*.rs hit .").unwrap();
-        assert_eq!(out.stdout, "visible.rs:1:hit\n");
+        assert_eq!(out.stdout, "visible.rs:hit\n");
         let out = run_cmd(&dir, "grep --include=*.log hit .").unwrap();
-        assert_eq!(out.stdout, "keep.log:1:hit\n");
+        assert_eq!(out.stdout, "keep.log:hit\n");
         let out = run_cmd(&dir, "grep -a --include=*.rs hit .").unwrap();
-        assert_eq!(out.stdout, ".hidden.rs:1:hit\nvisible.rs:1:hit\n");
+        assert_eq!(out.stdout, ".hidden.rs:hit\nvisible.rs:hit\n");
     }
 
     #[test]
@@ -1526,7 +1663,7 @@ mod tests {
         fs::write(dir.path().join("c.txt"), "hit\n").unwrap();
         let out = run_cmd(&dir, "grep --include=*.rs hit c.txt").unwrap();
         assert_eq!(out.code, 0);
-        assert_eq!(out.stdout, "c.txt:1:hit\n");
+        assert_eq!(out.stdout, "hit\n");
     }
 
     #[test]
@@ -1587,9 +1724,9 @@ mod tests {
         fs::write(dir.path().join("pats.txt"), "alpha\n\nbeta\n").unwrap();
         let out = run_cmd(&dir, "grep -f pats.txt a.txt").unwrap();
         assert_eq!(out.code, 0);
-        assert_eq!(out.stdout, "a.txt:1:alpha\na.txt:2:beta\n");
+        assert_eq!(out.stdout, "alpha\nbeta\n");
         let out = run_cmd(&dir, "grep --file=pats.txt a.txt").unwrap();
-        assert_eq!(out.stdout, "a.txt:1:alpha\na.txt:2:beta\n");
+        assert_eq!(out.stdout, "alpha\nbeta\n");
     }
 
     #[test]
@@ -1598,9 +1735,9 @@ mod tests {
         fs::write(dir.path().join("a.txt"), "alpha\nbeta\ngamma\n").unwrap();
         fs::write(dir.path().join("pats.txt"), "alpha\n").unwrap();
         let out = run_cmd(&dir, "grep -e beta -f pats.txt a.txt").unwrap();
-        assert_eq!(out.stdout, "a.txt:1:alpha\na.txt:2:beta\n");
+        assert_eq!(out.stdout, "alpha\nbeta\n");
         let out = run_cmd(&dir, "grep -f pats.txt --file pats.txt a.txt").unwrap();
-        assert_eq!(out.stdout, "a.txt:1:alpha\n");
+        assert_eq!(out.stdout, "alpha\n");
     }
 
     #[test]
@@ -1618,15 +1755,15 @@ mod tests {
         fs::write(dir.path().join(".env"), "alpha\n").unwrap();
         let ctx = ctx_with(
             &dir,
-            vec![regex::Regex::new(r".*\.env$").unwrap()],
+            crate::config::Sensibles::new(&["*.env"]).unwrap(),
             1024 * 1024,
         );
-        let node = parse_input("grep -f .env x .", &HashMap::new()).unwrap();
+        let node = parse_input("grep -f .env x .").unwrap();
         assert!(matches!(
             execute(&node, &ctx).unwrap_err(),
             ExecError::Denied(_)
         ));
-        let node = parse_input("grep --exclude-from=.env x .", &HashMap::new()).unwrap();
+        let node = parse_input("grep --exclude-from=.env x .").unwrap();
         assert!(matches!(
             execute(&node, &ctx).unwrap_err(),
             ExecError::Denied(_)
@@ -1641,8 +1778,8 @@ mod tests {
     fn grep_file_denies_oversized_and_rejects_non_utf8() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("big.txt"), vec![b'a'; 2048]).unwrap();
-        let ctx = ctx_with(&dir, vec![], 1024);
-        let node = parse_input("grep -f big.txt x .", &HashMap::new()).unwrap();
+        let ctx = ctx_with(&dir, Default::default(), 1024);
+        let node = parse_input("grep -f big.txt x .").unwrap();
         assert!(matches!(
             execute(&node, &ctx).unwrap_err(),
             ExecError::Limit(_)
@@ -1676,15 +1813,15 @@ mod tests {
         fs::write(dir.path().join("a.txt"), "p0\n").unwrap();
         let ctx = Ctx {
             resolver: Resolver::new(dir.path()).unwrap(),
-            sensibles: vec![],
-            secrets: vec![],
+            sensibles: Default::default(),
+            protected: Default::default(),
             limits: Limits {
                 max_grep_patterns: 10,
                 ..Limits::default()
             },
             trusted: None,
         };
-        let node = parse_input("grep -f pats.txt a.txt", &HashMap::new()).unwrap();
+        let node = parse_input("grep -f pats.txt a.txt").unwrap();
         assert!(matches!(
             execute(&node, &ctx).unwrap_err(),
             ExecError::Limit(ref m) if m.contains("too many patterns")
@@ -1698,9 +1835,9 @@ mod tests {
         fs::write(dir.path().join("b.txt"), "hit\n").unwrap();
         fs::write(dir.path().join("ex.txt"), "*.txt\n\n").unwrap();
         let out = run_cmd(&dir, "grep --exclude-from=ex.txt hit .").unwrap();
-        assert_eq!(out.stdout, "a.rs:1:hit\n");
+        assert_eq!(out.stdout, "a.rs:hit\n");
         let out = run_cmd(&dir, "grep --exclude=*.md --exclude-from=ex.txt hit .").unwrap();
-        assert_eq!(out.stdout, "a.rs:1:hit\n");
+        assert_eq!(out.stdout, "a.rs:hit\n");
         let mut cmd = String::from("grep --exclude-from=ex.txt");
         for i in 0..super::DEFAULT_MAX_GREP_GLOBS {
             cmd.push_str(&format!(" --exclude=g{i}.x"));
@@ -1733,14 +1870,14 @@ mod tests {
                 cmd.push_str(&format!(" --include={g} --exclude={g}"));
             }
             cmd.push_str(" LEAKME .");
-            let node = match parse_input(&cmd, &HashMap::new()) {
+            let node = match parse_input(&cmd) {
                 Ok(n) => n,
                 Err(_) => return Ok(()),
             };
             let ctx = Ctx {
                 resolver: Resolver::new(dir.path()).unwrap(),
-                sensibles: vec![],
-                secrets: vec![],
+                sensibles: Default::default(),
+                protected: Default::default(),
                 limits: Limits::default(),
                 trusted: None,
             };
@@ -1766,16 +1903,16 @@ mod tests {
             prop_assume!(!pattern.contains('\0'));
             let dir = tempfile::tempdir().unwrap();
             fs::write(dir.path().join("a.txt"), "hello ERROR world\nfoo bar\n").unwrap();
-            let quoted = shell_words::quote(&pattern);
+            let quoted = format!("'{}'", pattern.replace('\'', "'\\''"));
             let cmd = format!("grep {flag} -e {quoted} a.txt");
-            let node = match parse_input(&cmd, &HashMap::new()) {
+            let node = match parse_input(&cmd) {
                 Ok(n) => n,
                 Err(_) => return Ok(()),
             };
             let ctx = Ctx {
                 resolver: Resolver::new(dir.path()).unwrap(),
-                sensibles: vec![],
-                secrets: vec![],
+                sensibles: Default::default(),
+                protected: Default::default(),
                 limits: Limits::default(),
                 trusted: None,
             };
@@ -1790,5 +1927,22 @@ mod tests {
                 Err(other) => return Err(proptest::test_runner::TestCaseError::fail(format!("unexpected error: {other:?}"))),
             }
         }
+    }
+
+    #[test]
+    fn invalid_pattern_message_shows_the_pattern_as_written() {
+        let err = super::pattern_error(
+            "grep",
+            &["7 (\\|phase 7".to_string()],
+            "regex parse error:\n    (?:7 (|phase 7)\n    ^\nerror: unclosed group",
+        );
+        let ExecError::Fail(msg) = err else {
+            panic!("fail attendu")
+        };
+        assert_eq!(
+            msg,
+            "grep: invalid pattern '7 (\\|phase 7': unclosed group ('(' opens a group in this dialect: write '\\(' for a literal '(')"
+        );
+        assert!(!msg.contains("(?:"));
     }
 }

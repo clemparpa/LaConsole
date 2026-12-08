@@ -59,7 +59,14 @@ jobs:
       # (mutants survived) and 3 (timeouts = mutants in infinite loops, counted
       # as not caught) and enforce the score threshold ourselves from
       # mutants.out/outcomes.json (MSI = caught / (total_mutants - unviable)).
+      # Un mutant peut faire grossir la mémoire sans limite (boucle infinie qui
+      # alloue) : sans borne, le runner est tué (« received a shutdown
+      # signal ») et tout le job échoue. Les binaires de test, et la console
+      # qu'ils lancent, tournent donc sous une limite de 4 Gio : un tel mutant
+      # échoue seul et compte comme détecté.
       - name: Mutation testing on resolve.rs + parse.rs
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: prlimit --as=4294967296 --
         run: |
           rc=0
           cargo mutants --file crates/la-console/src/resolve.rs --file crates/la-console/src/parse.rs || rc=$?

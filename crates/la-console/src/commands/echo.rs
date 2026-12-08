@@ -27,21 +27,19 @@ mod tests {
     use super::super::{execute, Ctx, ExecError, ExecOutcome, Limits};
     use crate::parse::parse_input;
     use crate::resolve::Resolver;
-    use std::collections::HashMap;
     use std::fs;
 
     fn make_ctx(
         resolver: Resolver,
-        sensibles: Vec<regex::Regex>,
-        secrets: Vec<String>,
-        max_write_bytes: usize,
+        sensibles: crate::config::Sensibles,
+        max_request_write_bytes: u64,
     ) -> Ctx {
         Ctx {
             resolver,
             sensibles,
-            secrets,
+            protected: Default::default(),
             limits: Limits {
-                max_write_bytes,
+                max_request_write_bytes,
                 ..Limits::default()
             },
             trusted: None,
@@ -52,11 +50,10 @@ mod tests {
         let resolver = Resolver::new(dir.path()).unwrap();
         let ctx = make_ctx(
             resolver,
-            vec![],
-            vec![],
-            crate::sink::DEFAULT_MAX_WRITE_BYTES,
+            Default::default(),
+            crate::commands::DEFAULT_MAX_REQUEST_WRITE_BYTES,
         );
-        let node = parse_input(cmd, &HashMap::new()).unwrap();
+        let node = parse_input(cmd).unwrap();
         execute(&node, &ctx)
     }
 
@@ -94,7 +91,7 @@ mod tests {
     }
 
     #[test]
-    fn echo_redirect_truncates_through_file_sink() {
+    fn echo_redirect_replaces_the_file() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("out.txt"), "old-content").unwrap();
         let out = run_cmd(&dir, "echo fresh > out.txt").unwrap();
@@ -130,61 +127,27 @@ mod tests {
     fn echo_redirect_denies_sensitive_target() {
         let dir = tempfile::tempdir().unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
-        let sensibles = vec![regex::Regex::new(r".*\.env$").unwrap()];
+        let sensibles = crate::config::Sensibles::new(&["*.env"]).unwrap();
         let ctx = make_ctx(
             resolver,
             sensibles,
-            vec![],
-            crate::sink::DEFAULT_MAX_WRITE_BYTES,
+            crate::commands::DEFAULT_MAX_REQUEST_WRITE_BYTES,
         );
-        let node = parse_input(r#"echo "KEY=1" > .env"#, &HashMap::new()).unwrap();
+        let node = parse_input(r#"echo "KEY=1" > .env"#).unwrap();
         let err = execute(&node, &ctx).unwrap_err();
         assert!(matches!(err, ExecError::Denied(_)));
         assert!(!dir.path().join(".env").exists());
     }
 
     #[test]
-    fn echo_redirect_enforces_write_bound() {
+    fn echo_redirect_enforces_write_quota() {
         let dir = tempfile::tempdir().unwrap();
         let resolver = Resolver::new(dir.path()).unwrap();
-        let ctx = make_ctx(resolver, vec![], vec![], 3);
-        let node = parse_input("echo too-long > out.txt", &HashMap::new()).unwrap();
+        let ctx = make_ctx(resolver, Default::default(), 3);
+        let node = parse_input("echo too-long > out.txt").unwrap();
         let err = execute(&node, &ctx).unwrap_err();
-        assert!(matches!(err, ExecError::Limit(m) if m.contains("write bound")));
-    }
-
-    #[test]
-    fn echo_redirect_masks_secrets_before_persisting() {
-        let dir = tempfile::tempdir().unwrap();
-        let resolver = Resolver::new(dir.path()).unwrap();
-        let secrets = vec!["tok-abc123".to_string()];
-        let ctx = make_ctx(
-            resolver,
-            vec![],
-            secrets,
-            crate::sink::DEFAULT_MAX_WRITE_BYTES,
-        );
-        let node = parse_input(r#"echo "token=tok-abc123" > out.txt"#, &HashMap::new()).unwrap();
-        let out = execute(&node, &ctx).unwrap();
-        assert_eq!(out.code, 0);
-        let content = fs::read_to_string(dir.path().join("out.txt")).unwrap();
-        assert_eq!(content, "token=***\n");
-    }
-
-    #[test]
-    fn echo_masks_secrets_in_caller_output() {
-        let dir = tempfile::tempdir().unwrap();
-        let resolver = Resolver::new(dir.path()).unwrap();
-        let secrets = vec!["tok-abc123".to_string()];
-        let ctx = make_ctx(
-            resolver,
-            vec![],
-            secrets,
-            crate::sink::DEFAULT_MAX_WRITE_BYTES,
-        );
-        let node = parse_input("echo tok-abc123", &HashMap::new()).unwrap();
-        let out = execute(&node, &ctx).unwrap();
-        assert_eq!(out.stdout, "***\n");
+        assert!(matches!(err, ExecError::Limit(m) if m.contains("write quota")));
+        assert!(!dir.path().join("out.txt").exists());
     }
 
     #[test]
@@ -230,15 +193,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let out = run_cmd(&dir, "echo a && echo b").unwrap();
         assert_eq!(out.code, 0);
-        assert_eq!(out.stdout, "b\n");
-    }
-
-    #[test]
-    fn trusted_is_denied_without_registry() {
-        let dir = tempfile::tempdir().unwrap();
-        let err = run_cmd(&dir, "trusted build").unwrap_err();
-        assert!(
-            matches!(err, ExecError::Denied(m) if m.contains("not configured") && m.contains("trusted"))
-        );
+        assert_eq!(out.stdout, "a\nb\n");
     }
 }

@@ -1,6 +1,6 @@
 //! OS abstraction layer — the only module that knows which OS it runs on
-//! (phase 1 of [spec/platform.md](../../spec/platform.md): primitives only,
-//! no confinement backend).
+//! (docs/securite.md, « Plateformes »: primitives only, no confinement
+//! backend).
 //!
 //! Everything OS-specific goes through this module; the rest of the code is
 //! portable. Fail-closed by default: any uncertain primitive returns
@@ -10,10 +10,7 @@
 //!   in the CI matrix): `cfg(any(target_os = "macos", target_os = "linux"))`
 //!   — behavior unchanged from v1.
 //! - Windows native (`cfg(windows)`): compiles and runs fail-closed — the
-//!   whitelist commands and `resolve()` work, `trusted` is `denied` (no
-//!   shell) and backend limits stay `denied` (via `backend_limit()`).
-
-use std::ffi::OsString;
+//!   whitelist commands and `resolve()` work.
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod macos;
@@ -25,10 +22,7 @@ use macos as imp;
 #[cfg(windows)]
 use windows as imp;
 
-pub use imp::{
-    canonicalize, default_path_entries, exit_code, file_id, file_id_of_path, hardlink_escape,
-    kill_process_tree, set_new_process_group, shell,
-};
+pub use imp::{canonicalize, file_id, file_id_of_path, foreign_device, hardlink_escape, link_info};
 
 /// Stable cross-OS file identity: macOS/Linux `dev`/`ino`, Windows volume serial
 /// number + file index (via `same-file`).
@@ -80,30 +74,9 @@ pub fn path_to_slash(path: &std::path::Path) -> String {
     }
 }
 
-/// Shell script killing a whole process group: `kill -KILL -<pgid>`.
-pub fn shell_group_kill_script(pgid: u32) -> String {
-    format!("kill -KILL -{pgid} 2>/dev/null || true")
-}
-
-/// Arguments of the Windows tree kill: `taskkill /T /F /PID <pid>`.
-pub fn taskkill_args(pid: u32) -> Vec<String> {
-    vec![
-        "/T".to_string(),
-        "/F".to_string(),
-        "/PID".to_string(),
-        pid.to_string(),
-    ]
-}
-
-/// `PATH` given to trusted shells, built from `default_path_entries()` with
-/// the OS path separator (`env::join_paths` handles `:` vs `;`).
-pub fn trusted_path_env() -> OsString {
-    std::env::join_paths(default_path_entries()).unwrap_or_default()
-}
-
 #[doc(hidden)]
 pub mod testutil {
-    pub use super::imp::testutil::{set_exec_mode, symlink};
+    pub use super::imp::testutil::symlink;
 
     /// Test helper: creates `link -> original`. On macOS/Linux a failure panics
     /// (tests are never silently skipped there); on Windows it returns
@@ -186,31 +159,6 @@ mod tests {
         assert!(hardlink_escape_ids(&a, &c));
     }
 
-    #[test]
-    fn kill_argument_builders_are_stable() {
-        assert_eq!(
-            shell_group_kill_script(1234),
-            "kill -KILL -1234 2>/dev/null || true"
-        );
-        assert_eq!(taskkill_args(1234), ["/T", "/F", "/PID", "1234"]);
-    }
-
-    #[test]
-    fn trusted_path_env_is_built_with_the_os_separator() {
-        let path = trusted_path_env();
-        assert!(!path.is_empty());
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        assert!(path.to_string_lossy().contains("/usr/bin"));
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[test]
-    fn macos_shell_and_default_path_entries() {
-        use std::path::PathBuf;
-        assert_eq!(shell(), Some("/bin/sh"));
-        assert!(default_path_entries().contains(&PathBuf::from("/usr/bin")));
-    }
-
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn macos_file_id_comes_from_metadata() {
@@ -218,12 +166,6 @@ mod tests {
         let meta = std::fs::metadata(dir.path()).unwrap();
         assert_eq!(file_id(&meta), file_id_of_path(dir.path()));
         assert!(file_id(&meta).is_some());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_has_no_shell_fail_closed() {
-        assert_eq!(shell(), None);
     }
 
     #[cfg(windows)]

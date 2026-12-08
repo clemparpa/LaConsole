@@ -1,3 +1,6 @@
+// Les tests créent et relisent leurs fichiers directement.
+#![allow(clippy::disallowed_methods)]
+
 use la_console::platform;
 use la_console::platform::testutil::symlink_or_skip;
 use la_console::resolve::{resolve, Denied};
@@ -50,15 +53,19 @@ fn denies_parent_dir() {
     ));
 }
 
-// Absolute unix paths are refused; on Windows an absolute input carries a
-// drive letter and is refused as `WindowsPath` (see denies_windows_style_paths).
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+// D5.26 : un chemin en `/` hors de la racine sur l'hôte est relatif à la
+// racine, comme dans un chroot : `/etc/passwd` désigne `etc/passwd` du repo.
 #[test]
-fn denies_absolute_outside_root() {
+fn absolute_outside_root_stays_in_root() {
     let dir = root();
+    let resolved = resolve(dir.path(), "/etc/passwd").unwrap();
+    assert_eq!(resolved, canonical_root(&dir).join("etc").join("passwd"));
+    let ok = resolve(dir.path(), "/sub/ok.txt").unwrap();
+    assert_eq!(ok, canonical_root(&dir).join("sub").join("ok.txt"));
+    assert_eq!(resolve(dir.path(), "/").unwrap(), canonical_root(&dir));
     assert!(matches!(
-        resolve(dir.path(), "/etc/passwd"),
-        Err(Denied::AbsoluteOutsideRoot)
+        resolve(dir.path(), "/sub/../../x"),
+        Err(Denied::ParentDirEscape)
     ));
 }
 
@@ -158,7 +165,7 @@ fn denies_symlink_dir_escape() {
 }
 
 // Hardlink detection via the link count (`nlink`) is macOS/Linux-only; on Windows
-// a same-volume hardlink is undetectable (documented in spec/security.md).
+// a same-volume hardlink is undetectable (see docs/securite.md).
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn denies_hardlink_escape() {
@@ -227,4 +234,38 @@ mod proptests {
             }
         }
     }
+}
+
+/// D6b.8 (défaut 11) : un lien sortant reçoit le même refus, que sa cible
+/// existe ou non ; un lien pendant dans la racine reste « introuvable ».
+#[cfg(unix)]
+#[test]
+fn outgoing_links_never_reveal_whether_their_target_exists() {
+    use std::os::unix::fs::symlink;
+    let outside = tempfile::tempdir().unwrap();
+    let out = canonical_root(&outside);
+    std::fs::write(out.join("exists.txt"), "x").unwrap();
+    std::fs::create_dir(out.join("dir")).unwrap();
+    let dir = root();
+    let r = canonical_root(&dir);
+    for (name, target) in [
+        ("ok", out.join("exists.txt")),
+        ("ko", out.join("nope.txt")),
+        ("okd", out.join("dir")),
+        ("kod", out.join("nodir/x")),
+        ("loop", r.join("loop")),
+    ] {
+        symlink(&target, r.join(name)).unwrap();
+    }
+    symlink("../../../../../../../../nope", r.join("rel_ko")).unwrap();
+    symlink("missing-inside", r.join("dangling_in")).unwrap();
+    for input in ["ok", "ko", "okd/a", "kod", "kod/y", "rel_ko", "ko/a/b"] {
+        let err = la_console::resolve::resolve(&r, input)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "symlink resolves outside root", "{input}");
+    }
+    assert!(la_console::resolve::resolve(&r, "loop").is_err());
+    let inside = la_console::resolve::resolve(&r, "dangling_in").unwrap();
+    assert!(inside.starts_with(&r), "{}", inside.display());
 }

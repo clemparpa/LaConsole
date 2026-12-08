@@ -40,19 +40,18 @@ mod tests {
     use super::super::{execute, Ctx, ExecError, ExecOutcome, Limits};
     use crate::parse::parse_input;
     use crate::resolve::Resolver;
-    use std::collections::HashMap;
     use std::fs;
 
     fn run_cmd(dir: &tempfile::TempDir, cmd: &str) -> Result<ExecOutcome, ExecError> {
         let resolver = Resolver::new(dir.path()).unwrap();
         let ctx = Ctx {
             resolver,
-            sensibles: vec![],
-            secrets: vec![],
+            sensibles: Default::default(),
+            protected: Default::default(),
             limits: Limits::default(),
             trusted: None,
         };
-        let node = parse_input(cmd, &HashMap::new()).unwrap();
+        let node = parse_input(cmd).unwrap();
         execute(&node, &ctx)
     }
 
@@ -72,6 +71,7 @@ mod tests {
         fs::write(dir.path().join("a.txt"), "1\n2\n3\n4\n").unwrap();
         for cmd in [
             "tail -n 2 a.txt",
+            "tail -2 a.txt",
             "tail -n2 a.txt",
             "tail --lines 2 a.txt",
             "tail --lines=2 a.txt",
@@ -125,6 +125,10 @@ mod tests {
         fs::write(dir.path().join("a.txt"), "x\n").unwrap();
         let err = run_cmd(&dir, "tail -n 10001 a.txt").unwrap_err();
         assert!(matches!(err, ExecError::Fail(ref m) if m.contains("too large")));
+        let err = run_cmd(&dir, "tail -10001 a.txt").unwrap_err();
+        assert!(matches!(err, ExecError::Fail(ref m) if m.contains("too large")));
+        let err = run_cmd(&dir, "tail -2x a.txt").unwrap_err();
+        assert!(matches!(err, ExecError::Fail(ref m) if m.contains("invalid number")));
     }
 
     #[test]

@@ -1,12 +1,11 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use crate::platform;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Denied {
-    #[error("absolute path not under root")]
-    AbsoluteOutsideRoot,
     #[error("path escapes root via parent directory")]
     ParentDirEscape,
     #[error("path contains NUL byte")]
@@ -17,6 +16,8 @@ pub enum Denied {
     SymlinkEscape,
     #[error("hardlink or foreign device outside root")]
     HardlinkEscape,
+    #[error("':' refused in paths (alternate data streams)")]
+    Colon,
     #[error("i/o error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -24,12 +25,19 @@ pub enum Denied {
 #[derive(Clone)]
 pub struct Resolver {
     root: PathBuf,
+    /// Racine ouverte avec `cap-std` : toute ouverture passe par elle et ne
+    /// peut pas en sortir, même si un chemin change entre la vérification et
+    /// l'ouverture (D1.8).
+    dir: Arc<cap_std::fs::Dir>,
 }
 
 impl Resolver {
     pub fn new(root: &Path) -> Result<Self, Denied> {
+        let root = platform::canonicalize(root)?;
+        let dir = cap_std::fs::Dir::open_ambient_dir(&root, cap_std::ambient_authority())?;
         Ok(Self {
-            root: platform::canonicalize(root)?,
+            root,
+            dir: Arc::new(dir),
         })
     }
 
@@ -37,10 +45,41 @@ impl Resolver {
         &self.root
     }
 
+    pub(crate) fn root_dir(&self) -> &cap_std::fs::Dir {
+        &self.dir
+    }
+
+    /// Résolution pour écrire : refuse aussi les fichiers à liens multiples.
     pub fn resolve(&self, input: &str) -> Result<PathBuf, Denied> {
         let raw = normalize(input)?;
         let target = canonical_within(&self.root, &raw)?;
         check_hardlink(&self.root, &target)?;
+        Ok(target)
+    }
+
+    /// Résolution d'une entrée de dossier (`rm`, `mv`) : le dossier parent
+    /// est résolu, le dernier composant ne l'est pas. Un lien est donc
+    /// désigné lui-même, pas sa cible, comme dans un shell. `None` : le
+    /// chemin désigne la racine.
+    pub fn resolve_entry(&self, input: &str) -> Result<Option<PathBuf>, Denied> {
+        let raw = normalize(input)?;
+        let Some(name) = raw.file_name().map(|name| name.to_os_string()) else {
+            return Ok(None);
+        };
+        let parent = raw.parent().unwrap_or_else(|| Path::new(""));
+        let parent = canonical_within(&self.root, parent)?;
+        Ok(Some(parent.join(name)))
+    }
+
+    /// Résolution pour lire : un fichier à liens multiples est accepté
+    /// (D1.6, dépendances installées par pnpm) ; une cible sur un autre
+    /// périphérique que la racine reste refusée.
+    pub fn resolve_read(&self, input: &str) -> Result<PathBuf, Denied> {
+        let raw = normalize(input)?;
+        let target = canonical_within(&self.root, &raw)?;
+        if fs::symlink_metadata(&target).is_ok() && platform::foreign_device(&self.root, &target) {
+            return Err(Denied::HardlinkEscape);
+        }
         Ok(target)
     }
 }
@@ -58,6 +97,11 @@ fn normalize(input: &str) -> Result<PathBuf, Denied> {
     if platform::looks_like_windows_path(input) {
         return Err(Denied::WindowsPath);
     }
+    // Règle générique D1.10 : `:` n'a d'usage que pour les flux alternatifs
+    // NTFS ; il est refusé partout, sur toutes les plateformes.
+    if input.contains(':') {
+        return Err(Denied::Colon);
+    }
     let mut normalized = PathBuf::new();
     for component in Path::new(input).components() {
         match component {
@@ -71,36 +115,78 @@ fn normalize(input: &str) -> Result<PathBuf, Denied> {
     Ok(normalized)
 }
 
+/// Chemin canonique contrôlé, dans la racine. Un chemin qui commence par
+/// `/` (D5.26) est d'abord lu comme un chemin de l'hôte : sous la racine, il
+/// est gardé ; sinon il est relatif à la racine, comme dans un chroot
+/// (`pwd` affiche `/`).
 fn canonical_within(root: &Path, raw: &Path) -> Result<PathBuf, Denied> {
-    let joined = if raw.is_absolute() {
-        raw.to_path_buf()
-    } else {
-        root.join(raw)
-    };
-    let mut probe = joined.clone();
+    if raw.has_root() {
+        if let Ok(target) = canonical(raw) {
+            if target.starts_with(root) {
+                return Ok(target);
+            }
+        }
+        let relative: PathBuf = raw
+            .components()
+            .filter(|c| matches!(c, Component::Normal(_)))
+            .collect();
+        return canonical_within(root, &relative);
+    }
+    let target = canonical(&root.join(raw))?;
+    if !target.starts_with(root) {
+        return Err(Denied::SymlinkEscape);
+    }
+    Ok(target)
+}
+
+/// Forme canonique de `joined` : la plus longue partie existante est rendue
+/// canonique (liens suivis), le reste lui est ajouté tel quel.
+fn canonical(joined: &Path) -> Result<PathBuf, Denied> {
+    canonical_at(joined, 0)
+}
+
+/// Liens suivis au plus, comme `MAXSYMLINKS`.
+const MAX_LINK_HOPS: usize = 40;
+
+fn canonical_at(joined: &Path, hops: usize) -> Result<PathBuf, Denied> {
+    let mut probe = joined.to_path_buf();
     while fs::symlink_metadata(&probe).is_err() {
         match probe.parent() {
             Some(parent) if parent != probe => probe = parent.to_path_buf(),
             _ => break,
         }
     }
-    let canonical_probe = platform::canonicalize(&probe)?;
     let remainder = joined
         .strip_prefix(&probe)
         .unwrap_or_else(|_| Path::new(""));
-    let target = if remainder.as_os_str().is_empty() {
+    // Partie absente : `..` n'y serait jamais résolu (cible de lien).
+    if remainder
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(Denied::SymlinkEscape);
+    }
+    let canonical_probe = match platform::canonicalize(&probe) {
+        Ok(path) => path,
+        // D6b.8 (défaut 11) : lien dont la cible manque. Sa cible est
+        // résolue ici, pour que le confinement la juge : un lien sortant est
+        // refusé pareil, que sa cible existe ou non.
+        Err(err) if fs::symlink_metadata(&probe).is_ok_and(|m| m.is_symlink()) => {
+            if hops >= MAX_LINK_HOPS {
+                return Err(Denied::SymlinkEscape);
+            }
+            let link = fs::read_link(&probe).map_err(|_| Denied::Io(err))?;
+            let base = probe.parent().unwrap_or_else(|| Path::new("/"));
+            let target = canonical_at(&base.join(link), hops + 1)?;
+            return Ok(target.join(remainder));
+        }
+        Err(err) => return Err(err.into()),
+    };
+    Ok(if remainder.as_os_str().is_empty() {
         canonical_probe
     } else {
         canonical_probe.join(remainder)
-    };
-    if !target.starts_with(root) {
-        return Err(if raw.is_absolute() {
-            Denied::AbsoluteOutsideRoot
-        } else {
-            Denied::SymlinkEscape
-        });
-    }
-    Ok(target)
+    })
 }
 
 fn check_hardlink(root: &Path, target: &Path) -> Result<(), Denied> {
@@ -158,18 +244,15 @@ mod tests {
     }
 
     #[test]
-    fn canonical_within_rejects_absolute_outside_root() {
+    fn canonical_within_reads_absolute_outside_root_from_the_root() {
         let dir = tempfile::tempdir().unwrap();
         let resolver_root = platform::canonicalize(dir.path()).unwrap();
-        // Absolute path outside the root, built from the tempdir's parent so
-        // it is absolute on every OS (on Windows a `C:\...` input never gets
-        // here: `normalize()` refuses it with `WindowsPath` first).
+        // D5.26 : un chemin en `/` hors de la racine sur l'hôte est relatif à
+        // la racine, comme dans un chroot.
         let outside = dir.path().parent().unwrap().join("la-console-outside.txt");
-        assert!(outside.is_absolute());
-        assert!(matches!(
-            canonical_within(&resolver_root, &outside),
-            Err(Denied::AbsoluteOutsideRoot)
-        ));
+        let target = canonical_within(&resolver_root, &outside).unwrap();
+        assert!(target.starts_with(&resolver_root), "{}", target.display());
+        assert!(target.ends_with("la-console-outside.txt"));
     }
 
     #[test]
@@ -185,6 +268,43 @@ mod tests {
         let abs = link.join("ok.txt");
         let resolved = canonical_within(resolver.root(), &abs).unwrap();
         assert!(resolved.starts_with(resolver.root()));
+    }
+
+    #[test]
+    fn resolve_entry_keeps_the_last_component() {
+        let dir = tempfile::tempdir().unwrap();
+        let resolver = Resolver::new(dir.path()).unwrap();
+        let root = resolver.root().to_path_buf();
+        fs::create_dir(root.join("d")).unwrap();
+        fs::write(root.join("d/a.txt"), "x").unwrap();
+        assert_eq!(
+            resolver.resolve_entry("./d//a.txt").unwrap(),
+            Some(root.join("d/a.txt"))
+        );
+        assert_eq!(resolver.resolve_entry("d/").unwrap(), Some(root.join("d")));
+        assert_eq!(resolver.resolve_entry("").unwrap(), None);
+        assert_eq!(resolver.resolve_entry(".").unwrap(), None);
+        assert!(resolver.resolve_entry("../x").is_err());
+        if platform::testutil::symlink_or_skip(&root.join("d/a.txt"), &root.join("link")) {
+            assert_eq!(
+                resolver.resolve_entry("link").unwrap(),
+                Some(root.join("link"))
+            );
+        }
+        if platform::testutil::symlink_or_skip(&root.join("d"), &root.join("dl")) {
+            assert_eq!(
+                resolver.resolve_entry("dl/a.txt").unwrap(),
+                Some(root.join("d/a.txt"))
+            );
+        }
+        let outside = tempfile::tempdir().unwrap();
+        if platform::testutil::symlink_or_skip(outside.path(), &root.join("out")) {
+            assert!(resolver.resolve_entry("out/x").is_err());
+            assert_eq!(
+                resolver.resolve_entry("out").unwrap(),
+                Some(root.join("out"))
+            );
+        }
     }
 
     #[test]

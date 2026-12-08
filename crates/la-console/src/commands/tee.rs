@@ -9,10 +9,10 @@ const USAGE: &str =
     "tee: usage: <cmd> | tee <path> (stream position only, after '|'; exactly one target path, no options in v1)";
 
 /// `tee <path>`: copies the pipe/`<` input to a file **and** passes it through
-/// unchanged to the rest of the pipe. The target goes through `FileSink`
-/// (resolve + sensibles + `max_write_bytes` + shared `DiskQuota` + secret
-/// masking), created and validated **before** any byte is written, exactly
-/// like a `>`/`>>` redirection target. Position rule enforced at parse
+/// unchanged to the rest of the pipe. The target goes through the single
+/// write access point (`crate::write`: confinement, sensitive files,
+/// protected zones, request quota, atomic replace), like a `>`/`>>`
+/// redirection target. Position rule enforced at parse
 /// (`TeeNeedsPipe`): `tee` is only accepted after `|` in a pipe, because the
 /// protocol has no terminal stdin at position 0. Any option (`-a`, …) and any
 /// glob in the target path are a `fail`.
@@ -37,7 +37,7 @@ pub(crate) fn run(
             "tee: glob patterns are not allowed in the target path".to_string(),
         ));
     }
-    write_file(ctx, &target.text, input, false, quota.clone())?;
+    write_file(ctx, &target.text, input, false, quota)?;
     Ok(RawOutput {
         code: 0,
         stdout: input.to_vec(),
@@ -50,14 +50,13 @@ mod tests {
     use super::super::{execute, Ctx, ExecError, ExecOutcome, Limits};
     use crate::parse::parse_input;
     use crate::resolve::Resolver;
-    use std::collections::HashMap;
     use std::fs;
 
     fn ctx_with(dir: &tempfile::TempDir, limits: Limits) -> Ctx {
         Ctx {
             resolver: Resolver::new(dir.path()).unwrap(),
-            sensibles: vec![],
-            secrets: vec![],
+            sensibles: Default::default(),
+            protected: Default::default(),
             limits,
             trusted: None,
         }
@@ -72,7 +71,7 @@ mod tests {
         cmd: &str,
         limits: Limits,
     ) -> Result<ExecOutcome, ExecError> {
-        let node = parse_input(cmd, &HashMap::new()).unwrap();
+        let node = parse_input(cmd).unwrap();
         execute(&node, &ctx_with(dir, limits))
     }
 
@@ -95,7 +94,7 @@ mod tests {
         fs::write(dir.path().join("app.log"), "INFO x\nERROR boom\nINFO y\n").unwrap();
         let out = run_cmd(&dir, "cat app.log | tee copy.txt | grep ERROR | tail -n 1").unwrap();
         assert_eq!(out.code, 0);
-        assert_eq!(out.stdout, "(stdin):2:ERROR boom\n");
+        assert_eq!(out.stdout, "ERROR boom\n");
         assert_eq!(
             fs::read_to_string(dir.path().join("copy.txt")).unwrap(),
             "INFO x\nERROR boom\nINFO y\n"
@@ -147,7 +146,7 @@ mod tests {
     }
 
     #[test]
-    fn tee_denies_escape_and_absolute_outside_root_without_creating() {
+    fn tee_denies_escape_and_keeps_absolute_paths_in_root() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("a.txt"), "x\n").unwrap();
         assert!(matches!(
@@ -155,10 +154,13 @@ mod tests {
             ExecError::Denied(_)
         ));
         assert!(!dir.path().parent().unwrap().join("evil.txt").exists());
-        assert!(matches!(
-            run_cmd(&dir, "cat a.txt | tee /etc/passwd").unwrap_err(),
-            ExecError::Denied(_)
-        ));
+        // D5.26 : `/etc/passwd` désigne `etc/passwd` du repo, absent.
+        let text = match run_cmd(&dir, "cat a.txt | tee /etc/passwd") {
+            Ok(out) => out.stderr,
+            Err(err) => format!("{err:?}"),
+        };
+        assert!(text.contains("parent directory does not exist"), "{text}");
+        assert!(!dir.path().join("etc").exists());
     }
 
     #[test]
@@ -169,12 +171,12 @@ mod tests {
         let resolver = Resolver::new(dir.path()).unwrap();
         let ctx = Ctx {
             resolver,
-            sensibles: vec![regex::Regex::new(r".*\.env$").unwrap()],
-            secrets: vec![],
+            sensibles: crate::config::Sensibles::new(&["*.env"]).unwrap(),
+            protected: Default::default(),
             limits: Limits::default(),
             trusted: None,
         };
-        let node = parse_input("cat a.txt | tee .env", &HashMap::new()).unwrap();
+        let node = parse_input("cat a.txt | tee .env").unwrap();
         assert!(matches!(execute(&node, &ctx), Err(ExecError::Denied(_))));
         assert_eq!(
             fs::read_to_string(dir.path().join(".env")).unwrap(),
@@ -183,37 +185,16 @@ mod tests {
     }
 
     #[test]
-    fn tee_masks_secrets_in_the_written_file() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("a.txt"), "token=tok-abc123\n").unwrap();
-        let resolver = Resolver::new(dir.path()).unwrap();
-        let ctx = Ctx {
-            resolver,
-            sensibles: vec![],
-            secrets: vec!["tok-abc123".to_string()],
-            limits: Limits::default(),
-            trusted: None,
-        };
-        let node = parse_input("cat a.txt | tee out.txt", &HashMap::new()).unwrap();
-        let out = execute(&node, &ctx).unwrap();
-        assert_eq!(out.code, 0);
-        assert_eq!(out.stdout, "token=***\n");
-        let content = fs::read_to_string(dir.path().join("out.txt")).unwrap();
-        assert_eq!(content, "token=***\n");
-        assert!(!content.contains("tok-abc123"));
-    }
-
-    #[test]
     fn tee_shares_disk_quota_with_the_redirect_of_the_same_command() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("a.txt"), "hello\n").unwrap();
         let limits = Limits {
-            max_command_write_bytes: 10,
+            max_request_write_bytes: 10,
             ..Limits::default()
         };
         let err = run_cmd_limits(&dir, "cat a.txt | tee b.txt > c.txt", limits).unwrap_err();
         assert!(
-            matches!(err, ExecError::Limit(ref m) if m.contains("disk quota")),
+            matches!(err, ExecError::Limit(ref m) if m.contains("write quota")),
             "got {err:?}"
         );
     }
@@ -223,7 +204,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("big.txt"), vec![b'x'; 2048]).unwrap();
         let limits = Limits {
-            max_write_bytes: 1024,
+            max_request_write_bytes: 1024,
             ..Limits::default()
         };
         let err = run_cmd_limits(&dir, "cat big.txt | tee out.txt", limits).unwrap_err();
@@ -274,7 +255,7 @@ mod tests {
         for cmd in ["tee out.txt", "tee out.txt | grep x", "ls && tee out.txt"] {
             assert!(
                 matches!(
-                    parse_input(cmd, &HashMap::new()),
+                    parse_input(cmd),
                     Err(crate::parse::ParseError::TeeNeedsPipe)
                 ),
                 "{cmd}"

@@ -1,0 +1,41 @@
+{
+  "name": "la-console",
+  "version": "0.1.0",
+  "description": "Extension pi : l'agent n'accède au dépôt que par LaConsole, une console confinée.",
+  "keywords": [
+    "pi-package"
+  ],
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/clemparpa/LaConsole.git",
+    "directory": "integrations/pi"
+  },
+  "files": [
+    "extensions",
+    "src",
+    "checksums.json",
+    "README.md"
+  ],
+  "pi": {
+    "extensions": [
+      "./extensions/la-console.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.1.0",
+    "typebox": "*"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "node --test \"test/*.test.ts\""
+  },
+  "homepage": "https://github.com/clemparpa/LaConsole/tree/main/integrations/pi",
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.1.0",
+    "@types/node": "22.20.7",
+    "typebox": "1.4.8",
+    "typescript": "5.9.3"
+  }
+}

@@ -1,12 +1,15 @@
+// Les tests créent et relisent leurs fichiers directement.
+#![allow(clippy::disallowed_methods)]
+
+mod common;
+
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 #[test]
 fn e2e_json_line_protocol() {
     let dir = tempfile::tempdir().unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
-        .arg("--root")
-        .arg(dir.path())
+    let mut child = common::console_command(dir.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -37,9 +40,7 @@ fn e2e_json_line_protocol() {
 #[test]
 fn e2e_rejects_sub_execution_at_parse_time() {
     let dir = tempfile::tempdir().unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
-        .arg("--root")
-        .arg(dir.path())
+    let mut child = common::console_command(dir.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -64,376 +65,6 @@ fn e2e_rejects_sub_execution_at_parse_time() {
     assert!(child.wait().unwrap().success());
 }
 
-struct TrustedFixture {
-    root: tempfile::TempDir,
-    _trusted_dir: tempfile::TempDir,
-    trusted_file: std::path::PathBuf,
-    sha256: String,
-}
-
-fn trusted_fixture(content: &str) -> TrustedFixture {
-    let root = tempfile::tempdir().unwrap();
-    let trusted_dir = tempfile::tempdir().unwrap();
-    let trusted_file = trusted_dir.path().join("trusted.toml");
-    std::fs::write(&trusted_file, content).unwrap();
-    let sha256 = la_console::trusted::sha256_hex(content.as_bytes());
-    TrustedFixture {
-        root,
-        _trusted_dir: trusted_dir,
-        trusted_file,
-        sha256,
-    }
-}
-
-fn spawn_console(fx: &TrustedFixture, sha: &str) -> std::process::Child {
-    Command::new(env!("CARGO_BIN_EXE_la-console"))
-        .arg("--root")
-        .arg(fx.root.path())
-        .arg("--trusted-file")
-        .arg(&fx.trusted_file)
-        .arg("--trusted-sha256")
-        .arg(sha)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap()
-}
-
-// Spawns a real shell: macOS/Linux-only (denied fail-closed on Windows native).
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-#[test]
-fn e2e_trusted_executes_with_valid_checksum() {
-    let fx = trusted_fixture("[commands.hello]\ncommand = \"echo hi-from-trusted\"\n");
-    let mut child = spawn_console(&fx, &fx.sha256);
-    let mut stdin = child.stdin.take().unwrap();
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
-
-    writeln!(stdin, r#"{{"op": "exec", "cmd": "trusted hello"}}"#).unwrap();
-    writeln!(stdin, r#"{{"op": "exec", "cmd": "trusted unknown-name"}}"#).unwrap();
-    stdin.flush().unwrap();
-
-    let mut line = String::new();
-    stdout.read_line(&mut line).unwrap();
-    let resp: serde_json::Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(resp["ok"], true);
-    assert_eq!(resp["code"], 0);
-    assert_eq!(resp["stdout"], "hi-from-trusted\n");
-
-    let mut line = String::new();
-    stdout.read_line(&mut line).unwrap();
-    let resp: serde_json::Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(resp["ok"], false);
-    assert_eq!(resp["code"], 2);
-    assert!(resp["stderr"]
-        .as_str()
-        .unwrap()
-        .contains("unknown trusted command"));
-
-    drop(stdin);
-    assert!(child.wait().unwrap().success());
-}
-
-#[test]
-fn e2e_trusted_denied_on_checksum_mismatch() {
-    let fx = trusted_fixture("[commands.hello]\ncommand = \"echo hi\"\n");
-    let bad_sha = "00".repeat(32);
-    let mut child = spawn_console(&fx, &bad_sha);
-    let mut stdin = child.stdin.take().unwrap();
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
-
-    writeln!(stdin, r#"{{"op": "exec", "cmd": "trusted hello"}}"#).unwrap();
-    stdin.flush().unwrap();
-
-    let mut line = String::new();
-    stdout.read_line(&mut line).unwrap();
-    let resp: serde_json::Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(resp["ok"], false);
-    assert_eq!(resp["code"], 2);
-    assert!(resp["stderr"].as_str().unwrap().contains("checksum"));
-
-    drop(stdin);
-    assert!(child.wait().unwrap().success());
-}
-
-#[test]
-fn e2e_trusted_denied_when_not_configured() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
-        .arg("--root")
-        .arg(dir.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
-
-    writeln!(stdin, r#"{{"op": "exec", "cmd": "trusted build"}}"#).unwrap();
-    stdin.flush().unwrap();
-
-    let mut line = String::new();
-    stdout.read_line(&mut line).unwrap();
-    let resp: serde_json::Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(resp["ok"], false);
-    assert_eq!(resp["code"], 2);
-    assert!(resp["stderr"].as_str().unwrap().contains("not configured"));
-
-    drop(stdin);
-    assert!(child.wait().unwrap().success());
-}
-
-fn trusted_toml_fixture(content: &str) -> TrustedFixture {
-    let root = tempfile::tempdir().unwrap();
-    let trusted_dir = tempfile::tempdir().unwrap();
-    let trusted_file = trusted_dir.path().join("trusted.toml");
-    std::fs::write(&trusted_file, content).unwrap();
-    let sha256 = la_console::trusted::sha256_hex(content.as_bytes());
-    TrustedFixture {
-        root,
-        _trusted_dir: trusted_dir,
-        trusted_file,
-        sha256,
-    }
-}
-
-// Spawns a real shell: macOS/Linux-only (denied fail-closed on Windows native).
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-#[test]
-fn e2e_trusted_toml_executes_with_valid_checksum() {
-    let fx = trusted_toml_fixture("[commands.hello]\ncommand = \"echo hi-from-toml\"\n");
-    let mut child = spawn_console(&fx, &fx.sha256);
-    let mut stdin = child.stdin.take().unwrap();
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
-
-    writeln!(stdin, r#"{{"op": "exec", "cmd": "trusted hello"}}"#).unwrap();
-    writeln!(stdin, r#"{{"op": "exec", "cmd": "help"}}"#).unwrap();
-    stdin.flush().unwrap();
-
-    let mut line = String::new();
-    stdout.read_line(&mut line).unwrap();
-    let resp: serde_json::Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(resp["ok"], true);
-    assert_eq!(resp["code"], 0);
-    assert_eq!(resp["stdout"], "hi-from-toml\n");
-
-    let mut line = String::new();
-    stdout.read_line(&mut line).unwrap();
-    let resp: serde_json::Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(resp["ok"], true);
-    assert!(resp["stdout"]
-        .as_str()
-        .unwrap()
-        .contains("hello = echo hi-from-toml"));
-
-    drop(stdin);
-    assert!(child.wait().unwrap().success());
-}
-
-#[test]
-fn e2e_trusted_toml_denied_on_checksum_mismatch() {
-    let fx = trusted_toml_fixture("[commands.hello]\ncommand = \"echo hi\"\n");
-    let bad_sha = "00".repeat(32);
-    let mut child = spawn_console(&fx, &bad_sha);
-    let mut stdin = child.stdin.take().unwrap();
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
-
-    writeln!(stdin, r#"{{"op": "exec", "cmd": "trusted hello"}}"#).unwrap();
-    stdin.flush().unwrap();
-
-    let mut line = String::new();
-    stdout.read_line(&mut line).unwrap();
-    let resp: serde_json::Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(resp["ok"], false);
-    assert_eq!(resp["code"], 2);
-    assert!(resp["stderr"].as_str().unwrap().contains("checksum"));
-
-    drop(stdin);
-    assert!(child.wait().unwrap().success());
-}
-
-#[test]
-fn e2e_trusted_toml_backend_limit_denied_without_backend() {
-    let fx =
-        trusted_toml_fixture("[commands.build]\ncommand = \"true\"\nmax_write_bytes = 1048576\n");
-    let mut child = spawn_console(&fx, &fx.sha256);
-    let mut stdin = child.stdin.take().unwrap();
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
-
-    writeln!(stdin, r#"{{"op": "exec", "cmd": "trusted build"}}"#).unwrap();
-    stdin.flush().unwrap();
-
-    let mut line = String::new();
-    stdout.read_line(&mut line).unwrap();
-    let resp: serde_json::Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(resp["ok"], false);
-    assert_eq!(resp["code"], 2);
-    assert_eq!(resp["kind"], "denied");
-    let stderr = resp["stderr"].as_str().unwrap();
-    assert!(stderr.contains("max_write_bytes"), "got: {stderr}");
-    assert!(stderr.contains("fail-closed"), "got: {stderr}");
-
-    drop(stdin);
-    assert!(child.wait().unwrap().success());
-}
-
-// Spawns a real shell: macOS/Linux-only (denied fail-closed on Windows native).
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-#[test]
-fn e2e_trusted_toml_entry_timeout_overrides_global() {
-    let fx = trusted_toml_fixture("[commands.slow]\ncommand = \"sleep 30\"\ntimeout_secs = 1\n");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
-        .arg("--root")
-        .arg(fx.root.path())
-        .arg("--timeout-secs")
-        .arg("30")
-        .arg("--trusted-file")
-        .arg(&fx.trusted_file)
-        .arg("--trusted-sha256")
-        .arg(&fx.sha256)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
-
-    writeln!(stdin, r#"{{"op": "exec", "cmd": "trusted slow"}}"#).unwrap();
-    stdin.flush().unwrap();
-
-    let start = std::time::Instant::now();
-    let mut line = String::new();
-    stdout.read_line(&mut line).unwrap();
-    let resp: serde_json::Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(resp["ok"], false);
-    assert_eq!(resp["code"], 3);
-    assert_eq!(resp["kind"], "limit");
-    assert!(resp["stderr"]
-        .as_str()
-        .unwrap()
-        .contains("timed out after 1s"));
-    assert!(start.elapsed() < std::time::Duration::from_secs(10));
-
-    drop(stdin);
-    assert!(child.wait().unwrap().success());
-}
-
-#[test]
-fn e2e_trusted_txt_extension_is_refused() {
-    let root = tempfile::tempdir().unwrap();
-    let trusted_dir = tempfile::tempdir().unwrap();
-    let trusted_file = trusted_dir.path().join("trusted.txt");
-    let content = "[commands.hello]\ncommand = \"echo hi\"\n";
-    std::fs::write(&trusted_file, content).unwrap();
-    let sha = la_console::trusted::sha256_hex(content.as_bytes());
-    let output = Command::new(env!("CARGO_BIN_EXE_la-console"))
-        .arg("--root")
-        .arg(root.path())
-        .arg("--trusted-file")
-        .arg(&trusted_file)
-        .arg("--trusted-sha256")
-        .arg(&sha)
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains(".toml"), "stderr: {stderr}");
-}
-
-// Spawns a real shell: macOS/Linux-only (denied fail-closed on Windows native).
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-#[test]
-fn e2e_trusted_flags_allowlist() {
-    let fx = trusted_toml_fixture(
-        "[commands.run]\ncommand = \"echo ok\"\ndescription = \"Lance les tests\"\n
-[commands.run.flags]\n\"--watch\" = { description = \"mode watch\" }\n",
-    );
-    let mut child = spawn_console(&fx, &fx.sha256);
-    let mut stdin = child.stdin.take().unwrap();
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
-
-    writeln!(stdin, r#"{{"op": "exec", "cmd": "trusted run --watch"}}"#).unwrap();
-    writeln!(stdin, r#"{{"op": "exec", "cmd": "trusted run --evil"}}"#).unwrap();
-    stdin.flush().unwrap();
-
-    let mut line = String::new();
-    stdout.read_line(&mut line).unwrap();
-    let resp: serde_json::Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(resp["ok"], true);
-    assert_eq!(resp["stdout"], "ok --watch\n");
-
-    let mut line = String::new();
-    stdout.read_line(&mut line).unwrap();
-    let resp: serde_json::Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(resp["ok"], false);
-    assert_eq!(resp["code"], 2);
-    assert_eq!(resp["kind"], "denied");
-    let stderr = resp["stderr"].as_str().unwrap();
-    assert!(
-        stderr.contains("--evil") && stderr.contains("not declared"),
-        "stderr: {stderr}"
-    );
-
-    drop(stdin);
-    assert!(child.wait().unwrap().success());
-}
-
-// Spawns a real shell: macOS/Linux-only (denied fail-closed on Windows native).
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-#[test]
-fn e2e_trusted_as_pipe_head_pipes_into_whitelist() {
-    let fx =
-        trusted_fixture("[commands.lines]\ncommand = \"printf 'alpha\\\\nbeta\\\\ngamma\\\\n'\"\n");
-    let mut child = spawn_console(&fx, &fx.sha256);
-    let mut stdin = child.stdin.take().unwrap();
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
-
-    writeln!(
-        stdin,
-        r#"{{"op": "exec", "cmd": "trusted lines | grep beta"}}"#
-    )
-    .unwrap();
-    writeln!(
-        stdin,
-        r#"{{"op": "exec", "cmd": "trusted lines | grep beta > out.txt"}}"#
-    )
-    .unwrap();
-    writeln!(
-        stdin,
-        r#"{{"op": "exec", "cmd": "cat a.txt | trusted lines"}}"#
-    )
-    .unwrap();
-    stdin.flush().unwrap();
-
-    let mut line = String::new();
-    stdout.read_line(&mut line).unwrap();
-    let resp: serde_json::Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(resp["ok"], true);
-    assert_eq!(resp["code"], 0);
-    assert_eq!(resp["stdout"], "(stdin):2:beta\n");
-
-    let mut line = String::new();
-    stdout.read_line(&mut line).unwrap();
-    let resp: serde_json::Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(resp["ok"], true);
-    assert_eq!(resp["code"], 0);
-    assert_eq!(resp["stdout"], "");
-
-    let mut line = String::new();
-    stdout.read_line(&mut line).unwrap();
-    let resp: serde_json::Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(resp["ok"], false);
-    assert_eq!(resp["code"], 2);
-    assert_eq!(resp["kind"], "denied");
-    assert!(resp["stderr"].as_str().unwrap().contains("pipe"));
-
-    drop(stdin);
-    assert!(child.wait().unwrap().success());
-    assert_eq!(
-        std::fs::read_to_string(fx.root.path().join("out.txt")).unwrap(),
-        "(stdin):2:beta\n"
-    );
-}
-
 #[test]
 fn e2e_sed_on_stream_in_pipe() {
     let dir = tempfile::tempdir().unwrap();
@@ -442,9 +73,7 @@ fn e2e_sed_on_stream_in_pipe() {
         "INFO start\nERROR boom\nINFO end\n",
     )
     .unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
-        .arg("--root")
-        .arg(dir.path())
+    let mut child = common::console_command(dir.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -454,8 +83,7 @@ fn e2e_sed_on_stream_in_pipe() {
 
     let cmds = [
         r#"cat app.log | sed "s/ERROR/FATAL/" | grep FATAL"#,
-        r#"cat app.log | sed "s/ERROR/FATAL/" > out.txt"#,
-        "cat out.txt",
+        r#"cat app.log | sed "s/ERROR/FATAL/""#,
         r#"cat app.log | sed -i "s/ERROR/FATAL/" app.log"#,
         "cat app.log | sub ERROR FATAL app.log",
         r#"sed "s/a/b/""#,
@@ -480,11 +108,7 @@ fn e2e_sed_on_stream_in_pipe() {
     let resp = next();
     assert_eq!(resp["ok"], true);
     assert_eq!(resp["code"], 0);
-    assert_eq!(resp["stdout"], "(stdin):2:FATAL boom\n");
-
-    let resp = next();
-    assert_eq!(resp["ok"], true);
-    assert_eq!(resp["stdout"], "");
+    assert_eq!(resp["stdout"], "FATAL boom\n");
 
     let resp = next();
     assert_eq!(resp["ok"], true);
@@ -513,9 +137,7 @@ fn e2e_tee_copies_stream_to_file_in_pipe() {
         "INFO start\nERROR boom\nINFO end\n",
     )
     .unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
-        .arg("--root")
-        .arg(dir.path())
+    let mut child = common::console_command(dir.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -550,7 +172,7 @@ fn e2e_tee_copies_stream_to_file_in_pipe() {
     let resp = next();
     assert_eq!(resp["ok"], true);
     assert_eq!(resp["code"], 0);
-    assert_eq!(resp["stdout"], "(stdin):2:ERROR boom\n");
+    assert_eq!(resp["stdout"], "ERROR boom\n");
 
     let resp = next();
     assert_eq!(resp["ok"], true);
@@ -601,9 +223,7 @@ fn e2e_tee_copies_stream_to_file_in_pipe() {
 #[test]
 fn e2e_max_output_bytes_truncates_stdout() {
     let dir = tempfile::tempdir().unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
-        .arg("--root")
-        .arg(dir.path())
+    let mut child = common::console_command(dir.path())
         .arg("--max-output-bytes")
         .arg("10")
         .stdin(Stdio::piped())
@@ -634,9 +254,7 @@ fn e2e_max_output_bytes_truncates_stdout() {
 #[test]
 fn e2e_help_lists_append_syntax() {
     let dir = tempfile::tempdir().unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
-        .arg("--root")
-        .arg(dir.path())
+    let mut child = common::console_command(dir.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -644,7 +262,7 @@ fn e2e_help_lists_append_syntax() {
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = BufReader::new(child.stdout.take().unwrap());
 
-    writeln!(stdin, r#"{{"op": "exec", "cmd": "help echo"}}"#).unwrap();
+    writeln!(stdin, r#"{{"op": "exec", "cmd": "help"}}"#).unwrap();
     stdin.flush().unwrap();
 
     let mut line = String::new();
@@ -652,10 +270,9 @@ fn e2e_help_lists_append_syntax() {
     let resp: serde_json::Value = serde_json::from_str(&line).unwrap();
     assert_eq!(resp["ok"], true);
     let out = resp["stdout"].as_str().unwrap();
-    assert!(
-        out.contains("echo <text> >> <path>"),
-        "help echo missing >> syntax: {out}"
-    );
+    for syntax in ["<cmd> >> <path>", "/dev/null"] {
+        assert!(out.contains(syntax), "help missing {syntax}: {out}");
+    }
 
     drop(stdin);
     assert!(child.wait().unwrap().success());
@@ -665,9 +282,7 @@ fn e2e_help_lists_append_syntax() {
 fn e2e_stdin_redirect_feeds_file() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("in.txt"), "hello from file\n").unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
-        .arg("--root")
-        .arg(dir.path())
+    let mut child = common::console_command(dir.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -711,9 +326,7 @@ fn e2e_grep_include_exclude_dir_filters() {
     std::fs::write(dir.path().join("src/a.rs"), "alpha\n").unwrap();
     std::fs::write(dir.path().join("notes.txt"), "alpha\n").unwrap();
     std::fs::write(dir.path().join("target/gen.rs"), "alpha\n").unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
-        .arg("--root")
-        .arg(dir.path())
+    let mut child = common::console_command(dir.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -737,7 +350,7 @@ fn e2e_grep_include_exclude_dir_filters() {
     stdout.read_line(&mut line).unwrap();
     let resp: serde_json::Value = serde_json::from_str(&line).unwrap();
     assert_eq!(resp["ok"], true);
-    assert_eq!(resp["stdout"], "src/a.rs:1:alpha\n");
+    assert_eq!(resp["stdout"], "src/a.rs:alpha\n");
 
     let mut line = String::new();
     stdout.read_line(&mut line).unwrap();
@@ -762,9 +375,7 @@ fn e2e_json_extractor_on_pipe_and_files() {
     )
     .unwrap();
     std::fs::write(dir.path().join("bad.json"), "{not json").unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
-        .arg("--root")
-        .arg(dir.path())
+    let mut child = common::console_command(dir.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -777,7 +388,7 @@ fn e2e_json_extractor_on_pipe_and_files() {
         r#"cat data.json | json body | json items[1] | json name"#,
         "json body.n data.json",
         "json body.nope data.json",
-        "json . data.json > whole.json",
+        "json . data.json",
         "cat bad.json | json a",
         "json -r body data.json",
         "json a ../escape.json",
@@ -816,8 +427,7 @@ fn e2e_json_extractor_on_pipe_and_files() {
 
     let resp = next();
     assert_eq!(resp["ok"], true);
-    assert_eq!(resp["stdout"], "");
-    let whole = std::fs::read_to_string(dir.path().join("whole.json")).unwrap();
+    let whole = resp["stdout"].as_str().unwrap();
     assert!(serde_json::from_str::<serde_json::Value>(whole.trim()).is_ok());
 
     let resp = next();
@@ -842,14 +452,12 @@ fn e2e_json_extractor_on_pipe_and_files() {
 }
 
 /// Windows-style paths are refused fail-closed on every OS, not only on
-/// Windows (spec/platform.md). Quoted so the shell tokenizer keeps the
+/// Windows (docs/securite.md). Quoted so the shell tokenizer keeps the
 /// backslash verbatim up to `resolve()`.
 #[test]
 fn e2e_refuses_windows_style_paths() {
     let dir = tempfile::tempdir().unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
-        .arg("--root")
-        .arg(dir.path())
+    let mut child = common::console_command(dir.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -877,9 +485,7 @@ fn e2e_refuses_windows_style_paths() {
 #[test]
 fn e2e_refuses_backslash_paths_on_macos_linux() {
     let dir = tempfile::tempdir().unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
-        .arg("--root")
-        .arg(dir.path())
+    let mut child = common::console_command(dir.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -896,90 +502,6 @@ fn e2e_refuses_backslash_paths_on_macos_linux() {
     assert_eq!(resp["ok"], false);
     assert_eq!(resp["code"], 2);
     assert_eq!(resp["kind"], "denied");
-
-    drop(stdin);
-    assert!(child.wait().unwrap().success());
-}
-
-/// Windows native, phase 1 (spec/platform.md §1): no shell available, so
-/// `trusted` is denied fail-closed even with a valid manifest + checksum.
-#[cfg(windows)]
-#[test]
-fn e2e_trusted_is_denied_without_shell_on_windows() {
-    let fx = trusted_fixture("[commands.hello]\ncommand = \"echo hi\"\n");
-    let mut child = spawn_console(&fx, &fx.sha256);
-    let mut stdin = child.stdin.take().unwrap();
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
-
-    writeln!(stdin, r#"{{"op": "exec", "cmd": "trusted hello"}}"#).unwrap();
-    stdin.flush().unwrap();
-
-    let mut line = String::new();
-    stdout.read_line(&mut line).unwrap();
-    let resp: serde_json::Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(resp["ok"], false);
-    assert_eq!(resp["code"], 2);
-    assert_eq!(resp["kind"], "denied");
-    assert!(resp["stderr"].as_str().unwrap().contains("no shell"));
-
-    drop(stdin);
-    assert!(child.wait().unwrap().success());
-}
-
-#[test]
-fn e2e_secrets_file_masks_known_secrets_in_output_and_on_disk() {
-    let dir = tempfile::tempdir().unwrap();
-    let secrets_dir = tempfile::tempdir().unwrap();
-    let secrets_file = secrets_dir.path().join("secrets.txt");
-    std::fs::write(&secrets_file, "# known secrets\ntok-abc123\n").unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_la-console"))
-        .arg("--root")
-        .arg(dir.path())
-        .arg("--secrets-file")
-        .arg(&secrets_file)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
-
-    writeln!(
-        stdin,
-        r#"{{"op": "exec", "cmd": "echo leak tok-abc123 now"}}"#
-    )
-    .unwrap();
-    writeln!(
-        stdin,
-        r#"{{"op": "exec", "cmd": "echo leak tok-abc123 now > out.txt"}}"#
-    )
-    .unwrap();
-    stdin.flush().unwrap();
-
-    let mut line = String::new();
-    stdout.read_line(&mut line).unwrap();
-    let resp: serde_json::Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(resp["ok"], true);
-    let out = resp["stdout"].as_str().unwrap();
-    assert!(out.contains("***"), "secret not masked in stdout: {out}");
-    assert!(
-        !out.contains("tok-abc123"),
-        "secret leaked in stdout: {out}"
-    );
-
-    let mut line = String::new();
-    stdout.read_line(&mut line).unwrap();
-    let resp: serde_json::Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(resp["ok"], true);
-    let on_disk = std::fs::read_to_string(dir.path().join("out.txt")).unwrap();
-    assert!(
-        on_disk.contains("***"),
-        "secret not masked on disk: {on_disk}"
-    );
-    assert!(
-        !on_disk.contains("tok-abc123"),
-        "secret persisted on disk: {on_disk}"
-    );
 
     drop(stdin);
     assert!(child.wait().unwrap().success());

@@ -1,9 +1,11 @@
+use super::stream::read_sources;
 use super::{collect_paths, read_bounded, write_file, Ctx, ExecError, RawOutput};
-use crate::parse::SimpleCommand;
+use crate::parse::{Arg, SimpleCommand};
 use std::sync::Arc;
 
-const USAGE: &str =
-    "sed: usage: sed [-i] s/<pat>/<repl>/[g] <path...> (without path: pipe stream only, after '|')";
+const USAGE: &str = "sed: usage: sed [-i] s/<pat>/<repl>/[g] <path...> or sed -n 'N[,M]p' <path...> (without path: pipe stream only, after '|')";
+
+const PRINT_USAGE: &str = "sed: with -n, only lines or ranges of lines are supported: sed -n 'Np', sed -n 'N,Mp' (M may be $), several separated by ';' ('1,5p;20,30p')";
 
 struct Sub {
     pattern: regex::Regex,
@@ -19,13 +21,17 @@ pub(crate) fn run(
 ) -> Result<RawOutput, ExecError> {
     let mut args = &cmd.argv[1..];
     let mut in_place = false;
+    let mut quiet = false;
     while let Some(first) = args.first() {
         if first.text == "-i" {
             in_place = true;
             args = &args[1..];
+        } else if first.text == "-n" {
+            quiet = true;
+            args = &args[1..];
         } else if first.text.starts_with('-') {
             return Err(ExecError::Fail(format!(
-                "sed: unsupported option '{}': only -i is supported",
+                "sed: unsupported option '{}': only -i and -n are supported",
                 first.text
             )));
         } else {
@@ -34,6 +40,14 @@ pub(crate) fn run(
     }
     if args.is_empty() {
         return Err(ExecError::Fail(USAGE.to_string()));
+    }
+    if quiet {
+        if in_place {
+            return Err(ExecError::Fail(
+                "sed: -i and -n cannot be combined".to_string(),
+            ));
+        }
+        return print_lines(&args[0].text, &args[1..], input, ctx);
     }
     let sub = parse_script(&args[0].text)?;
     let path_args = &args[1..];
@@ -53,9 +67,9 @@ pub(crate) fn run(
     let targets = collect_paths(ctx, path_args)?;
 
     let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-    let mut code = 0u16;
-    for rel in &targets {
+    let mut stderr = targets.notice("sed");
+    let mut code = u16::from(targets.has_unmatched());
+    for rel in &targets.list {
         match process_one(ctx, &sub, rel, in_place, quota) {
             Ok(Some(bytes)) => stdout.extend_from_slice(&bytes),
             Ok(None) => {}
@@ -64,6 +78,105 @@ pub(crate) fn run(
             Err(ExecError::Fail(msg)) => {
                 code = 1;
                 stderr.extend_from_slice(format!("sed: {msg}\n").as_bytes());
+            }
+        }
+    }
+    Ok(RawOutput {
+        code,
+        stdout,
+        stderr,
+    })
+}
+
+/// Address of `sed -n 'N,Mp'`: a line number (from 1) or `$`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Addr {
+    Line(usize),
+    Last,
+}
+
+fn parse_addr(text: &str) -> Option<Addr> {
+    if text == "$" {
+        return Some(Addr::Last);
+    }
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    match text.parse::<usize>() {
+        Ok(0) | Err(_) => None,
+        Ok(n) => Some(Addr::Line(n)),
+    }
+}
+
+/// Plages au plus dans un `sed -n` : chaque plage peut réimprimer toute
+/// l'entrée, la sortie reste bornée.
+const MAX_PRINT_RANGES: usize = 16;
+
+/// Parses `Np`, `N,Mp` (`N` or `M` may be `$`).
+fn parse_print(script: &str) -> Result<(Addr, Addr), ExecError> {
+    let usage = || ExecError::Fail(PRINT_USAGE.to_string());
+    let body = script.strip_suffix('p').ok_or_else(usage)?;
+    let (from, to) = match body.split_once(',') {
+        Some((from, to)) => (from, to),
+        None => (body, body),
+    };
+    Ok((
+        parse_addr(from.trim()).ok_or_else(usage)?,
+        parse_addr(to.trim()).ok_or_else(usage)?,
+    ))
+}
+
+/// Plusieurs plages séparées par `;` ou une fin de ligne, comme GNU sed
+/// (`'1,5p;20,30p'`) ; les parties vides sont ignorées.
+fn parse_prints(script: &str) -> Result<Vec<(Addr, Addr)>, ExecError> {
+    let ranges = script
+        .split([';', '\n'])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(parse_print)
+        .collect::<Result<Vec<_>, _>>()?;
+    if ranges.is_empty() {
+        return Err(ExecError::Fail(PRINT_USAGE.to_string()));
+    }
+    if ranges.len() > MAX_PRINT_RANGES {
+        return Err(ExecError::Limit(format!(
+            "sed: too many ranges (max {MAX_PRINT_RANGES})"
+        )));
+    }
+    Ok(ranges)
+}
+
+/// `sed -n 'N,Mp[;…]' [path...]`: prints lines N to M of the input, numbered
+/// across the concatenated input. As in GNU sed, each range is checked on
+/// each line (a line in two ranges is printed twice), `M < N` prints line N
+/// only, and a last line without newline stays without one.
+fn print_lines(
+    script: &str,
+    path_args: &[Arg],
+    input: &[u8],
+    ctx: &Ctx,
+) -> Result<RawOutput, ExecError> {
+    let ranges = parse_prints(script)?;
+    let paths: Vec<&Arg> = path_args.iter().collect();
+    let (data, stderr, code) = read_sources("sed", ctx, &paths, input)?;
+    let lines: Vec<&[u8]> = data.split_inclusive(|&b| b == b'\n').collect();
+    let number = |addr: Addr| match addr {
+        Addr::Line(n) => n,
+        Addr::Last => lines.len(),
+    };
+    let bounds: Vec<(usize, usize)> = ranges
+        .iter()
+        .map(|&(from, to)| {
+            let first = number(from);
+            (first, number(to).max(first))
+        })
+        .collect();
+    let mut stdout = Vec::new();
+    for (idx, line) in lines.iter().enumerate() {
+        let n = idx + 1;
+        for &(first, last) in &bounds {
+            if (first..=last).contains(&n) {
+                stdout.extend_from_slice(line);
             }
         }
     }
@@ -86,7 +199,7 @@ fn process_one(
         String::from_utf8(bytes).map_err(|_| ExecError::Fail(format!("{rel}: not valid UTF-8")))?;
     let replaced = apply(&sub.pattern, &sub.repl, &content, sub.global);
     if in_place {
-        write_file(ctx, rel, replaced.as_bytes(), false, quota.clone())?;
+        write_file(ctx, rel, replaced.as_bytes(), false, quota)?;
         Ok(None)
     } else {
         Ok(Some(replaced.into_bytes()))
@@ -224,19 +337,18 @@ mod tests {
     use super::super::{execute, Ctx, ExecError, ExecOutcome, Limits};
     use crate::parse::parse_input;
     use crate::resolve::Resolver;
-    use std::collections::HashMap;
     use std::fs;
 
     fn run_cmd(dir: &tempfile::TempDir, cmd: &str) -> Result<ExecOutcome, ExecError> {
         let resolver = Resolver::new(dir.path()).unwrap();
         let ctx = Ctx {
             resolver,
-            sensibles: vec![],
-            secrets: vec![],
+            sensibles: Default::default(),
+            protected: Default::default(),
             limits: Limits::default(),
             trusted: None,
         };
-        let node = parse_input(cmd, &HashMap::new()).unwrap();
+        let node = parse_input(cmd).unwrap();
         execute(&node, &ctx)
     }
 
@@ -361,13 +473,90 @@ mod tests {
     fn sed_unsupported_option_is_precise_fail() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("a.txt"), "x\n").unwrap();
-        for opt in ["-n", "-E", "-e", "--expression"] {
+        for opt in ["-E", "-e", "--expression", "-s"] {
             let err = run_cmd(&dir, &format!(r#"sed "{opt}" "s/a/b/" a.txt"#)).unwrap_err();
             assert!(
                 matches!(err, ExecError::Fail(ref m) if m.contains(&format!("unsupported option '{opt}'"))),
                 "opt {opt}: {err:?}"
             );
         }
+    }
+
+    #[test]
+    fn sed_n_prints_a_line_range_like_gnu_sed() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), "1\n2\n3\n").unwrap();
+        fs::write(dir.path().join("b.txt"), "4\n5").unwrap();
+        for (script, expected) in [
+            ("2p", "2\n"),
+            ("2,3p", "2\n3\n"),
+            ("3,4p", "3\n4\n"),
+            ("4,$p", "4\n5"),
+            ("$p", "5"),
+            ("$,$p", "5"),
+            ("3,1p", "3\n"),
+            ("9p", ""),
+            ("1,99p", "1\n2\n3\n4\n5"),
+        ] {
+            let out = run_cmd(&dir, &format!("sed -n '{script}' a.txt b.txt")).unwrap();
+            assert_eq!(out.stdout, expected, "{script}");
+            assert_eq!(out.code, 0);
+        }
+        let out = run_cmd(&dir, "cat a.txt | sed -n '2,$p'").unwrap();
+        assert_eq!(out.stdout, "2\n3\n");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "1\n2\n3\n"
+        );
+    }
+
+    #[test]
+    fn sed_n_rejects_other_scripts_and_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), "x\n").unwrap();
+        for script in [
+            "p", "0p", "2", "2,3", "1,p", "/x/p", "s/x/y/p", "2,3d", "1,2p;3d", ";", "1p;;x",
+        ] {
+            let err = run_cmd(&dir, &format!("sed -n '{script}' a.txt")).unwrap_err();
+            assert!(
+                matches!(err, ExecError::Fail(ref m) if m.contains("with -n")),
+                "{script}: {err:?}"
+            );
+        }
+        let err = run_cmd(&dir, "sed -i -n 1p a.txt").unwrap_err();
+        assert!(matches!(err, ExecError::Fail(ref m) if m.contains("cannot be combined")));
+        assert_eq!(fs::read_to_string(dir.path().join("a.txt")).unwrap(), "x\n");
+        let out = run_cmd(&dir, "sed -n 1p nope.txt").unwrap();
+        assert_eq!(out.code, 1);
+        assert!(matches!(
+            run_cmd(&dir, "sed -n 1p ../x").unwrap_err(),
+            ExecError::Denied(_)
+        ));
+    }
+
+    /// Démo D5.10 : plusieurs plages, comme GNU sed ; une ligne dans deux
+    /// plages sort deux fois.
+    #[test]
+    fn sed_n_several_ranges_like_gnu_sed() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), "1\n2\n3\n4\n5\n").unwrap();
+        for (script, want) in [
+            ("1,2p;4,$p", "1\n2\n4\n5\n"),
+            ("4p;1p", "1\n4\n"),
+            ("1,3p;2p", "1\n2\n2\n3\n"),
+            ("1p; 5p;", "1\n5\n"),
+            ("1 p", "1\n"),
+            ("2p\n3p", "2\n3\n"),
+        ] {
+            let out = run_cmd(&dir, &format!("sed -n '{script}' a.txt")).unwrap();
+            assert_eq!(out.stdout, want, "{script}");
+        }
+        let many = vec!["1p"; 17].join(";");
+        let err = run_cmd(&dir, &format!("sed -n '{many}' a.txt")).unwrap_err();
+        assert!(
+            matches!(err, ExecError::Limit(ref m) if m.contains("max 16")),
+            "{err:?}"
+        );
     }
 
     #[test]
@@ -378,10 +567,12 @@ mod tests {
             "sed -i",
             r#"sed "s/a/b/" | grep x"#,
             r#"sed -i "s/a/b/""#,
+            "sed -n 2p",
+            "sed -n 2p | cat",
         ] {
             assert!(
                 matches!(
-                    parse_input(cmd, &HashMap::new()),
+                    parse_input(cmd),
                     Err(crate::parse::ParseError::SedStreamNeedsPipe)
                 ),
                 "{cmd}"
@@ -392,20 +583,17 @@ mod tests {
     #[test]
     fn sed_dash_i_and_sub_in_stream_position_are_rejected_at_parse() {
         assert!(matches!(
-            parse_input(r#"cat a.txt | sed -i "s/a/b/" a.txt"#, &HashMap::new()),
+            parse_input(r#"cat a.txt | sed -i "s/a/b/" a.txt"#),
             Err(crate::parse::ParseError::SedInPlaceInPipe)
         ));
         assert!(matches!(
-            parse_input(r#"cat a.txt | sed -i "s/a/b/""#, &HashMap::new()),
+            parse_input(r#"cat a.txt | sed -i "s/a/b/""#),
             Err(crate::parse::ParseError::SedInPlaceInPipe)
         ));
-        assert!(matches!(
-            parse_input("cat a.txt | sub a b c.txt", &HashMap::new()),
-            Err(crate::parse::ParseError::SubInPipe)
-        ));
-        assert!(parse_input(r#"cat a.txt | sed "s/a/b/""#, &HashMap::new()).is_ok());
-        assert!(parse_input(r#"sed -i "s/a/b/" a.txt"#, &HashMap::new()).is_ok());
-        assert!(parse_input("sub a b c.txt | grep x", &HashMap::new()).is_ok());
+        assert!(parse_input(r#"cat a.txt | sed "s/a/b/""#).is_ok());
+        assert!(parse_input(r#"sed -i "s/a/b/" a.txt"#).is_ok());
+        assert!(parse_input("cat a.txt | sed -n 2,3p").is_ok());
+        assert!(parse_input("cat a.txt | sed -n 2,3p | cat").is_ok());
     }
 
     #[test]
@@ -414,13 +602,13 @@ mod tests {
         let resolver = Resolver::new(dir.path()).unwrap();
         let ctx = Ctx {
             resolver,
-            sensibles: vec![],
-            secrets: vec![],
+            sensibles: Default::default(),
+            protected: Default::default(),
             limits: Limits::default(),
             trusted: None,
         };
         let quota = std::sync::Arc::new(crate::sink::DiskQuota::new(
-            ctx.limits.max_command_write_bytes,
+            ctx.limits.max_request_write_bytes,
         ));
         let cmd = crate::parse::SimpleCommand {
             argv: vec![
@@ -471,7 +659,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(out.code, 0);
-        assert_eq!(out.stdout, "(stdin):3:bar 3\n");
+        assert_eq!(out.stdout, "bar 3\n");
     }
 
     #[test]
@@ -506,27 +694,6 @@ mod tests {
     }
 
     #[test]
-    fn sed_stream_output_masks_secrets() {
-        let dir = tempfile::tempdir().unwrap();
-        let resolver = Resolver::new(dir.path()).unwrap();
-        let ctx = Ctx {
-            resolver,
-            sensibles: vec![],
-            secrets: vec!["tok-abc123".to_string()],
-            limits: Limits::default(),
-            trusted: None,
-        };
-        let node = parse_input(
-            r#"echo "key tok-abc123 end" | sed "s/key/value/""#,
-            &HashMap::new(),
-        )
-        .unwrap();
-        let out = execute(&node, &ctx).unwrap();
-        assert_eq!(out.code, 0);
-        assert_eq!(out.stdout, "value *** end\n");
-    }
-
-    #[test]
     fn sed_stream_redirect_to_sensitive_file_is_denied() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("a.txt"), "A=1\n").unwrap();
@@ -534,12 +701,12 @@ mod tests {
         let resolver = Resolver::new(dir.path()).unwrap();
         let ctx = Ctx {
             resolver,
-            sensibles: vec![regex::Regex::new(r".*\.env$").unwrap()],
-            secrets: vec![],
+            sensibles: crate::config::Sensibles::new(&["*.env"]).unwrap(),
+            protected: Default::default(),
             limits: Limits::default(),
             trusted: None,
         };
-        let node = parse_input(r#"cat a.txt | sed "s/A/B/" > .env"#, &HashMap::new()).unwrap();
+        let node = parse_input(r#"cat a.txt | sed "s/A/B/" > .env"#).unwrap();
         assert!(matches!(execute(&node, &ctx), Err(ExecError::Denied(_))));
         assert_eq!(
             fs::read_to_string(dir.path().join(".env")).unwrap(),
@@ -574,12 +741,12 @@ mod tests {
         let resolver = Resolver::new(dir.path()).unwrap();
         let ctx = Ctx {
             resolver,
-            sensibles: vec![regex::Regex::new(r".*\.env$").unwrap()],
-            secrets: vec![],
+            sensibles: crate::config::Sensibles::new(&["*.env"]).unwrap(),
+            protected: Default::default(),
             limits: Limits::default(),
             trusted: None,
         };
-        let node = parse_input(r#"sed -i "s/A/B/" .env"#, &HashMap::new()).unwrap();
+        let node = parse_input(r#"sed -i "s/A/B/" .env"#).unwrap();
         assert!(matches!(
             execute(&node, &ctx).unwrap_err(),
             ExecError::Denied(_)
@@ -597,15 +764,15 @@ mod tests {
         let resolver = Resolver::new(dir.path()).unwrap();
         let ctx = Ctx {
             resolver,
-            sensibles: vec![],
-            secrets: vec![],
+            sensibles: Default::default(),
+            protected: Default::default(),
             limits: Limits {
                 max_read_bytes: 1024,
                 ..Limits::default()
             },
             trusted: None,
         };
-        let node = parse_input(r#"sed "s/a/b/g" big.txt"#, &HashMap::new()).unwrap();
+        let node = parse_input(r#"sed "s/a/b/g" big.txt"#).unwrap();
         assert!(matches!(
             execute(&node, &ctx).unwrap_err(),
             ExecError::Limit(_)
